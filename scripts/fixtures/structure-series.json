@@ -1,0 +1,287 @@
+{
+  "enabled": true,
+  "format": "series",
+  "title": "验尸官的婚礼（12 集压缩样例）",
+  "episodes": 12,
+  "episode_duration": 90,
+  "selling_point": "被退婚的女法医在婚礼上一眼认出新郎是替身，而真新郎三年前躺在她的解剖台上。",
+  "audience_surrogate": "林晚：被当众退婚、靠法医本事翻盘的女主",
+  "payoff_target": "沈家一家与三年前逼她签字的周启年",
+  "engine": "她每集拿出一件看得见的证据，沈家毁证反扑；她每赢一次，离真相更近，也离自己签过的假报告更近。",
+  "promise": {
+    "opening": "婚礼上，新郎的左手虎口没有那道本该存在的疤。",
+    "final_payoff": "她当庭推翻三年前的假报告，重新写下“死者沈峥，他杀”。"
+  },
+  "truth": [
+    {
+      "fact_id": "F01",
+      "truth": "沈峥三年前在游艇上被宋知远用扳手杀害并推下海。",
+      "revealed_ep": 12,
+      "logic_risk": true,
+      "logic_risk_note": "林晚三年前解剖过无名男尸，为什么没认出是沈峥。"
+    },
+    {
+      "fact_id": "F02",
+      "truth": "婚礼上的新郎程野是整容后顶替沈峥的替身。",
+      "revealed_ep": 4
+    },
+    {
+      "fact_id": "F03",
+      "truth": "三年前的尸检报告被周启年从“他杀”改成“意外”。",
+      "revealed_ep": 8
+    },
+    {
+      "fact_id": "F04",
+      "truth": "宋知远是杀害沈峥的凶手，也是洗钱链条的操盘人。",
+      "revealed_ep": 12
+    }
+  ],
+  "countdown": {
+    "name": "沈氏股权交割日",
+    "deadline_ep": 12,
+    "consequence": "交割完成，程野失去利用价值，宋知远会合法销毁最后一批证据。"
+  },
+  "units": [
+    {
+      "unit_id": "A",
+      "episodes": [1, 4],
+      "question": "新郎到底是不是沈峥？"
+    },
+    {
+      "unit_id": "B",
+      "episodes": [5, 8],
+      "question": "三年前的尸检报告是谁改的？"
+    },
+    {
+      "unit_id": "C",
+      "episodes": [9, 12],
+      "question": "谁杀了沈峥，林晚敢不敢推翻自己？"
+    }
+  ],
+  "rounds": [
+    {
+      "round_id": "R01",
+      "unit_id": "A",
+      "episodes": [1, 4],
+      "question": "婚礼上能不能当众确认新郎是替身？",
+      "evidence": ["E01"],
+      "counterattack": "沈家说林晚精神失常，保安围上来要把她赶出去。",
+      "settlement": "林晚要求程野摘下白手套，虎口光洁无疤，婚礼当场中断。",
+      "board_change": "替身从林晚的私下怀疑变成全场可见的公开事件。",
+      "next_fire": "沈家以诽谤为由停掉她的法医执照。",
+      "reveals": ["F02"],
+      "reveal_to": ["antagonist"],
+      "win_id": "W01"
+    },
+    {
+      "round_id": "R02",
+      "unit_id": "B",
+      "episodes": [5, 8],
+      "question": "能不能拿到三年前的原始尸检记录？",
+      "evidence": ["E02"],
+      "counterattack": "周启年抢先销毁档案，反咬林晚伪造证据。",
+      "settlement": "林晚用旧表后盖里的存储卡和备份切片证明报告被改。",
+      "board_change": "调查从婚礼闹剧转为刑事复查，周启年被停职。",
+      "next_fire": "宋知远介入，要求林晚交出全部证据。",
+      "reveals": ["F03"],
+      "reveal_to": ["audience", "protagonist"],
+      "win_id": "W02"
+    },
+    {
+      "round_id": "R03",
+      "unit_id": "C",
+      "episodes": [9, 12],
+      "question": "能不能证明宋知远才是杀害沈峥的人？",
+      "evidence": ["E03", "E04"],
+      "counterattack": "宋知远绑走程野的妹妹，逼林晚在开庭前撤证。",
+      "settlement": "林晚设局让宋知远自己戴上船锚袖扣，警方当场比对出凶器痕迹。",
+      "board_change": "凶手从“可靠的舅舅”变成公开嫌疑人，沈氏被迫停牌。",
+      "next_fire": "宋婉仪拿沈氏股份换她撤案，林晚必须在开庭前选择。",
+      "reveals": ["F04", "F01"],
+      "reveal_to": ["audience", "protagonist"],
+      "win_id": "W03"
+    }
+  ],
+  "paywalls": [
+    {
+      "level": 1,
+      "episode": 4,
+      "type": "identity-drop",
+      "promise": "她当众要求程野摘下手套。",
+      "payoff_by": 5
+    },
+    {
+      "level": 2,
+      "episode": 8,
+      "type": "evidence-reveal",
+      "promise": "旧表后盖里的存储卡即将被读出。",
+      "payoff_by": 9
+    }
+  ],
+  "knowledge": [
+    {
+      "fact_id": "F02",
+      "subject": "audience",
+      "state": "confirm",
+      "episode": 1,
+      "evidence_id": "E01"
+    },
+    {
+      "fact_id": "F02",
+      "subject": "protagonist",
+      "state": "confirm",
+      "episode": 1,
+      "evidence_id": "E01"
+    },
+    {
+      "fact_id": "F02",
+      "subject": "antagonist",
+      "state": "confirm",
+      "episode": 4,
+      "evidence_id": "E01"
+    },
+    {
+      "fact_id": "F03",
+      "subject": "audience",
+      "state": "confirm",
+      "episode": 8,
+      "evidence_id": "E02"
+    },
+    {
+      "fact_id": "F03",
+      "subject": "protagonist",
+      "state": "confirm",
+      "episode": 8,
+      "evidence_id": "E02"
+    },
+    {
+      "fact_id": "F03",
+      "subject": "antagonist",
+      "state": "confirm",
+      "episode": 1,
+      "evidence_id": "E02"
+    },
+    {
+      "fact_id": "F04",
+      "subject": "audience",
+      "state": "confirm",
+      "episode": 12,
+      "evidence_id": "E03"
+    },
+    {
+      "fact_id": "F04",
+      "subject": "protagonist",
+      "state": "confirm",
+      "episode": 12,
+      "evidence_id": "E03"
+    },
+    {
+      "fact_id": "F04",
+      "subject": "antagonist",
+      "state": "confirm",
+      "episode": 1,
+      "evidence_id": "E03"
+    },
+    {
+      "fact_id": "F01",
+      "subject": "audience",
+      "state": "confirm",
+      "episode": 12,
+      "evidence_id": "E04"
+    },
+    {
+      "fact_id": "F01",
+      "subject": "protagonist",
+      "state": "confirm",
+      "episode": 12,
+      "evidence_id": "E04"
+    },
+    {
+      "fact_id": "F01",
+      "subject": "antagonist",
+      "state": "confirm",
+      "episode": 1,
+      "evidence_id": "E04"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "E01",
+      "proves": "F02",
+      "first_seen_ep": 1,
+      "used_ep": [4],
+      "source": "婚礼上程野摘白手套，左手虎口光洁无疤。",
+      "source_type": "planted",
+      "status": "used"
+    },
+    {
+      "evidence_id": "E02",
+      "proves": "F03",
+      "first_seen_ep": 2,
+      "used_ep": [6, 8],
+      "source": "沈峥旧表后盖里的存储卡，林晚在第一回合就见过这块表。",
+      "source_type": "planted",
+      "status": "used"
+    },
+    {
+      "evidence_id": "E03",
+      "proves": "F04",
+      "first_seen_ep": 3,
+      "used_ep": [10, 12],
+      "source": "宋知远袖口的船锚银扣，第三集家宴上已经出现过。",
+      "source_type": "planted",
+      "status": "used"
+    },
+    {
+      "evidence_id": "E04",
+      "proves": "F01",
+      "first_seen_ep": 4,
+      "used_ep": [12],
+      "source": "游艇维修记录，第四集沈砚醉酒时提到过船名。",
+      "source_type": "planted",
+      "status": "used"
+    }
+  ],
+  "wins": [
+    {
+      "win_id": "W01",
+      "episode": 4,
+      "win": "当众确认程野是替身。",
+      "cost": "沈家反诉诽谤，林晚被停职。",
+      "next_pressure": "没有法医身份，她只能用私人关系查旧案。"
+    },
+    {
+      "win_id": "W02",
+      "episode": 8,
+      "win": "证明三年前的尸检报告被篡改。",
+      "cost": "备份切片被指伪造，她可能坐牢。",
+      "next_pressure": "宋知远接管证据链，开始动程野的妹妹。"
+    },
+    {
+      "win_id": "W03",
+      "episode": 12,
+      "win": "让宋知远在法庭上被比对出凶器痕迹。",
+      "cost": "程野的妹妹被绑，林晚必须在开庭前救人。",
+      "next_pressure": "宋婉仪拿沈氏股份换她撤案。"
+    }
+  ],
+  "logic_patches": [
+    {
+      "patch_id": "L01",
+      "fact_id": "F01",
+      "question": "林晚三年前解剖过沈峥，为什么没认出来？",
+      "answer": "脸和左手被海水泡坏，身份靠衣物与沈家家属确认；她当时只负责写死因，没有权限比对DNA。",
+      "planted_ep": 1,
+      "resolved_by_ep": 10
+    },
+    {
+      "patch_id": "L02",
+      "fact_id": "F03",
+      "question": "周启年为什么敢改报告？",
+      "answer": "他收了宋知远的钱，且火化时限压着，林晚签字后就没有第二份原件。",
+      "planted_ep": 3,
+      "resolved_by_ep": 7
+    }
+  ],
+  "settlements": []
+}

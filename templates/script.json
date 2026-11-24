@@ -1,0 +1,18 @@
+{
+  "lines": [
+    {
+      "line_id": "L001",
+      "episode_id": 1,
+      "round_id": "R01",
+      "character": "陈重",
+      "text": "这杯酒，算我敬你的。",
+      "performance": "笑着说，眼神不看他",
+      "pronunciation": "",
+      "voice": "Microsoft Kangkang",
+      "rate": -2,
+      "volume": 100,
+      "shot_id": "S003",
+      "audio_mode": "OS"
+    }
+  ]
+}

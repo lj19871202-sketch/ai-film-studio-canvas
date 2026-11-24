@@ -1,0 +1,1 @@
+job_id,parent_job_id,candidate_id,request_fingerprint,idempotency_key,authorization_scope_id,context_path,model,mode,provider_task_id,status,cost,submitted_at,completed_at,changed_variable,failure_category,review_result,accepted_ranges,output_file

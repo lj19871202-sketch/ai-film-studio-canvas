@@ -1,0 +1,112 @@
+{
+  "_note": "这是连载短剧骨架模板。填完后把 enabled 改为 true，再跑 plan_structure.mjs。所有数组都可以增删条目。",
+  "enabled": false,
+  "format": "series",
+  "title": "【片名】",
+  "episodes": 60,
+  "episode_duration": 90,
+  "selling_point": "【人物身份 + 当下目标 + 主要阻碍 + 失败代价 + 独特亮点】",
+  "audience_surrogate": "【观众跟着谁受气、跟着谁翻盘】",
+  "payoff_target": "【爽点落在谁脸上】",
+  "engine": "【每一集重复发生的引擎动作】",
+  "promise": {
+    "opening": "【前 3 秒向观众承诺什么】",
+    "final_payoff": "【结尾用什么动作/画面兑现】"
+  },
+  "truth": [
+    {
+      "fact_id": "F01",
+      "truth": "【客观真相】",
+      "revealed_ep": 12,
+      "logic_risk": true,
+      "logic_risk_note": "【这个真相对观众有什么明显逻辑洞】"
+    }
+  ],
+  "countdown": {
+    "name": "【倒计时事件】",
+    "deadline_ep": 45,
+    "consequence": "【归零会发生什么】"
+  },
+  "units": [
+    {
+      "unit_id": "A",
+      "episodes": [1, 15],
+      "question": "【这个单元要回答什么】"
+    },
+    {
+      "unit_id": "B",
+      "episodes": [16, 35],
+      "question": "【这个单元要回答什么】"
+    },
+    {
+      "unit_id": "C",
+      "episodes": [36, 60],
+      "question": "【这个单元要回答什么】"
+    }
+  ],
+  "rounds": [
+    {
+      "round_id": "R01",
+      "unit_id": "A",
+      "episodes": [1, 4],
+      "question": "【本回合要解决什么】",
+      "evidence": ["E01"],
+      "counterattack": "【对手怎么反扑】",
+      "settlement": "【本回合怎么收尾】",
+      "board_change": "【局面具体变成什么】",
+      "next_fire": "【下一回合的具体火种】",
+      "reveals": ["F01"],
+      "reveal_to": ["audience"],
+      "win_id": "W01"
+    }
+  ],
+  "paywalls": [
+    {
+      "level": 1,
+      "episode": 10,
+      "type": "identity-drop",
+      "promise": "【卡点承诺什么】",
+      "payoff_by": 11
+    }
+  ],
+  "knowledge": [
+    {
+      "fact_id": "F01",
+      "subject": "audience",
+      "state": "unknown",
+      "episode": 1,
+      "evidence_id": "E01"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "E01",
+      "proves": "F01",
+      "first_seen_ep": 1,
+      "used_ep": [4],
+      "source": "【谁找到、怎么找到、为什么现在才拿到】",
+      "source_type": "planted",
+      "status": "planted"
+    }
+  ],
+  "wins": [
+    {
+      "win_id": "W01",
+      "episode": 4,
+      "win": "【赢了什么，必须可见】",
+      "cost": "【付出什么代价】",
+      "next_pressure": "【引出什么更大的压力】"
+    }
+  ],
+  "logic_patches": [
+    {
+      "patch_id": "L01",
+      "fact_id": "F01",
+      "question": "【逻辑洞】",
+      "answer": "【怎么解释，写成画面/动作】",
+      "planted_ep": 1,
+      "resolved_by_ep": 10
+    }
+  ],
+  "settlements": []
+}

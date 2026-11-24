@@ -1,0 +1,2 @@
+shot_id,episode_id,round_id,beat_id,scene_id,characters,story_goal,shot_size,camera,start_state,action,mid_state,camera_move,end_state,link_mode,link_from,link_anchor,duration,gen_duration,dialogue_ids,evidence_id,reveal_to,audio_mode,transition,subtitle,status,notes
+S001,1,R01,B01,LOC01,C01,"让观众看见陈重把手机翻面扣下，建立他不想接电话的状态",中近景,"平视，50mm","陈重坐在牌桌前，右手压在扣着的手机上","把手机翻面扣下","手机已经翻到一半，指尖还搭在屏幕边缘",固定,"手机屏幕朝下，手指仍压在机背上",open,,new-composition,4.0,5,L001,,,replace,cut,"这杯酒，算我敬你的。",ready,"首帧保留桌面右侧酒杯；以 storyboard.json 为准"

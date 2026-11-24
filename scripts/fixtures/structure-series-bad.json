@@ -1,0 +1,127 @@
+{
+  "enabled": true,
+  "format": "series",
+  "title": "结构反例",
+  "episodes": 12,
+  "episode_duration": 90,
+  "selling_point": "反例",
+  "audience_surrogate": "女主",
+  "engine": "反例",
+  "promise": {
+    "opening": "反例",
+    "final_payoff": "反例"
+  },
+  "truth": [
+    {
+      "fact_id": "F01",
+      "truth": "真相",
+      "revealed_ep": 12,
+      "logic_risk": true
+    }
+  ],
+  "countdown": {
+    "name": "倒计时",
+    "deadline_ep": 12,
+    "consequence": "后果"
+  },
+  "units": [
+    {
+      "unit_id": "A",
+      "episodes": [1, 12],
+      "question": "反例"
+    }
+  ],
+  "rounds": [
+    {
+      "round_id": "R01",
+      "unit_id": "A",
+      "episodes": [1, 7],
+      "question": "过长回合",
+      "evidence": ["E01"],
+      "counterattack": "反扑",
+      "settlement": "结算",
+      "board_change": "换局",
+      "next_fire": "火种",
+      "reveals": ["F01"],
+      "reveal_to": ["audience"],
+      "win_id": "W01"
+    },
+    {
+      "round_id": "R02",
+      "unit_id": "A",
+      "episodes": [8, 12],
+      "question": "证据倒置",
+      "evidence": ["E02"],
+      "counterattack": "反扑",
+      "settlement": "结算",
+      "board_change": "换局",
+      "next_fire": "火种"
+    }
+  ],
+  "paywalls": [
+    {
+      "level": 1,
+      "episode": 7,
+      "type": "identity-drop",
+      "promise": "反例",
+      "payoff_by": 7
+    }
+  ],
+  "knowledge": [
+    {
+      "fact_id": "F01",
+      "subject": "audience",
+      "state": "confirm",
+      "episode": 1
+    },
+    {
+      "fact_id": "F01",
+      "subject": "protagonist",
+      "state": "unknown",
+      "episode": 12
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "E01",
+      "proves": "F01",
+      "first_seen_ep": 1,
+      "used_ep": [7],
+      "source": "反例"
+    },
+    {
+      "evidence_id": "E02",
+      "proves": "F01",
+      "first_seen_ep": 12,
+      "used_ep": [8],
+      "source": "反例"
+    }
+  ],
+  "wins": [
+    {
+      "win_id": "W01",
+      "episode": 1,
+      "win": "赢了",
+      "cost": "代价",
+      "next_pressure": "压力"
+    },
+    {
+      "win_id": "W02",
+      "episode": 12,
+      "win": "又赢了",
+      "cost": "代价",
+      "next_pressure": "压力"
+    }
+  ],
+  "logic_patches": [
+    {
+      "patch_id": "L01",
+      "fact_id": "F01",
+      "question": "逻辑洞",
+      "answer": "解释",
+      "planted_ep": 10,
+      "resolved_by_ep": 9
+    }
+  ],
+  "settlements": []
+}

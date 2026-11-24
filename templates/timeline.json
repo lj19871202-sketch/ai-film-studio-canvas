@@ -1,0 +1,42 @@
+{
+  "title": "片名",
+  "width": 1080,
+  "height": 1920,
+  "fps": 30,
+  "output": "07_delivery/film.mp4",
+  "subtitle": {
+    "burn": true,
+    "font": "Microsoft YaHei",
+    "max_chars": 16,
+    "margin_v_ratio": 0.16
+  },
+  "shots": [
+    {
+      "shot_id": "S001",
+      "source": "05_assets/frames/S001.png",
+      "duration": 4.0,
+      "motion": "zoom-in",
+      "fit": "cover",
+      "transition": "cut",
+      "audio_mode": "mute",
+      "subtitles": [
+        {
+          "start": 0.3,
+          "end": 3.6,
+          "text": "这杯酒，算我敬你的。"
+        }
+      ]
+    }
+  ],
+  "dialogue": [
+    {
+      "line_id": "L001",
+      "source": "05_audio/voice/L001.mp3",
+      "at": 0.3,
+      "gain_db": 0,
+      "text": "这杯酒，算我敬你的。"
+    }
+  ],
+  "sfx": [],
+  "music": null
+}

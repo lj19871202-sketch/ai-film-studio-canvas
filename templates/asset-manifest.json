@@ -1,0 +1,28 @@
+{
+  "characters": [
+    {
+      "id": "C01",
+      "name": "陈重",
+      "master": "05_assets/characters/C01_master_v01.png",
+      "anchors": ["左眉尾浅疤", "单眼皮", "深灰夹克"],
+      "variants": []
+    }
+  ],
+  "locations": [
+    {
+      "id": "LOC01",
+      "name": "牌桌包间",
+      "master": "05_assets/locations/LOC01_master_v01.png",
+      "light": "右上方暖色吊灯",
+      "layout": "左门、右窗、中央方桌"
+    }
+  ],
+  "props": [
+    {
+      "id": "P01",
+      "name": "旧手机",
+      "master": "05_assets/props/P01_master_v01.png",
+      "states": ["屏幕朝上", "屏幕朝下"]
+    }
+  ]
+}

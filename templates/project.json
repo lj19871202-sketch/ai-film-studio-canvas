@@ -1,0 +1,90 @@
+{
+  "title": "片名",
+  "format": "vertical-drama",
+  "platform": "抖音 / 视频号 / 小红书",
+  "language": "zh-CN",
+  "episodes": 1,
+  "target_duration": 90,
+  "duration_scope": "per-episode",
+  "series": false,
+  "auto_profile": null,
+  "structure": "01_story/structure.json",
+  "aspect": "9:16",
+  "width": 1080,
+  "height": 1920,
+  "fps": 30,
+  "mode": "confirm-first",
+  "brief_status": "pending",
+  "input_mode": "novel",
+  "character_board": "four-panel",
+  "character_board_note": "面部特写 + 正/侧/背全身，脸只出现一次、跨集换脸最少；适合长剧与多集复用。",
+  "segment_link_mode": "tail-frame",
+  "segment_link_mode_note": "tail-frame：分镜声明 link.anchor=tail-frame 时，从上一镜成片可用段末帧续接为本镜首帧，按顺序生成；ref2va：本镜计划首帧 + 上一镜末尾参考视频，各镜独立生成；mixed：逐镜读取 video_route，FL2VA 镜头用强首帧，Ref2VA 镜头用多模态参考，同一镜头不能叠加两种控制目标；parallel：各镜独立生成。",
+  "storyboard_rules": {
+    "segment_mode": "smart",
+    "segment_seconds": 10,
+    "segment_range": [8, 12],
+    "shot_count": "auto",
+    "shot_seconds": "auto",
+    "shot_pace": "standard",
+    "dialogue_density": "standard",
+    "dialogue": null,
+    "performance_intensity": 5,
+    "camera_energy": 5,
+    "transition": "smart",
+    "transition_ms": 150
+  },
+  "field_sources": {
+    "input_mode": "pending",
+    "genre": "pending",
+    "emotional_promise": "pending",
+    "audience": "pending",
+    "duration": "pending",
+    "protagonist": "pending",
+    "budget": "pending",
+    "platform": "pending"
+  },
+  "audience": "18–35 岁中文短视频用户",
+  "genre": "都市悬疑 + 情感反转",
+  "emotional_promise": "前 3 秒困惑，中段紧张，结尾释放",
+  "protagonist": "一个被逼到墙角的普通人，主要角色 1–2 人",
+  "visual_style": "电影写实，低饱和，自然光，轻胶片颗粒",
+  "dialogue_style": "中文口语短句，有潜台词",
+  "subtitle": "中文硬字幕 + 外挂 SRT",
+  "toonflow": {
+    "workspace": "toonflow",
+    "canvas": "ai-film-studio"
+  },
+  "channel_status": "pending",
+  "channels": {
+    "status": "pending",
+    "route": null,
+    "image_model": null,
+    "video_model": null,
+    "video_model_fl2va": null,
+    "video_model_ref2va": null,
+    "plan_file": "00_producer/channel-plan.json"
+  },
+  "production_profile": null,
+  "directing_gates": {
+    "segment_contract": true,
+    "continuity_plan": true,
+    "note": "4b 段合同与 4c 衔接报告由所有正式生产入口强制校验；老项目也要补齐。"
+  },
+  "budget": {
+    "currency": "CNY",
+    "paid_allowed": false,
+    "amount_limit": null,
+    "used": 0,
+    "max_assets_per_run": 1,
+    "max_shots_per_run": 1,
+    "note": "paid_allowed=false：不调用付费接口；amount_limit=null：未做金额控制（无价格接口）"
+  },
+  "content_boundaries": [],
+  "rights": {
+    "likeness": "仅使用已授权或虚构人物",
+    "voice": "仅使用已授权或虚构音色",
+    "music": "仅使用已授权/可商用音乐",
+    "references": "参考只提取方法，不复刻作品"
+  }
+}

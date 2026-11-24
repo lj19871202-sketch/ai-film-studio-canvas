@@ -1,0 +1,60 @@
+{
+  "title": "片名",
+  "width": 1080,
+  "height": 1920,
+  "fps": 30,
+  "shots": [
+    {
+      "shot_id": "S001",
+      "segment_id": "SEG01",
+      "beat_id": "B01",
+      "episode_id": 1,
+      "round_id": "R01",
+      "scene_id": "LOC01",
+      "characters": ["C01"],
+      "story_goal": "让观众看见陈重把手机翻面扣下，建立他不想接电话的状态",
+      "shot_size": "中近景",
+      "camera": "平视，50mm",
+      "start_state": "陈重坐在牌桌前，右手压在扣着的手机上",
+      "action": "把手机翻面扣下",
+      "mid_state": "手机已经翻到一半，指尖还搭在屏幕边缘",
+      "camera_move": "固定",
+      "directing": {
+        "shot_role": "establish",
+        "focus": "压在手机上的右手",
+        "framing": "三分构图，人物居右，左侧留牌桌纵深；前景酒杯虚化",
+        "lighting": "窗侧冷光作主光，桌面暖灯补脸，明暗比 4:1",
+        "performance": "视线落在牌桌不抬眼；翻面前停半拍，指节发白",
+        "sound": "压低的人声与牌桌摩擦；翻面瞬间抽掉环境声"
+      },
+      "references": [
+        { "id": "C01", "kind": "character", "use": "identity" },
+        { "id": "LOC01", "kind": "location", "use": "space" }
+      ],
+      "must_hit": ["手机屏幕朝下", "右手仍压在机背上"],
+      "end_state": "手机屏幕朝下，手指仍压在机背上",
+      "link": {
+        "mode": "open",
+        "anchor": "new-composition",
+        "reason": "全片第一镜，直接建立人物与牌桌"
+      },
+      "duration": 4.0,
+      "gen_duration": 5,
+      "dialogue_ids": ["L001"],
+      "evidence_id": null,
+      "reveal_to": [],
+      "audio_mode": "replace",
+      "transition": "cut",
+      "subtitle": "这杯酒，算我敬你的。",
+      "card": {
+        "title": "最后一手",
+        "kicker": "B01 · LOC01 · 中近景",
+        "footer": "陈重 · 把手机翻面扣下"
+      },
+      "status": "ready",
+      "notes": "首帧需保留桌面右侧的酒杯"
+    }
+  ],
+  "sfx": [],
+  "music": null
+}

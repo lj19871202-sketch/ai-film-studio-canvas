@@ -1,0 +1,1103 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
+import { createClient } from "./lib/toonflow-mcp.mjs";
+import {
+  assertTailBinding,
+  audioReferenceLimit,
+  imageReferenceLimit,
+  selectRef2VAMode,
+  selectVideoMode,
+  videoReferenceLimit,
+} from "./lib/video-modes.mjs";
+import {
+  buildProductionProfile,
+  resolveResolution,
+} from "./lib/production-profile.mjs";
+import {
+  canvasBindingOf,
+  ensureCanvasBinding,
+  resolveCanvasName,
+  resolveWorkspacePath,
+} from "./lib/canvas-binding.mjs";
+import { channelConfirmed } from "./lib/channel-gate.mjs";
+import { resolveDeclaredModel } from "./lib/model-selection.mjs";
+
+const args = parseArgs(process.argv.slice(2));
+const project = path.resolve(String(args.project || ""));
+if (args.help && !args.project) {
+  console.log(`用法：node scripts/plan_channels.mjs --project <项目目录> [选项]
+
+立项后、写剧本前运行。只读取 Toonflow 当前图片/视频模型，不生成、不计费。
+把可用模型和状态输出到 00_producer/channel-plan.md，由用户选定后再回填。
+
+  --workspace <目录>       Toonflow 工作区，默认 <项目>/toonflow
+  --canvas <名称>          画布名；默认读 project.json 的 toonflow.canvas
+  --route A|B|C            选定制作路线：A 图生视频 / B 首帧运镜 / C 实拍混剪
+  --image-model <p/m>      选定图片模型，必须是预检清单里的可用项
+  --video-model <p/m>      选定共享视频模型，路线 A 的非混排必填
+  --video-model-fl2va <p/m>    混排时 FL2VA 镜头使用的视频模型
+  --video-model-ref2va <p/m>   混排时 Ref2VA 镜头使用的视频模型
+  --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
+  --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段的长度，默认 3（与 toonflow_bridge 同参数）
+  --resolution <档位>      成片分辨率档位，默认 720P；不同档位支持的单镜时长可能不同
+  --provider <id>          只看某个供应商
+  --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
+  --json                   终端只输出 channel-plan.json`);
+  process.exit(0);
+}
+if (!args.project || !fs.existsSync(project)) {
+  console.error(`用法：node scripts/plan_channels.mjs --project <项目目录> [选项]
+
+立项后、写剧本前运行。只读取 Toonflow 当前图片/视频模型，不生成、不计费。
+把可用模型和状态输出到 00_producer/channel-plan.md，由用户选定后再回填。
+
+  --workspace <目录>       Toonflow 工作区，默认 <项目>/toonflow
+  --canvas <名称>          画布名；默认读 project.json 的 toonflow.canvas
+  --route A|B|C            选定制作路线：A 图生视频 / B 首帧运镜 / C 实拍混剪
+  --image-model <p/m>      选定图片模型，必须是预检清单里的可用项
+  --video-model <p/m>      选定共享视频模型，路线 A 的非混排必填
+  --video-model-fl2va <p/m>    混排时 FL2VA 镜头使用的视频模型
+  --video-model-ref2va <p/m>   混排时 Ref2VA 镜头使用的视频模型
+  --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
+  --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段的长度，默认 3（与 toonflow_bridge 同参数）
+  --resolution <档位>      成片分辨率档位，默认 720P；不同档位支持的单镜时长可能不同
+  --provider <id>          只看某个供应商
+  --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
+  --json                   终端只输出 channel-plan.json
+
+不带选择参数时只做预检并输出选择卡；带 --route/--image-model/--video-model 时写回
+project.json 的 channels 与 production_profile，后续剧本、分镜和生成脚本直接复用。`);
+  process.exit(1);
+}
+
+const projectFile = path.join(project, "00_producer/project.json");
+const planJsonFile = path.join(project, "00_producer/channel-plan.json");
+const planMdFile = path.join(project, "00_producer/channel-plan.md");
+const config = readJson(projectFile, {});
+const binding = canvasBindingOf(project);
+const workspace = path.resolve(
+  String(args.workspace || resolveWorkspacePath(project, binding.workspace)),
+);
+let canvasName;
+try {
+  canvasName = resolveCanvasName({ project, cliCanvas: args.canvas, workspace });
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
+
+function readJson(file, fallback) {
+  if (!fs.existsSync(file)) return fallback;
+  return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+}
+
+function writeJson(file, value) {
+  ensureDir(path.dirname(file));
+  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
+function modelSpec(item) {
+  return `${item.providerId}/${item.modelId}`;
+}
+
+function modesOf(item) {
+  return (item.mode || [])
+    .flat()
+    .filter((entry) => typeof entry === "string");
+}
+
+/**
+ * 首帧能力不是“能用图片”就行：混合参考模型只能把首帧当参考，
+ * 不能把构图钉死。渠道预检必须提前说清，不能等 399 个镜头排完再阻断。
+ */
+function frameCapability(item) {
+  const single = selectVideoMode(item, { images: 1 });
+  const tail = assertTailBinding(single);
+  const dual = selectVideoMode(item, { images: 2 });
+  const ref2va = selectRef2VAMode(item, { images: 1, videos: 1 });
+  return {
+    single: single.blocked ? "不支持单图首帧" : single.binding,
+    single_warning: single.warning,
+    dual_frame: !dual.blocked,
+    dual_frame_mode: dual.blocked ? null : dual.mode,
+    dual_frame_block_reason: dual.blocked ? dual.warning : null,
+    tail_frame: !tail.blocked,
+    tail_block_reason: tail.blocked ? tail.warning : null,
+    ref2va: !ref2va.blocked,
+    ref2va_block_reason: ref2va.blocked ? ref2va.warning : null,
+    image_reference: imageReferenceLimit(item),
+    video_reference: videoReferenceLimit(item),
+    audio_reference: audioReferenceLimit(item),
+    // 模型“能接音频”不等于“会按音频驱动唇形”。这里只读取模型/供应商
+    // 显式声明，没声明就是 null，下游必须把它当未知并降级，不能猜测。
+    lip_sync:
+      item?.audioCapability?.lip_sync === true ||
+      item?.lip_sync === true
+        ? true
+        : item?.audioCapability?.lip_sync === false ||
+            item?.lip_sync === false
+          ? false
+          : null,
+  };
+}
+
+function availabilityOf(item, settings) {
+  if (settings.__error) return "状态未知";
+  const providerId = item.providerId || item.provider_id;
+  if (providerId === "toonflow") {
+    return settings.toonflowAccount ? "待余额确认" : "未登录账号";
+  }
+  const providerConfig = (settings.mediaProviderConfigs || {})[providerId];
+  if (!providerConfig) return "未安装供应商";
+  return providerConfig.apiKey ? "已配置 key" : "缺 API key";
+}
+
+function usable(item) {
+  return ["已配置 key", "待余额确认"].includes(item.availability);
+}
+
+function summarizeModel(item, settings) {
+  const capability = item.type === "video" ? frameCapability(item) : null;
+  return {
+    spec: modelSpec(item),
+    provider_id: item.providerId,
+    model_id: item.modelId,
+    label: item.label || item.modelId,
+    type: item.type,
+    modes: modesOf(item),
+    mode_groups: (item.mode || []).filter(Array.isArray),
+    image_sizes: item.imageSizes || [],
+    image_ratios: item.imageRatios || [],
+    duration_resolution: item.durationResolutionMap || [],
+    availability: availabilityOf(item, settings),
+    selectable: usable({ ...item, availability: availabilityOf(item, settings) }),
+    ...(capability ? { frame_capability: capability } : {}),
+    ...(capability
+      ? { audio_capability: { lip_sync: capability.lip_sync } }
+      : {}),
+    ...(item.type === "video"
+      ? {
+          reference_limits: {
+            image: imageReferenceLimit(item),
+            video: videoReferenceLimit(item),
+            audio: audioReferenceLimit(item),
+          },
+        }
+      : {}),
+  };
+}
+
+function byUsableThenName(left, right) {
+  if (left.selectable !== right.selectable) return left.selectable ? -1 : 1;
+  return left.spec.localeCompare(right.spec);
+}
+
+// 连接失败时仍可复用上次预检清单；但只有用户显式选 B/C 才允许离线落盘。
+const previousPlan = readJson(planJsonFile, null);
+let connectionError = null;
+let imageModels = previousPlan?.image?.models || [];
+let videoModels = previousPlan?.video?.models || [];
+let canvasId = null;
+let settings = {};
+let settingsError = null;
+let boundWorkspace = "toonflow";
+
+const client = createClient();
+if (!fs.existsSync(workspace)) ensureDir(workspace);
+try {
+  const target = await client.ensureProject(workspace);
+  console.log(`Toonflow 工作区：${workspace}（画布 ${target.canvasId}）`);
+  const canvases =
+    (await client.call("getCanvas", { include: ["canvases"], limit: 100 }, target)).canvases ||
+    [];
+  canvasId = canvases.find((item) => item.name === canvasName)?.id;
+  if (!canvasId) {
+    const created = await client.call("addCanvas", { name: canvasName }, target);
+    canvasId = created.canvasId || created.id;
+    console.log(`新建画布：${canvasId}`);
+  } else {
+    await client.call("switchCanvas", { canvasId }, target);
+    console.log(`复用画布：${canvasId}`);
+  }
+  const canvasTarget = {
+    connectionId: target.connectionId,
+    directory: workspace,
+    canvasId,
+  };
+  const bound = ensureCanvasBinding({ project, canvas: canvasName, workspace });
+  boundWorkspace = bound?.workspace || "toonflow";
+
+  const nodeTypes =
+    (await client.call("getCanvas", { include: ["nodeTypes"], limit: 100 }, canvasTarget))
+      .availableNodeTypes || [];
+  const typeOf = (name) =>
+    nodeTypes.find((item) => item.label === name || item.type.endsWith(name))?.type;
+  const imageType = typeOf("图片生成");
+  const videoType = typeOf("视频生成");
+
+  const existingNodes =
+    (await client.call("findCanvasNodes", { limit: 100 }, canvasTarget)).nodes || [];
+  const byLabel = new Map(existingNodes.map((node) => [node.label, node]));
+  const probes = [];
+  async function readModels(type, label) {
+    if (!type) return [];
+    const found = byLabel.get(label);
+    let nodeId = found?.id;
+    let created = false;
+    if (!nodeId) {
+      const result = await client.call(
+        "addNode",
+        { type, position: { x: 120, y: 80 }, label },
+        canvasTarget,
+      );
+      nodeId = result.node?.id;
+      created = true;
+      probes.push({ nodeId, label, created });
+    }
+    const nodeConfig = await client.call(
+      "nodeTools",
+      { nodeId, name: "node:getConfig", args: {} },
+      canvasTarget,
+    );
+    return nodeConfig.models || [];
+  }
+
+  imageModels = (await readModels(imageType, "预检 · 图片模型")).map((item) =>
+    summarizeModel(item, settings),
+  );
+  videoModels = (await readModels(videoType, "预检 · 视频模型")).map((item) =>
+    summarizeModel(item, settings),
+  );
+
+  settings = await client
+    .call("getSettings", {}, { connectionId: target.connectionId, directory: workspace })
+    .catch((error) => {
+      settingsError = error.message;
+      return {};
+    });
+  if (settingsError) settings.__error = settingsError;
+  imageModels = imageModels.map((item) => {
+    const availability = availabilityOf(item, settings);
+    return { ...item, availability, selectable: usable({ ...item, availability }) };
+  });
+  videoModels = videoModels.map((item) => {
+    const availability = availabilityOf(item, settings);
+    return { ...item, availability, selectable: usable({ ...item, availability }) };
+  });
+
+  for (const probe of probes) {
+    if (!probe.created) continue;
+    await client
+      .call("deleteNodes", { nodeIds: [probe.nodeId] }, canvasTarget)
+      .catch(() => {});
+  }
+} catch (error) {
+  connectionError = error.message;
+  if (!args.force && !args.route) {
+    console.error(`Toonflow 预检失败：${error.message}`);
+    console.error(
+      "\n请启动并恢复 Toonflow 主窗口后重试；若已确定走 B 首帧运镜或 C 实拍，可加 --route B/C --force 记录保底路线。",
+    );
+  }
+}
+
+imageModels.sort(byUsableThenName);
+videoModels.sort(byUsableThenName);
+
+const providerFilter = args.provider ? String(args.provider) : null;
+if (providerFilter) {
+  imageModels = imageModels.filter((item) => item.provider_id === providerFilter);
+  videoModels = videoModels.filter((item) => item.provider_id === providerFilter);
+}
+
+const imageReady = imageModels.some((item) => item.selectable);
+const videoReady = videoModels.some((item) => item.selectable);
+const suggestedRoute = imageReady && videoReady ? "A" : "B";
+const blockers = [];
+if (!imageReady) blockers.push("没有可用的图片模型；路线 B 会退回信息卡，写实首帧需先补图片 key");
+if (!videoReady) blockers.push("没有可用的视频模型；不能走路线 A，可选 B 首帧运镜或先补视频 key");
+if (connectionError) blockers.push(`Toonflow 未连接：${connectionError}`);
+if (settingsError) blockers.push(`无法读取 Toonflow 供应商设置：${settingsError}`);
+
+const routeArg = args.route ? String(args.route).toUpperCase() : null;
+if (routeArg && !["A", "B", "C"].includes(routeArg)) {
+  console.error(`--route 只能是 A / B / C，收到 "${args.route}"。`);
+  process.exit(1);
+}
+const segmentLinkArg = args["segment-link"]
+  ? String(args["segment-link"]).trim().toLowerCase()
+  : null;
+const resolutionRequested = String(
+  args.resolution || config.production_profile?.resolution || "",
+).trim() || null;
+const ref2vaTailSeconds =
+  args["ref2va-tail-seconds"] === undefined
+    ? 3
+    : Number(args["ref2va-tail-seconds"]);
+if (
+  !Number.isFinite(ref2vaTailSeconds) ||
+  ref2vaTailSeconds <= 0 ||
+  ref2vaTailSeconds > 10
+) {
+  console.error("--ref2va-tail-seconds 必须是 0–10 之间的正数。");
+  process.exit(1);
+}
+if (
+  segmentLinkArg &&
+  !["tail-frame", "ref2va", "mixed", "parallel"].includes(segmentLinkArg)
+) {
+  console.error(
+    `--segment-link 只能是 tail-frame / ref2va / mixed / parallel，收到 "${segmentLinkArg}"。`,
+  );
+  process.exit(1);
+}
+const requestedModel =
+  args["image-model"] ||
+  args["video-model"] ||
+  args["video-model-fl2va"] ||
+  args["video-model-ref2va"] ||
+  args.model;
+const offlineFallback = Boolean(args.force) && ["B", "C"].includes(routeArg);
+if (connectionError && requestedModel && !offlineFallback) {
+  console.error(
+    `Toonflow 未连接，无法核对模型是否真实存在、是否有 key：${connectionError}\n` +
+      "先恢复 Toonflow 主窗口再预检，不要按上一次清单盲选模型。\n" +
+      "若已确定走 B 首帧运镜或 C 实拍，用 --route B/C --force 记录保底路线。",
+  );
+  process.exit(1);
+}
+const configuredRoute = String(config.channels?.route || "").trim().toUpperCase() || null;
+const effectiveRoute = routeArg || configuredRoute;
+if (routeArg === "B" && segmentLinkArg && segmentLinkArg !== "parallel") {
+  console.error("路线 B 没有视频模型，--segment-link 只能是 parallel。");
+  process.exit(1);
+}
+const routeIsB = effectiveRoute === "B";
+const autoParallel =
+  routeIsB &&
+  !segmentLinkArg &&
+  (config.segment_link_mode || "tail-frame") !== "parallel";
+if (autoParallel) {
+  console.warn(
+    "路线 B 没有视频模型：segment_link_mode 自动改为 parallel，分镜不能声明尾帧接力。",
+  );
+}
+const effectiveSegmentLink =
+  segmentLinkArg ??
+  (routeIsB ? "parallel" : config.segment_link_mode ?? "tail-frame");
+const wantsMixed = effectiveSegmentLink === "mixed";
+const imageArg = args["image-model"] ? String(args["image-model"]) : null;
+const videoArg = args["video-model"]
+  ? String(args["video-model"])
+  : args.model
+    ? String(args.model)
+    : null;
+const videoFl2vaArg = args["video-model-fl2va"]
+  ? String(args["video-model-fl2va"])
+  : null;
+const videoRef2vaArg = args["video-model-ref2va"]
+  ? String(args["video-model-ref2va"])
+  : null;
+
+function chooseModel(list, spec, flag) {
+  if (!spec) return null;
+  const resolved = resolveDeclaredModel(
+    list.map((item) => ({ providerId: item.provider_id, modelId: item.model_id })),
+    spec,
+  );
+  const found = resolved.model
+    ? list.find(
+        (item) =>
+          item.provider_id === resolved.model.providerId &&
+          item.model_id === resolved.model.modelId,
+      )
+    : null;
+  if (!found) {
+    console.error(`\n${flag} "${spec}"：${resolved.error}\n可选：`);
+    console.error(
+      list.length
+        ? list.map((item) => `  ${item.spec}｜${item.availability}`).join("\n")
+        : "  （无，请先连接 Toonflow 预检）",
+    );
+    process.exit(1);
+  }
+  if (!found.selectable) {
+    console.error(
+      `\n${flag} "${found.spec}" 当前不可生成：${found.availability}。` +
+        "\n先到 Toonflow 设置补齐 key/余额，或换一个可用模型。",
+    );
+    process.exit(1);
+  }
+  return found;
+}
+
+const selectedImage = chooseModel(imageModels, imageArg, "--image-model");
+const selectedVideo = chooseModel(videoModels, videoArg, "--video-model");
+const selectedVideoFl2va = chooseModel(
+  videoModels,
+  videoFl2vaArg,
+  "--video-model-fl2va",
+);
+const selectedVideoRef2va = chooseModel(
+  videoModels,
+  videoRef2vaArg,
+  "--video-model-ref2va",
+);
+const previousImage = previousPlan?.image?.selected
+  ? imageModels.find((item) => item.spec === previousPlan.image.selected)
+  : null;
+const previousVideo = previousPlan?.video?.selected
+  ? videoModels.find((item) => item.spec === previousPlan.video.selected)
+  : null;
+const previousVideoFl2va = previousPlan?.video?.selected_fl2va
+  ? videoModels.find((item) => item.spec === previousPlan.video.selected_fl2va)
+  : previousVideo;
+const previousVideoRef2va = previousPlan?.video?.selected_ref2va
+  ? videoModels.find((item) => item.spec === previousPlan.video.selected_ref2va)
+  : previousVideo;
+const configuredVideoFl2va = config.channels?.video_model_fl2va
+  ? videoModels.find((item) => item.spec === config.channels.video_model_fl2va)
+  : null;
+const configuredVideoRef2va = config.channels?.video_model_ref2va
+  ? videoModels.find((item) => item.spec === config.channels.video_model_ref2va)
+  : null;
+const effectiveImage = selectedImage || previousImage;
+const effectiveVideoFl2va =
+  selectedVideoFl2va ||
+  selectedVideo ||
+  configuredVideoFl2va ||
+  previousVideoFl2va ||
+  previousVideo;
+const effectiveVideoRef2va =
+  selectedVideoRef2va ||
+  selectedVideo ||
+  configuredVideoRef2va ||
+  previousVideoRef2va ||
+  previousVideo;
+const effectiveVideo = wantsMixed
+  ? null
+  : effectiveSegmentLink === "ref2va"
+    ? effectiveVideoRef2va
+    : effectiveVideoFl2va;
+// 分辨率必须取模型真的声明过的一档：手写一个它没有的档位，
+// 生成时会静默回落到最后一档，时长上限也跟着算错。
+const resolutionModels = wantsMixed
+  ? [effectiveVideoFl2va, effectiveVideoRef2va]
+  : [effectiveVideo];
+const resolutionChecks = resolutionModels
+  .filter(Boolean)
+  .map((item) => resolveResolution(item, resolutionRequested));
+// 混排是一条成片：两个模型必须共用同一个档位，不能各选各的。
+// 取交集后按 720P 优先规则挑一档，交集为空就阻断。
+const resolutionForMixed = (() => {
+  if (!wantsMixed || resolutionChecks.length < 2) return null;
+  const [first, ...rest] = resolutionChecks.map((check) => check.available);
+  const common = first.filter((item) =>
+    rest.every((list) =>
+      list.some((value) => value.toLowerCase() === item.toLowerCase()),
+    ),
+  );
+  if (!common.length) return { resolution: null, available: [] };
+  const preferred = resolveResolution(
+    { duration_resolution: [{ resolution: common, duration: [1] }] },
+    resolutionRequested,
+  );
+  return { resolution: preferred.resolution || common.at(-1), available: common };
+})();
+const resolutionUndefined = resolutionChecks.filter(
+  (check) => resolutionRequested && !check.declared,
+);
+if (resolutionUndefined.length) {
+  const detail = resolutionModels
+    .filter(Boolean)
+    .filter((item) => !resolveResolution(item, resolutionRequested).declared)
+    .map(
+      (item) =>
+        `${item.spec} 只支持 ${
+          resolveResolution(item, resolutionRequested).available.join("/") || "（未声明档位）"
+        }`,
+    );
+  console.error(
+    `--resolution "${resolutionRequested}" 不是所选模型声明的档位：\n  ${detail.join("\n  ")}\n` +
+      "换一个声明过的档位，或换支持该档位的模型。",
+  );
+  process.exit(1);
+}
+if (wantsMixed && resolutionChecks.length >= 2 && !resolutionForMixed?.resolution) {
+  console.error(
+    "--segment-link mixed 的两个模型没有共同的分辨率档位：\n" +
+      resolutionModels
+        .filter(Boolean)
+        .map(
+          (item) =>
+            `  ${item.spec}: ${resolveResolution(item, null).available.join("/") || "（未声明）"}`,
+        )
+        .join("\n") +
+      "\n换模型，或改成分开的两条路线。",
+  );
+  process.exit(1);
+}
+const resolutionArg =
+  (wantsMixed ? resolutionForMixed?.resolution : null) ||
+  resolutionRequested ||
+  resolutionChecks
+    .map((check) => check.resolution)
+    .filter(Boolean)
+    .at(-1) ||
+  "720P";
+const needsWrite = Boolean(
+  routeArg ||
+    selectedImage ||
+    selectedVideo ||
+    selectedVideoFl2va ||
+    selectedVideoRef2va ||
+    args["segment-link"],
+);
+const now = new Date().toISOString();
+const productionProfile = effectiveRoute
+  ? buildProductionProfile({
+      route: effectiveRoute,
+      segmentLink: effectiveSegmentLink,
+      image: effectiveImage,
+      video: effectiveVideo,
+      videoFl2va: effectiveVideoFl2va,
+      videoRef2va: effectiveVideoRef2va,
+      resolution: resolutionArg,
+      generatedAt: now,
+      referenceVideoMaxSeconds: ref2vaTailSeconds,
+    })
+  : previousPlan?.production_profile || config.production_profile || null;
+
+// 已确认渠道可能在 Toonflow 升级、供应商下线或插件重装后消失。
+// 只在本次没有重新选模型时检查，避免用旧配置干扰一次显式换模型。
+function currentModel(list, spec) {
+  if (!spec) return null;
+  const resolved = resolveDeclaredModel(
+    list.map((item) => ({ providerId: item.provider_id, modelId: item.model_id })),
+    spec,
+  );
+  return resolved.model
+    ? list.find(
+        (item) =>
+          item.provider_id === resolved.model.providerId &&
+          item.model_id === resolved.model.modelId,
+      )
+    : null;
+}
+const confirmedImageSpec =
+  channelConfirmed(config) && config.channels?.image_model
+    ? String(config.channels.image_model)
+    : null;
+const confirmedVideoSpec =
+  channelConfirmed(config) && config.channels?.video_model
+    ? String(config.channels.video_model)
+    : null;
+const confirmedVideoFl2vaSpec =
+  channelConfirmed(config) && config.channels?.video_model_fl2va
+    ? String(config.channels.video_model_fl2va)
+    : null;
+const confirmedVideoRef2vaSpec =
+  channelConfirmed(config) && config.channels?.video_model_ref2va
+    ? String(config.channels.video_model_ref2va)
+    : null;
+const confirmedImage =
+  !selectedImage && confirmedImageSpec
+    ? currentModel(imageModels, confirmedImageSpec)
+    : null;
+const confirmedVideo =
+  !selectedVideo && confirmedVideoSpec
+    ? currentModel(videoModels, confirmedVideoSpec)
+    : null;
+const confirmedVideoFl2va =
+  !selectedVideoFl2va && confirmedVideoFl2vaSpec
+    ? currentModel(videoModels, confirmedVideoFl2vaSpec)
+    : null;
+const confirmedVideoRef2va =
+  !selectedVideoRef2va && confirmedVideoRef2vaSpec
+    ? currentModel(videoModels, confirmedVideoRef2vaSpec)
+    : null;
+const staleChannels = [];
+if (!selectedImage && confirmedImageSpec && !confirmedImage) {
+  staleChannels.push(`图片模型 ${confirmedImageSpec} 已不在 Toonflow 当前清单`);
+} else if (!selectedImage && confirmedImage && !confirmedImage.selectable) {
+  staleChannels.push(
+    `图片模型 ${confirmedImage.spec} 当前不可生成（${confirmedImage.availability}）`,
+  );
+}
+const confirmedVideoChecks = [
+  {
+    selected: selectedVideo,
+    spec: confirmedVideoSpec,
+    model: confirmedVideo,
+    label: "视频模型",
+  },
+  {
+    selected: selectedVideoFl2va,
+    spec: confirmedVideoFl2vaSpec,
+    model: confirmedVideoFl2va,
+    label: "FL2VA 视频模型",
+  },
+  {
+    selected: selectedVideoRef2va,
+    spec: confirmedVideoRef2vaSpec,
+    model: confirmedVideoRef2va,
+    label: "Ref2VA 视频模型",
+  },
+];
+const checkedVideoSpecs = new Set();
+for (const check of confirmedVideoChecks) {
+  if (check.selected || !check.spec || checkedVideoSpecs.has(check.spec)) continue;
+  checkedVideoSpecs.add(check.spec);
+  if (!check.model) {
+    staleChannels.push(`${check.label} ${check.spec} 已不在 Toonflow 当前清单`);
+  } else if (!check.model.selectable) {
+    staleChannels.push(
+      `${check.label} ${check.model.spec} 当前不可生成（${check.model.availability}）`,
+    );
+  }
+}
+for (const message of staleChannels) {
+  blockers.push(`已确认渠道失效：${message}。重新选择模型后再生成。`);
+}
+
+// 尾帧接力是项目级策略；选了只有混合参考的视频模型却继续排尾帧，
+// 只会在生成阶段逐镜阻断。这里提前把冲突说清，让人当场换模型或改策略。
+const wantsTailFrame = effectiveSegmentLink === "tail-frame";
+const tailVideoForCheck = selectedVideo || selectedVideoFl2va;
+if (
+  tailVideoForCheck &&
+  wantsTailFrame &&
+  tailVideoForCheck.frame_capability &&
+  !tailVideoForCheck.frame_capability.tail_frame
+) {
+  console.error(
+    `\n--video-model "${tailVideoForCheck.spec}" 不能做尾帧接力：${tailVideoForCheck.frame_capability.tail_block_reason}。\n` +
+      "两种处理：\n" +
+      "  1. 换成能钉首帧的模型（预检表 tail-frame=yes 的项）；\n" +
+      "  2. 明确改成分镜独立生成：加 --segment-link parallel（会写回 project.json）。\n" +
+      "不要带着这个模型生成 399 个 tail-frame 镜头。",
+  );
+  process.exit(1);
+}
+
+const wantsRef2VA = effectiveSegmentLink === "ref2va";
+const refVideoForCheck = selectedVideo || selectedVideoRef2va;
+if (
+  refVideoForCheck &&
+  wantsRef2VA &&
+  refVideoForCheck.frame_capability &&
+  !refVideoForCheck.frame_capability.ref2va
+) {
+  console.error(
+    `\n--video-model "${refVideoForCheck.spec}" 不能做 Ref2VA 尾段参考：${refVideoForCheck.frame_capability.ref2va_block_reason}。\n` +
+      "换成声明 imageReference + videoReference 的模型，或改用 --segment-link parallel。",
+  );
+  process.exit(1);
+}
+if (
+  wantsMixed &&
+  (routeArg === "A" ||
+    selectedVideo ||
+    selectedVideoFl2va ||
+    selectedVideoRef2va)
+) {
+  if (!effectiveVideoFl2va || !effectiveVideoRef2va) {
+    console.error(
+      "\n混排路线必须同时准备两个视频模型槽位：\n" +
+        "  --video-model-fl2va <能钉首帧的模型>\n" +
+        "  --video-model-ref2va <声明 imageReference + videoReference 的模型>\n" +
+        "同一个模型若确实同时具备两种能力，可以把两个参数写成同一个 spec。",
+    );
+    process.exit(1);
+  }
+  if (
+    effectiveVideoFl2va.frame_capability &&
+    !effectiveVideoFl2va.frame_capability.tail_frame
+  ) {
+    console.error(
+      `\n--video-model-fl2va "${effectiveVideoFl2va.spec}" 不能做 FL2VA：` +
+        `${effectiveVideoFl2va.frame_capability.tail_block_reason}。换模型后重试。`,
+    );
+    process.exit(1);
+  }
+  if (
+    effectiveVideoRef2va.frame_capability &&
+    !effectiveVideoRef2va.frame_capability.ref2va
+  ) {
+    console.error(
+      `\n--video-model-ref2va "${effectiveVideoRef2va.spec}" 不能做 Ref2VA：` +
+        `${effectiveVideoRef2va.frame_capability.ref2va_block_reason}。换模型后重试。`,
+    );
+    process.exit(1);
+  }
+}
+
+if (connectionError && needsWrite && !args.force) {
+  console.error(
+    `Toonflow 未连接，无法核对模型是否可用：${connectionError}\n` +
+      "如已确定走 B 首帧运镜或 C 实拍，请加 --force 记录保底路线；否则先恢复 Toonflow 再预检。",
+  );
+  process.exit(1);
+}
+
+if (routeArg === "A") {
+  const videoReadyForRoute = wantsMixed
+    ? effectiveVideoFl2va?.selectable && effectiveVideoRef2va?.selectable
+    : effectiveVideo?.selectable;
+  if (!effectiveImage?.selectable || !videoReadyForRoute) {
+    console.error(
+      wantsMixed
+        ? "路线 A 混排必须同时选定可用的 --image-model、--video-model-fl2va 和 --video-model-ref2va。\n" +
+            "图片模型用于首帧，两个视频槽位分别负责 FL2VA 与 Ref2VA 镜头；缺一个都不要提交付费任务。"
+        : "路线 A 必须同时选定可用的 --image-model 和 --video-model。\n" +
+            "图片模型用于首帧，视频模型用于图生视频；缺一个都不要提交付费任务。",
+    );
+    process.exit(1);
+  }
+}
+if (routeArg === "B" && !effectiveImage && imageReady) {
+  console.warn(
+    "路线 B 未选图片模型：将退回 make_cards.mjs 信息卡，不是写实首帧。" +
+      "要写实画面请补 --image-model。",
+  );
+}
+if (routeArg === "B" && !imageReady) {
+  console.warn("没有可用图片模型：路线 B 将使用 make_cards.mjs 的信息卡，不是写实首帧。");
+}
+if (routeArg === "C") console.warn("路线 C 需要用户提供实拍素材；请在分镜/素材目录里落实后再渲染。");
+
+const onlySegmentLink =
+  Boolean(args["segment-link"]) &&
+  !routeArg &&
+  !selectedImage &&
+  !selectedVideo &&
+  !selectedVideoFl2va &&
+  !selectedVideoRef2va;
+// 只要本次不换模型、原渠道本次预检仍可用，就不能因为“没带 --route”把
+// 已确认状态降级；否则同一次预检会改坏 project.json，下游以为模型没选。
+const keepsConfirmed =
+  !routeArg &&
+  !selectedImage &&
+  !selectedVideo &&
+  !selectedVideoFl2va &&
+  !selectedVideoRef2va &&
+  channelConfirmed(config) &&
+  staleChannels.length === 0;
+const nextChannelStatus = routeArg || keepsConfirmed ? "confirmed" : "pending";
+let status = "pending";
+if (needsWrite) {
+  status = routeArg
+    ? "confirmed"
+    : onlySegmentLink
+      ? nextChannelStatus
+      : "partial";
+}
+// 显式重选模型时，旧的失效渠道不再阻止本轮写回；但预检本身的阻塞项
+// 仍保留在 blockers 里，避免把“已换模型”误报成“连接失败”。
+if (needsWrite && (selectedImage || selectedVideo)) {
+  const onlyStale = blockers.every((item) => item.startsWith("已确认渠道失效："));
+  if (onlyStale) blockers.length = 0;
+} else if (staleChannels.length) {
+  status = "stale";
+} else if (connectionError || settingsError) {
+  status = "unavailable";
+} else if (!needsWrite && (imageReady || videoReady)) {
+  status = "ready";
+}
+
+const plan = {
+  generated_at: now,
+  project,
+  workspace,
+  canvas: canvasName,
+  canvas_id: canvasId,
+  status,
+  connection_error: connectionError,
+  suggested_route: suggestedRoute,
+  route: effectiveRoute,
+  image: {
+    selected: effectiveImage?.spec || confirmedImageSpec || null,
+    models: imageModels,
+  },
+  video: {
+    selected: wantsMixed
+      ? null
+      : effectiveVideo?.spec || confirmedVideoSpec || null,
+    selected_fl2va: wantsMixed
+      ? effectiveVideoFl2va?.spec || confirmedVideoFl2vaSpec || null
+      : null,
+    selected_ref2va: wantsMixed
+      ? effectiveVideoRef2va?.spec || confirmedVideoRef2vaSpec || null
+      : null,
+    models: videoModels,
+  },
+  production_profile: productionProfile,
+  blockers,
+};
+writeJson(planJsonFile, plan);
+
+function markdownTable(models) {
+  if (models.length === 0) return "（无）\n";
+  const rows = models.map(
+    (item) =>
+      `| [ ] | \`${item.spec}\` | ${item.label} | ${item.modes.join("/") || "-"} | ${capabilityText(item)} | ${tierText(item)} | ${item.availability} |`,
+  );
+  return [
+    "| 选择 | 模型 | 名称 | mode | 首帧能力 | 规格 / 档位 | 状态 |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    ...rows,
+  ].join("\n") + "\n";
+}
+
+function tierText(item) {
+  if (item.type === "video") {
+    const maps = item.duration_resolution || [];
+    if (!maps.length) return "未声明";
+    return maps
+      .map((entry) => {
+        const durations = (entry.duration || []).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+        const resolutions = entry.resolution || [];
+        const durationText = durations.length
+          ? durations.length === 1
+            ? `${durations[0]}s`
+            : `${durations[0]}–${durations[durations.length - 1]}s`
+          : "时长未声明";
+        return `${durationText} / ${resolutions.join(",") || "分辨率未声明"}`;
+      })
+      .join("；");
+  }
+  const sizes = item.image_sizes || [];
+  const ratios = item.image_ratios || [];
+  if (!sizes.length && !ratios.length) return "未声明";
+  return `${sizes.join(",") || "尺寸未声明"} · ${ratios.join(",") || "比例未声明"}`;
+}
+
+function capabilityText(item) {
+  const cap = item.frame_capability;
+  if (!cap) return "-";
+  const parts = [];
+  parts.push(cap.tail_frame ? `FL2VA=yes（${cap.single}）` : `FL2VA=no（${cap.single}）`);
+  parts.push(
+    cap.dual_frame
+      ? `双帧=yes（${cap.dual_frame_mode}）`
+      : "双帧=no（只接首帧）",
+  );
+  parts.push(
+    cap.ref2va
+      ? `Ref2VA=yes（图×${cap.image_reference || 0} / 视频×${cap.video_reference || 0} / 音频×${
+          cap.audio_reference || 0
+        }）`
+      : cap.image_reference || cap.audio_reference
+        ? `Ref2VA=no（缺 videoReference；图×${cap.image_reference || 0} / 音频×${
+            cap.audio_reference || 0
+          } 可做纯参考生成，但不能接上一镜片段）`
+        : "Ref2VA=no（无多模态参考）",
+  );
+  parts.push(
+    cap.lip_sync === true
+      ? "真口型=yes（已声明）"
+      : cap.audio_reference
+        ? "真口型=no/未验证（只借音色）"
+        : "真口型=no（无音频参考）",
+  );
+  return parts.join("；");
+}
+
+function videoSlotText(label, video) {
+  const refs = [
+    Number.isFinite(video.image_reference_limit)
+      ? `图×${video.image_reference_limit}`
+      : "",
+    Number.isFinite(video.video_reference_limit)
+      ? `视频×${video.video_reference_limit}`
+      : "",
+    video.audio_reference
+      ? `音频×${video.audio_reference_limit ?? "?"}`
+      : "",
+  ].filter(Boolean);
+  return `${label} ${refs.length ? refs.join(" / ") : "无参考"}；原生音频 ${
+    video.native_audio === true ? "已声明" : "未声明"
+  }`;
+}
+
+function profileText(profile) {
+  if (!profile) return "未确认（先选定路线与模型）";
+  const seconds = (value) =>
+    Number.isFinite(value) && value > 0 ? `${value}s` : "未声明";
+  const parts = [
+    `路线 ${profile.route || "未选"}`,
+    `衔接 ${profile.segment_link_mode || "-"}`,
+    `单镜最长 ${seconds(profile.max_shot_seconds)}`,
+  ];
+  if (
+    profile.max_shot_seconds_fl2va ||
+    profile.max_shot_seconds_ref2va
+  ) {
+    parts.push(
+      `FL2VA ${seconds(profile.max_shot_seconds_fl2va)} / Ref2VA ${seconds(profile.max_shot_seconds_ref2va)}`,
+    );
+  }
+  if (profile.image) {
+    parts.push(
+      profile.image.multi_reference
+        ? `图片参考 multiReference${profile.image.max_reference_images ? `×${profile.image.max_reference_images}` : ""}`
+        : "图片参考 无多参考",
+    );
+  }
+  // 混排时必须两个槽位分别报：只取 fl2va 会把 Ref2VA 的图/视频/音频上限全部漏掉。
+  if (profile.video?.fl2va) {
+    parts.push(videoSlotText("FL2VA 参考", profile.video.fl2va));
+  }
+  if (profile.video?.ref2va) {
+    parts.push(videoSlotText("Ref2VA 参考", profile.video.ref2va));
+  }
+  if (profile.video && !profile.video.fl2va && !profile.video.ref2va) {
+    parts.push(videoSlotText("视频参考", profile.video));
+  }
+  const budget = profile.motion_budget;
+  if (budget?.static_only) {
+    parts.push("动作节拍 0（静态构图）");
+  } else if (budget) {
+    const beats = [
+      Number.isFinite(budget.max_beats_fl2va)
+        ? `FL2VA ${budget.max_beats_fl2va}`
+        : "",
+      Number.isFinite(budget.max_beats_ref2va)
+        ? `Ref2VA ${budget.max_beats_ref2va}`
+        : "",
+    ].filter(Boolean);
+    if (beats.length) parts.push(`动作节拍估算 ${beats.join(" / ")}`);
+    if (budget.strong_first_frame) {
+      parts.push(`FL2VA 首帧槽 ${budget.strong_first_frame}`);
+    }
+  }
+  return parts.join("；");
+}
+const md = `# 输出渠道预检
+
+- 生成时间：${now}
+- 工作区：\`${workspace}\`
+- 画布：\`${canvasName}\`${canvasId ? `（${canvasId}）` : ""}
+- 状态：${status}
+- 建议路线：${suggestedRoute}
+- 已选路线：${effectiveRoute || "未选"}
+- 图片模型：${plan.image.selected || "未选"}
+- 视频模型：${
+  wantsMixed
+    ? `FL2VA=${plan.video.selected_fl2va || "未选"}；Ref2VA=${plan.video.selected_ref2va || "未选"}`
+    : plan.video.selected || "未选"
+}
+- 制作约束：${profileText(productionProfile)}
+
+## 图片模型
+
+${markdownTable(imageModels)}
+## 视频模型
+
+${markdownTable(videoModels)}
+## 阻塞项
+
+${blockers.length ? blockers.map((item) => `- ${item}`).join("\n") : "- 无"}
+
+## 回填命令
+
+\`\`\`powershell
+# 路线 A：图生视频
+node scripts/plan_channels.mjs --project "${project}" --route A \`
+  --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"
+
+# 路线 A · 独立 Ref2VA：各镜独立生成，上一镜尾段作为视频参考
+node scripts/plan_channels.mjs --project "${project}" --route A --segment-link ref2va \`
+  --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<Ref2VA 视频模型>"
+
+# 路线 A · FL2VA + Ref2VA 按镜头混排：两个视频槽位分别选定
+node scripts/plan_channels.mjs --project "${project}" --route A --segment-link mixed \`
+  --image-model "<供应商>/<图片模型>" \`
+  --video-model-fl2va "<供应商>/<FL2VA 视频模型>" \`
+  --video-model-ref2va "<供应商>/<Ref2VA 视频模型>"
+
+# 路线 B：首帧 + 运镜（无视频模型也能出片）
+node scripts/plan_channels.mjs --project "${project}" --route B \`
+  --image-model "<供应商>/<图片模型>"
+
+# 路线 C：实拍混剪
+node scripts/plan_channels.mjs --project "${project}" --route C --force
+\`\`\`
+`;
+ensureDir(path.dirname(planMdFile));
+fs.writeFileSync(planMdFile, md, "utf8");
+
+if (needsWrite) {
+  const channels = {
+    status: nextChannelStatus,
+    route: effectiveRoute,
+    image_model: plan.image.selected,
+    video_model: wantsMixed ? null : plan.video.selected,
+    video_model_fl2va: wantsMixed ? plan.video.selected_fl2va : null,
+    video_model_ref2va: wantsMixed ? plan.video.selected_ref2va : null,
+    resolution: resolutionArg,
+    plan_file: "00_producer/channel-plan.json",
+    workspace: boundWorkspace,
+    canvas: canvasName,
+    checked_at: now,
+    connection_error: connectionError,
+  };
+  writeJson(projectFile, {
+    ...config,
+    channel_status: nextChannelStatus,
+    channels,
+    ...(segmentLinkArg || autoParallel
+      ? { segment_link_mode: effectiveSegmentLink }
+      : {}),
+    ...(productionProfile ? { production_profile: productionProfile } : {}),
+    updated_at: now,
+  });
+}
+
+if (args.json) {
+  console.log(JSON.stringify(plan, null, 2));
+} else {
+  console.log(`\n=== 输出渠道预检（${status}） ===`);
+  console.log(`建议路线：${suggestedRoute}${routeArg ? `｜已选：${routeArg}` : ""}`);
+  console.log(`\n图片模型（${imageModels.length}）：`);
+  for (const item of imageModels) {
+    console.log(`  ${item.selectable ? "✓" : "×"} ${item.spec}｜${item.availability}`);
+  }
+  console.log(`\n视频模型（${videoModels.length}）：`);
+  for (const item of videoModels) {
+    console.log(
+      `  ${item.selectable ? "✓" : "×"} ${item.spec}｜${capabilityText(item)}｜${item.availability}`,
+    );
+  }
+  if (blockers.length) {
+    console.log("\n阻塞项：");
+    blockers.forEach((item) => console.log(`  - ${item}`));
+  }
+  console.log(`\n选择卡：${planMdFile}`);
+  if (!needsWrite) {
+    console.log(
+      `\n选定后回填：node scripts/plan_channels.mjs --project "${project}" ` +
+        '--route A --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"',
+    );
+    console.log("路线 B 可省略 --video-model；Toonflow 不可用时加 --force 记录保底路线。");
+  } else {
+    console.log(`\n已写回：${projectFile}`);
+    if (connectionError) {
+      console.log("已记录保底路线，但 Toonflow 未连接；恢复后请重跑预检补模型。");
+    } else if (!plan.image.selected && !plan.video.selected) {
+      console.log("已记录路线，但还没有选定模型；生成前请补预检。");
+    } else {
+      console.log("后续生成可直接复用已确认的图片/视频模型。");
+    }
+  }
+}
+
+if (staleChannels.length && !needsWrite) {
+  console.error("\n已确认渠道已失效，后续生成会失败：");
+  staleChannels.forEach((item) => console.error(`  - ${item}`));
+  console.error("重新运行 --route A/B 并指定当前可用模型后再进入资产/首帧阶段。");
+  process.exit(2);
+}
+if (connectionError && !args.force && !needsWrite) process.exit(2);

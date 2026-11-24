@@ -1,0 +1,12 @@
+{
+  "base_url": "",
+  "models_path": "models",
+  "speech_path": "audio/speech",
+  "voices_path": null,
+  "model": "",
+  "voice": "",
+  "default_speed": 1,
+  "voices": [],
+  "voice_map": {},
+  "instructions": ""
+}

@@ -1,0 +1,27 @@
+function positiveEpisode(shot) {
+  if (shot?.episode_id === undefined) return 1;
+  const value = Number(shot.episode_id);
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
+/** 只决定交付布局，不改变分镜或视频生成路线。 */
+export function deliveryPlanOf({ config = {}, shots = [], perEpisode = false, combineSeries = false } = {}) {
+  if (perEpisode && combineSeries) {
+    return { error: "--per-episode 与 --combine-series 互斥；请选择逐集交付或合集。" };
+  }
+  const episodeIds = shots.map(positiveEpisode);
+  if (episodeIds.some((id) => id === null)) {
+    return { error: "分镜存在非正整数 episode_id；先修正分镜再选择交付方式。" };
+  }
+  const episodes = new Set(episodeIds);
+  const series =
+    combineSeries ||
+    episodes.size > 1 ||
+    config?.auto_profile?.profile === "series" ||
+    Number(config?.episodes) > 1;
+  return {
+    per_episode: series && !combineSeries,
+    mode: series && !combineSeries ? "episodes" : "single",
+    episode_count: episodes.size,
+  };
+}

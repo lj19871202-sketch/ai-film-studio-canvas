@@ -1,0 +1,452 @@
+# 阶段 7：视频生成
+
+## 目标
+
+把通过验收的首帧变成有动作的视频片段。输入必须是：已验收首帧 + 已确认动作提示词 + 真实模型参数 + 声音路线。缺一项就补齐，不直接提交。
+
+## 先做小样
+
+批量前用 3 个代表镜头验证：
+
+1. 人物微表情（近景，轻微动作）。
+2. 人物与道具互动（中景，一个明确动作）。
+3. 轻运镜（推/拉/固定对比）。
+
+如果项目有正面对白，再加一个口型样本。小样全部通过再批量；一类失败就调整路线，不要用数量赌成功率。
+
+## 选择路线
+
+| 条件 | 路线 | 说明 |
+| --- | --- | --- |
+| 有可用视频 API 且 `paid_allowed=true` | A 图生视频 | 优先 Seedance/MiniMax/可灵等；按真实文档参数 |
+| 无 API / 未授权付费 / 连续失败 | B 首帧运镜 | 先过样张闸门，再进 `render_film.mjs` 用运动参数做动态分镜 |
+| 用户提供实拍素材 | C 实拍混剪 | 补首帧、补反应镜、统一调色 |
+
+路线 B 的 motion 取值：`zoom-in`、`zoom-out`、`pan-left`、`pan-right`、`static`。一个镜头只选一种；对白镜头建议 `static` 或极轻推，避免观众晕。
+
+### 路线 B 样张闸门
+
+路线 B 不调用视频模型，没有“生成失败”会自然拦住量产；如果运镜、字幕或构图有问题，会等整片渲染完才暴露。所以整片渲染前必须过样张：
+
+```powershell
+# 1. 先构建整片时间线（样张会从这份时间线取子集）
+node scripts/build_timeline.mjs --project "<项目>" --force
+
+# 2. 自动挑 2–3 个代表镜头（优先含对白、非静态运镜、长镜），渲染样张
+node scripts/sample_route_b.mjs --project "<项目>"
+
+# 3. 打开样张看片
+#    07_delivery/b-sample/b-sample.mp4
+#    07_delivery/b-sample/b-sample.md（必看项）
+
+# 4. 逐镜记录结论；全部 pass 才放行
+node scripts/sample_route_b.mjs --project "<项目>" --mark "S001=pass,S004=pass"
+
+# 5. 再渲染整片
+node scripts/render_film.mjs --project "<项目>"
+```
+
+判据：
+
+- 至少 2 个、最多 3 个样张镜头；人工指定用 `--shots S001,S004`。
+- 任何一镜 `fail` 或 `pending`，`render_film.mjs` / `auto_film.mjs` 退出码 2，不渲染整片。
+- 样张指纹覆盖镜头内容、时长、素材、运镜、字幕与音频；改过分镜或时间线后旧结论自动失效。
+- 按集出片时每集独立样张：`--timeline 06_edit/timeline-E01.json`，记录在 `06_edit/b-route-sample-E01.json`。
+- 样张渲染本身不会被闸门拦住（识别 `06_edit/b-sample[-E##].timeline.json`），但样张不能替代整片。
+
+`auto_film.mjs` 的路线 B 入口：
+
+```powershell
+node scripts/auto_film.mjs --project "<项目>" --b-sample
+node scripts/auto_film.mjs --project "<项目>" --b-sample-mark "S001=pass,S004=pass"
+node scripts/auto_film.mjs --project "<项目>"
+```
+
+## 视频提示词
+
+```
+以首帧为起点。
+主体：[谁，画面位置，谁不动]
+起始状态：[首帧实际状态]
+主要动作：[一个动作，明确起止]
+中段状态：[动作过半时应达到的状态；没有就省略]
+动作节奏：[快/慢，幅度，先后]
+自然次级运动：[呼吸、衣料、环境，必要时省略]
+镜头运动：[固定/轻推/轻拉，只一种]
+结束状态：[姿态、位置、道具、视线]
+必须保持：[身份、服装版本、场景、光向、道具状态]
+声音路线：[无对白/原生音频/后期配音]
+避免：[本镜具体问题]
+```
+
+不要把“然后”“接着”“同时”堆进一个短镜头；模型无法可靠执行多段时间。
+
+走 Toonflow 时不要手写风格段：`toonflow_bridge.mjs` 会把 `visual-bible.json` 的 `style_ref` 展开成风格库里的完整字段（核心提示词、镜头焦段、光线、色彩、材质、角色处理、运动），再追加该风格的负面词。本镜只需保证 `start_state / action / camera_move / end_state` 明确；风格偏移用 `--style-note`。
+
+Ref2VA 的提示词按 `lib/ref2va-prompt.mjs` 的六段式生成：`Picture 1` 是构图/身份锚点，不是强首帧；没有第二张结束帧图时不会伪造 `Picture 2`；`Video 1` 逐字写明 `continuation` 或 `motion_structure`。中文台词只放 `<d>[Chinese]…</d>`，其余说明用英文自然句。
+
+首帧的参考图链路由阶段 5 完成：角色、道具、场景定样图先接入首帧生成节点，首帧通过验收后，视频节点只接收这张首帧。不要把角色四视图、场景宫格直接接到视频节点，否则模型会同时处理排版图与动作，身份和构图更容易漂移。
+
+## 提交前八问
+
+每次正式提交前，用当前入口的真实 schema 回答：
+
+1. 原生支持多长？提示词能否承载段合同里的 3–6 个节拍？
+2. 能否同时接收人物母版和已验收状态帧？
+3. 首尾帧模式是否与其他参考互斥？
+4. 图、视频、音频参考的角色是否明确绑定？
+5. 是否生成对白/音频，能否关闭随机音乐？
+6. 是否支持尾帧、编辑、续写或口型？
+7. 哪些分辨率是原生，哪些是放大？
+8. 当前价格、队列、重试与素材保存规则是什么？
+
+另查精确 model ID 是否仍可用、异步任务如何找回、prompt/params/refs/schema 任一变化是否会使旧确认失效。答案写进 `00_producer/channel-plan.md` 或模型卡；不能凭品牌印象或旧截图假设。
+
+高风险段按 [segment-directing](segment-directing.md) 的段合同编译提示词。付费批量、系列剧和跨天任务在 `08_records/generation-ledger.csv` 记录请求指纹、幂等键、父候选、唯一改动变量和费用；超时只进 `unknown`，先找回再决定是否重提。完整状态机与失败分类见 [production-reliability](production-reliability.md)。
+
+跨镜连续性由 `project.json.segment_link_mode` 控制，共有四种执行策略：
+
+| 模式 | 本镜首帧 | 上一镜输入 | 适用模型 | 生成顺序 |
+| --- | --- | --- | --- | --- |
+| `tail-frame` | 上一镜可用段末帧（强首帧） | 尾帧 PNG | `endFrameOptional / singleImage / startEndRequired` | 必须顺序 |
+| `ref2va` | 本镜计划首帧（弱参考） | 末尾 3 秒 MP4 + 本镜首帧 | `imageReference + videoReference` | 顺序更稳，可按段并行 |
+| `mixed` | 逐镜决定 | FL2VA 用尾帧，Ref2VA 用尾段视频 | 两个视频模型槽位分别确认 | 按镜头顺序；Ref2VA 可按段并行 |
+| `parallel` | 本镜计划首帧 | 无 | 任意可用视频模型 | 完全独立 |
+
+`tail-frame`（新项目默认）下，分镜声明 `link.anchor: "tail-frame"` 的镜头按顺序生成：上一镜成片 → 抽取可用段末帧 → 本镜视频节点首帧输入。`--no-tail-frame` 只改本次运行。尾帧只从 `06_video/clips/<上一镜ID>.mp4` 读，不直接读原始生成缓存；抽帧时间见 [05-assets](05-assets.md#尾帧续接与结束帧)。
+
+FL2VA 也必须按模型声明判断，但判断的是**槽位**而不是“任意 N 张参考”：
+
+| 模型声明 | 单张首帧 | 首帧 + 结束帧 | 处理 |
+| --- | --- | --- | --- |
+| `endFrameOptional` | 强首帧 | 支持 | 先连首帧、再连结束帧 |
+| `startFrameOptional` | 单图按尾帧语义，代码不承诺首帧 | 支持 | 先连首帧、再连结束帧 |
+| `startEndRequired` | 仅在同时声明 `singleImage` / `endFrameOptional` 时才能单图 | 支持 | 先连首帧、再连结束帧 |
+| `singleImage` | 强首帧 | 不支持双帧 | 只接首帧；有结束帧时明确降级并记 `frame_slots.end_frame_dropped`，不留下不连接的孤儿节点 |
+| 只有 `imageReference:N` | 弱参考 | 不支持双帧 | 可生成，但提示词与台账标 `reference-only`，不能承诺构图被钉死 |
+| 仅有 `text` | 不支持 | 不支持 | 没有首帧才可文生视频；有首帧却无图输入能力时阻断 |
+
+结束帧只有在首帧成立时才是合法落幅槽位；单独一张 `_end.png` 不能倒着起幅。模型不支持双帧时，脚本保留首帧、把结束帧降级写进台账，并在终端说明原因；不会整镜失败，也不会偷偷丢弃。
+
+### 独立 Ref2VA 路线
+
+Ref2VA 不是“把上一镜最后一帧当首帧”，而是多模态参考生成：本镜仍用自己已验收的计划首帧，上一镜只贡献一段末尾视频，作为动作、运镜、光线和姿态的续接参考。
+
+```powershell
+# 渠道预检：选声明 videoReference 的模型，并把项目策略写成 ref2va
+node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "outputs/项目" `
+  --route A --segment-link ref2va `
+  --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<Ref2VA 模型>"
+
+# 配置或生成：默认读 project.json 的 ref2va
+node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "outputs/项目" `
+  --allow-paid --max-shots 1
+```
+
+执行细节：
+
+- 从上一镜 `06_video/clips/<上一镜ID>.mp4` 的可用段末尾截取默认 3 秒，写 `05_assets/tail-clips/<上一镜ID>_tail.mp4`；截取时长可用 `--ref2va-tail-seconds` 调整（上限 10 秒）。
+- 在画布上新建标准“视频”节点承载参考片段，连到视频生成节点的 `in` 口；不依赖 `videoTailReference` 插件。
+- 本镜首帧仍用 `05_assets/frames/<shotId>.png` 接入同一个 `in` 口；连线顺序固定为**所有图片 → 所有视频 → 所有音频**，同类内部顺序即提示词里的 Picture / Video / Audio 编号。
+- 图片参考会按模型 `imageReference:N` 自动补满：首帧、结束帧作前两张种子，再排角色/道具/场景主参考，最后补真实存在的补充视角。视频参考先取上一镜尾段，再按同场景、由近到远补前序镜头的 `05_assets/tail-clips/<shotId>_tail.mp4`；不跨场景、不拿整段成片冒充参考段。音频参考按分镜 `audio_reference` 的声明顺序取。
+- 每一类都只按模型真实声明的上限截断；没用满时在 `video-tasks.json` 的 `reference_budget` 记录 `limit / used / added / unused / unused_reason`，不用无关素材凑数。
+- 模型必须由 `plan_channels.mjs` 现场读取并由人选定；`selectRef2VAMode` 只接受模型真实声明的 `imageReference + videoReference` 组合，不临时拼 mode。
+- 首镜没有上一镜片段时合法，走首帧 + 文本参考；第二镜起缺上一镜片段时，配置阶段记 `ref2va-needs-previous-clip`，`--allow-paid` 直接阻断。
+- 音频参考默认关闭：只有分镜逐镜写 `audio_reference` 才建“音频”节点并接 `audio → in`；未声明不建节点、不额外计费。模型必须声明 `audioReference:N`，否则 `selectRef2VAMode` 直接阻断。
+- 重跑会清理视频节点所有 image/video/audio 输入边，避免旧参考残留。
+
+提示词按参考生成的语义写：每张图片都逐条编号并写明职责（`Picture 1 = 计划首帧，用途 = 构图`、`Picture 3 = C01，用途 = 身份`），不能只写前两张；首帧不自动等于强首帧。`Video 1..N` 逐条写明用途是 `continuation`（动作直接延续）还是 `motion_structure`（只借运动结构）；`Audio 1..N` 逐条写明 `timbre`、`continuation` 或 `lipsync`。台词仍走后期配音，不让视频模型生成台词文字或字幕；但可见说话人的嘴部必须按 `lip_mode` 给出可信开合，不能一律写“不要口型”。
+
+音频参考的两种用途必须分开写：`timbre` 只借音色、音高与语气质感，不复制台词内容；`continuation` 承接参考音频末尾的语速、气息与情绪，不从新起句。它解决的是“同一角色跨镜声音不稳”，不是让模型代录台词；台词依旧走 `06_voice`。
+
+口型按 `lib/lip-sync.mjs` 判定的四种模式写：
+
+| 模式 | FL2VA 写法 | Ref2VA 写法 |
+| --- | --- | --- |
+| `sync` | 可见说话者允许自然开口，嘴型跟着后期配音的语速与停顿，句末闭合 | 在 `detailed_description` 写同一句口型约束；不要写“不要口型” |
+| `native` | 仅当本镜显式 `native_dialogue: true` 时由模型直接生成该说话者语音，只保留对白/动作声/环境声 | 同左；`Audio 1` 不是台词源时不得叠加无关人声；成片保留片段原声 |
+| `audio-driven` | 不适用（FL2VA 不接音频参考） | `Audio N` 用途写 `lipsync`，嘴部严格跟随音频节奏 |
+| `closed` | 所有人物闭嘴；画外音、电话、背影、静音镜头统一用此模式 | 同左；画外音不得指定 `visible_mouth_owner` |
+
+```json
+{ "shot_id": "S003", "audio_reference": { "line_id": "L001", "use": "timbre" } }
+```
+
+只写 `line_id` 时按配音约定找 `05_audio/voice/<line_id>.wav`；文件不存在或越出项目目录会直接阻断该镜，不会静默跳过。需要多段参考时，`audio_reference` 可以写成数组，按声明顺序对应 `Audio 1..N`：
+
+```json
+{
+  "shot_id": "S003",
+  "audio_reference": [
+    { "line_id": "L001", "use": "timbre" },
+    { "line_id": "L002", "use": "continuation" }
+  ]
+}
+```
+
+### 混排：逐镜选一个控制目标
+
+`mixed` 不是把首尾帧和参考视频同时塞进一个请求，而是每个镜头只选一种控制目标：
+
+- `video_route: "fl2va"`：强首帧。`link.anchor=tail-frame` 时用上一镜可用段末帧；`new-composition` 时用本镜已验收计划首帧。
+- `video_route: "ref2va"`：本镜计划首帧 + 上一镜尾段视频参考。`anchor=tail-frame` 不允许；Ref2VA 不承担无缝动作续接。
+- `action-continuous` 必须写 `fl2va + tail-frame`；硬切、匹配剪辑或换场景默认让 Ref2VA 从本镜计划首帧重新锚定。
+- 未写 `video_route` 时按 `link.anchor` 推断：`tail-frame` → `fl2va`，其余 → `ref2va`；关键镜头必须显式写死。
+- `link.reference_source: "master"` 可强制重新锚定，本镜不接上一镜尾帧或尾段视频；`"previous-output"` 才允许显式跨场景沿用。
+- 连续使用上一镜输出时默认链深度 2，硬上限 3。第 3 镜起给出提示，第 4 镜直接阻断；跨场景、硬切或身份漂移后必须重新开链。
+
+渠道预检必须同时确认两个槽位：
+
+```powershell
+node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "outputs/项目" `
+  --route A --segment-link mixed `
+  --image-model "<供应商>/<图片模型>" `
+  --video-model-fl2va "<供应商>/<FL2VA 模型>" `
+  --video-model-ref2va "<供应商>/<Ref2VA 模型>"
+```
+
+台账逐镜记录 `video_route / route_reason / tail_frame_from / reference_video_from / previous_output_reason`。接缝审计按镜头分流：FL2VA 做 SSIM，Ref2VA 只核对参考视频是否按台账接入。
+
+混排的真实连线条目：
+
+| 镜头 | 视频节点输入 | 不能出现 |
+| --- | --- | --- |
+| `fl2va` + `tail-frame` | `上一镜ID_tail.png → image → in` | 上一镜整段视频、本镜计划首帧 |
+| `fl2va` + `new-composition` | `本镜ID.png → image → in` | 上一镜尾帧 |
+| `ref2va` + 沿用上一镜 | `本镜ID.png → image → in`、`上一镜ID_tail.mp4 → video → in` | 上一镜尾帧 PNG |
+| `ref2va` + 硬切/换场景重新锚定 | `本镜ID.png → image → in` | 任何 `video → in` |
+
+桥接默认会跳过本地已有片段。要验证节点与连线而不付费，加 `--dry-run-config`：它强制重建配置，仍绝不调用生成；不要用 `--force` 代替，`--force` 是给已授权重生成用的。
+
+`--model` / `--model-fl2va` / `--model-ref2va` 只能复述渠道预检已确认的模型；写成别的模型会直接退出码 2。单镜时长上限、首尾帧能力和参考预算都是按已确认模型算的，临时换模型等于让分镜在错误的约束下生成。要换模型，先重跑 `plan_channels.mjs`，再复审并重新封印分镜。
+
+`--resolution` 默认读 `production_profile.resolution`（再退回 `720p`）。同一模型不同分辨率档位可能支持不同单镜时长，`pickDuration()` 只在所选档位内取档；档位未声明时报 `resolution_declared: false` 并在台账记录，不会静默按别的档位算。
+
+视频节点的首尾帧没有独立配置字段，靠图片连线顺序区分：先连首帧，再连结束帧。单图首帧优先 `endFrameOptional` / `singleImage`；不要用 `startFrameOptional` 接单张图——Toonflow 会把它当尾帧。需要两张图时用 `startEndRequired` / `startFrameOptional` / `endFrameOptional`。模型只有混合参考时，尾帧接力阻断。
+
+## 生成余量（handle）
+
+模型产出的片段首尾各有一小段不稳：开头是静止起幅或渐入，结尾是动作收不住或开始回弹。直接把整段铺进时间线，切点就落在这些帧上，接起来会“顿一下”。
+
+做法是生成时多要、剪辑时跳过片头：
+
+```powershell
+# 生成：每镜前后各留 1 秒，即 4 秒镜头向模型要 6 秒
+node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "outputs/项目" `
+  --model "<供应商/模型>" --handle 1 --allow-paid --max-shots 1
+
+# 重建时间线：读 video-tasks.json 的 handle_in，自动写 source_in
+node .codex/skills/ai-film-studio/scripts/build_timeline.mjs --project "outputs/项目" --force
+```
+
+规则：
+
+- `handle_in` 记录**片头**跳过多少秒；`build_timeline.mjs` 优先读它，其次读命令行 `--handle`。
+- 余量按“下限”处理：分镜里写死的 `gen_duration` 不会被覆盖，脚本取 `max(gen_duration, duration + 2 × handle)`，重复运行不会越加越长。
+- 片头余量必须真正存在。片段总长只比成片多 0.5 秒时，脚本报“没有片头余量可跳”，不会假装跳过。
+- 模型档位不够时，余量在前后之间均分，不会把片尾吃光。
+- 只有视频片段走这条路；图片首帧运镜不需要余量。
+- 余量增加的是**生成时长**，也就是费用。只给确实有动作起收的镜头加，静态对白镜可以不加。
+
+## 候选 take
+
+每次成功生成都会先归档到 `06_video/takes/<shot_id>/take-NN.mp4`，再覆盖 `06_video/clips/<shot_id>.mp4`。重生成不再销毁上一版。
+
+```powershell
+# 列出每个镜头已有候选
+node $s/pick_take.mjs --project $project
+
+# 切换成片使用版本（只复制文件、改台账，不重新生成）
+node $s/pick_take.mjs --project $project --shot S001 --take take-02
+```
+
+台账里每镜有 `takes` 与 `selected_take`，`prepare_video_tasks.mjs` 重排全表时保留。
+
+- 先过 MUST-HIT 二元门，再比较画面质量；不要只因“更好看”换 take。
+- 换 take 后重跑 `build_timeline.mjs`，否则时间线仍指向旧片段。
+- 同一镜超过 5 个 take 仍无进展，按失败分类处理，不要继续抽。
+
+## 生成后的接缝审计
+
+片段回灌后、进时间线前，对声明 `link.anchor: "tail-frame"` 的镜头跑一次零费用审计：
+
+```powershell
+node .codex/skills/ai-film-studio/scripts/audit_seams.mjs --project "outputs/项目"
+```
+
+它从上一镜 `06_video/clips/<ID>.mp4` 按时间线实际 `source_in + duration` 抽末帧，与下一镜片头帧比 SSIM，默认低于 0.75 判失败、低于 0.85 提示复核。失败时先看 `07_delivery/seams/` 的首尾对照图，再决定改首帧、重生成或改剪辑点；不要为了让分数通过而改阈值。快速运动与调色会自然拉低 SSIM，审计通过仍需人工看切点。
+
+## API 接入检查
+
+1. 在官方控制台确认：账号区域、模型权限、余额、计费单位。
+2. 密钥只放环境变量或本机凭据管理，不进聊天、代码、截图、表格。
+3. 确认图片输入方式：上传 / 可访问 URL / base64；远程 API 读不到本机路径。
+4. 先用一个请求核对模型、图片、时长、比例、音频参数。
+5. 创建任务后立即记录：shot_id、task_id、model、输入版本、提交时间。
+6. 轮询或回调按真实状态字段；超时且无法判断时标 `待核对`，不盲目重提。
+7. 成功后下载到 `06_video/clips/`，校验可读；失败记录错误原因。
+8. 不因业务拒绝、余额不足、参数错误无限重试。
+9. 单次生成数量默认上限 1（`--max-shots` 或 `budget.max_shots_per_run`）；首帧生成同样计入，不能借 `--frames-only` 绕过。
+
+## 走 Toonflow 时先选模型
+
+不要凭记忆写模型名。路线和模型应已在阶段 0.5 的渠道预检中由用户选定，写进 `project.json` 的 `channels`。没做预检就先补：
+
+运行前若连接异常，先看 `ensureProject()` 的自检状态：`port-closed` 是端口/进程问题；`no-page` 是主窗口没连上；`at-home` 会自动打开项目；`ready` 才表示画布可用。不要用“有 connection”代替“工作区和画布已就绪”。
+
+```powershell
+# 渠道预检：图片 + 视频模型一次列出，由人选定（不生成、不计费）
+node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "<项目>"
+
+# 路线 A：图片 + 视频都选
+node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "<项目>" `
+  --route A --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"
+
+# 也可以只列模型，再用 toonflow_bridge --list-models 看完整能力
+node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "<项目>" --list-models
+```
+
+`plan_channels.mjs` 输出图片/视频两段清单，每项带 `供应商/模型ID`、mode、尺寸/比例或时长档位、可用状态。把 `00_producer/channel-plan.md` 给用户看，让其选定路线与模型；再用 `--route`、`--image-model`、`--video-model` 写回。`toonflow_bridge.mjs --list-models` 可看更细的节点能力，但不要用它替代用户选择。
+
+按段生成或返工时用 `--segment`，比逐个列 `--shots` 稳定：
+
+```powershell
+# 只配置/生成 SEG02 这一段；段内仍按 tail-frame 顺序接力
+node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "outputs/项目" --segment SEG02 --allow-paid --max-shots 2
+```
+
+段名必须在分镜里存在，写错直接退出，不会先建节点再报错。`--segment` 与 `--shots` 同时给出时取交集。
+
+渠道确认后，`toonflow_bridge.mjs` 未显式传 `--image-model` / `--model` 时会复用 `channels.image_model` / `channels.video_model`；混排读取 `channels.video_model_fl2va / video_model_ref2va`，也可用 `--model-fl2va / --model-ref2va` 临时覆盖。显式传参优先。路线 B 的 `video_model` 可以为 null，只跑 `--frames-only` 或首帧运镜不报错。
+
+| 可用状态 | 含义 | 能否生成 |
+| --- | --- | --- |
+| 已配置 key | 供应商密钥已填 | 能 |
+| 缺 API key | 供应商已装但没密钥 | 不能，先去设置补 |
+| 未安装供应商 | 只有插件声明，未在本机装 | 不能 |
+| 待余额确认 | toonflow 官方通道 | 需账号余额 > 0 才能确认 |
+
+选型建议：人物写实首帧优先带 `multiReference` 的图片模型；视频单张首帧优先 `endFrameOptional` 或 `singleImage`。`startFrameOptional` 只有一张图时会把这张图当尾帧，只适合“首帧 + 结束帧”两张图的场景；需要双帧时选 `startEndRequired` / `startFrameOptional` / `endFrameOptional`。不要选 mode 为空的模型。
+
+## 任务表
+
+`06_video/video-tasks.json`：
+
+进入路线 A 后第一步是建立**全量**台账，不是先拿一个镜头试桥接。`prepare_video_tasks.mjs` 按当前分镜重写整表，`tasks` 数必须等于分镜镜头数；核对通过后才允许 `toonflow_bridge.mjs --shots S001` 或 `--segment SEG01` 做小样。
+
+`toonflow_bridge.mjs` 在任何 Toonflow 调用前会检查台账完整性：缺镜、多镜或数量不符时退出码 5，并打印缺失的 `shot_id`，不会先建节点再报错。`--frames-only` 只处理首帧，不改写 `video-tasks.json`；`--reconcile-frames`、`--list-models`、`--import-frame-nodes` 属于只读/修复模式，不受台账完整性限制。
+
+### 片段指纹与过期旧片
+
+台账里每条片段有两个指纹，别再混用：
+
+- `clip_fingerprint` 记的是**磁盘上这条 mp4 生成时**的分镜字段、路线、模型、时长、尾帧/参考视频来源、音频参考与口型模式；只有真正换片才更新。
+- `planned_fingerprint` 记的是**本次 prepare**按当前分镜算出的计划值；两者不一致时，prepare 会写 `clip_stale: true`。
+
+`toonflow_bridge.mjs` 在复用已有 `06_video/clips/<shot>.mp4` 前会用“当前分镜 + 当前路线”重算摘要，并同时检查 `clip_stale`。不一致默认 `blocked`，不会把旧画面悄悄混进成片。确认旧片段仍可用时，只能显式加 `--allow-stale-clip`；正常返工应加 `--force` 重生成。
+
+### 并发边界
+
+- `gen_assets.mjs --concurrency N` 只并行“节点已配置好、正在等出图”的任务；参考图连接仍串行，默认 1。
+- `toonflow_bridge.mjs --frames-only --concurrency N` 把“提交生成 + 等待出图 + 落盘”整体限制在 N 个在途任务内；节点/参考配置串行，默认 1。达到窗口后先等一张完成再配置下一镜，不会一次提交全部首帧。
+- 视频生成（含 FL2VA 尾帧接力、Ref2VA 尾段参考、混排）**永远串行**；`--concurrency` 在非 `--frames-only` 模式会被忽略并警告。
+
+```json
+{
+  "provider": "seedance",
+  "model_id": "真实模型 ID",
+  "tasks": [
+    {
+      "shot_id": "S001",
+      "video_route": "fl2va",
+      "frame_file": "05_assets/frames/S001_v01.png",
+      "prompt_version": "v02",
+      "prompt_route": "fl2va",
+      "duration": 4,
+      "gen_duration": 6,
+      "handle_in": 1,
+      "status": "submitted",
+      "task_id": "服务商返回",
+      "attempt_no": 1,
+      "output_file": null,
+      "usable_in": null,
+      "usable_out": null,
+      "actual_cost": null,
+      "review_result": null
+    }
+  ]
+}
+```
+
+`status`：`draft / submitted / running / success / failed / needs_check / accepted / rejected`。只有 `accepted` 计入成片。
+
+台账 `prompt` 按 `video_route` 生成两套：
+
+- `fl2va`：强首帧措辞；`tail_frame_from` 非空时写“上一镜成片最后一帧，必须无缝继续”，有结束帧时写“最后一帧是结束帧”。
+- `ref2va`：六段式（`subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music`），`Video 1` 明确用途：`action-continuous` 为 `continuation`，其余为 `motion_structure`；`prompt_route` 记录实际路线，`reference_video_from` 记录尾段来源。
+
+台账只写提示词，不调用模型；真正生成时 `toonflow_bridge.mjs` 会用同一套 `lib/ref2va-prompt.mjs` 重建，以便与画布节点一致。
+
+`duration` 是成片使用时长，`gen_duration` 是向模型要的时长，`handle_in` 是要跳过的片头余量。三者关系固定为 `gen_duration ≈ duration + 2 × handle_in`；`build_timeline.mjs` 只信 `handle_in`，不自己猜。
+
+## 退出码
+
+| 退出码 | 含义 | 处理 |
+| --- | --- | --- |
+| 0 | 配置完成或生成成功 | 继续下一阶段 |
+| 1 | 参数、模型、路径或连接错误 | 按提示修正 |
+| 2 | 参考图不足或尾帧前置条件未满足 | 补齐首帧/上一镜后再跑 |
+| 3 | 生成失败或超时 | 看终端逐镜错误；鉴权/余额问题去 Toonflow 修，不反复重试 |
+| 4 | 子集运行导致台账缩小，已拒绝落盘 | 检查是否误删台账，重建全量台账 |
+| 5 | 视频任务台账不完整 | 先跑 `prepare_video_tasks.mjs`，再试点 |
+
+失败镜头会回填 `error` 字段，不能只看 `status: "failed"` 就猜原因。供应商鉴权失败、余额不足、模型权限不足属于账号问题，改脚本不能解决。
+
+## 失败诊断
+
+| 现象 | 优先检查 | 修正 |
+| --- | --- | --- |
+| 一开始脸/服装就不对 | 首帧、参考图 | 回首帧修正，不重试视频 |
+| 开始对、运动后变形 | 动作幅度、时长、遮挡 | 缩小动作、拆镜、减少遮挡 |
+| 手/道具穿模 | 互动复杂度 | 改成动作前后状态、特写、声音暗示 |
+| 动作没完成 | 提示词含糊、时间不够 | 明确起止，减少同时发生的事 |
+| 突然切镜/乱运镜 | 运镜指令矛盾 | 只保留一种运动，必要时固定 |
+| 与下一镜接不上 | 结束姿态/道具/视线/光 | 改 end_state 或加过渡反应镜 |
+| API 失败 | 参数、权限、图片可访问、余额 | 修输入/账号，不靠反复点生成 |
+
+每个失败镜头给三层方案：
+
+- **A 最小修正**：只改一个最可能因素。
+- **B 拆镜**：把动作拆成可执行片段。
+- **C 剪辑替代**：用反应、道具、静帧完成同一叙事功能。
+
+## 验收
+
+逐条播放，检查：
+
+- [ ] 人物身份、服装、年龄感一致
+- [ ] 场景结构、光向、色彩一致
+- [ ] 动作完成，顺序正确
+- [ ] 手、道具、肢体无明显穿模/变形
+- [ ] 运镜符合要求，没有突然切镜/变焦
+- [ ] 起止状态能接前后镜
+- [ ] 实际可用片段起止时间已记录
+- [ ] 台词/口型/声音路线正确
+- [ ] 长镜头有 `mid_state`，且生成结果的中段确实经过该状态
+
+只看到“生成成功”不算验收；必须打开文件看过。
+
+## 通过条件
+
+- [ ] 每个 `accepted` 镜头有真实文件与可用区间
+- [ ] 没有未记录的付费尝试
+- [ ] 失败镜头有诊断与替代方案
+- [ ] 批量前小样已通过
+- [ ] 生成结果已下载到项目目录，不依赖临时链接
+
+## 常见错误
+
+- 首帧没过就批量生成。
+- 一条失败就整批重跑，浪费预算。
+- 只看联系表或首帧缩略图，不完整播放视频就判定合格。
+- 把“任务已提交”写成“视频已完成”。

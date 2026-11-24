@@ -1,0 +1,201 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { channelContractOf, storyboardDigestOf } from "../lib/channel-gate.mjs";
+import { CONTENT_REVIEW_ITEMS, contentAcceptanceFileOf, contentAcceptanceProblems, masterContentAcceptanceProblems } from "../lib/content-acceptance.mjs";
+import { findFfmpeg } from "../lib/ffmpeg.mjs";
+import { searchStyles } from "../lib/style-library.mjs";
+import { confirmStyle } from "../lib/style-gate.mjs";
+import { hashShots } from "../lib/canvas-board.mjs";
+import { scriptDigestOf } from "../lib/creation-gates.mjs";
+
+const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const roots = [];
+
+function write(root, rel, data) {
+  const file = path.join(root, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof data === "string" ? data : JSON.stringify(data, null, 2));
+}
+
+function makeProject(route = "A") {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-film-p0-"));
+  roots.push(root);
+  confirmStyle(root, searchStyles("", 1)[0]);
+  const config = {
+    brief_status: "confirmed",
+    channel_status: "confirmed",
+    channels: {
+      route,
+      image_model: "image/test",
+      video_model: route === "A" ? "video/test" : null,
+    },
+  };
+  write(root, "00_producer/project.json", config);
+  write(root, "01_story/structure-check.json", { passed: true, errors: [] });
+  write(root, "02_script/script.json", { lines: [] });
+  const board = {
+    shots: [{ shot_id: "S001", duration: 2, link: { mode: "open" } }],
+  };
+  board.channel_contract = {
+    ...channelContractOf(config, root),
+    status: "sealed",
+    storyboard_digest: storyboardDigestOf(board),
+  };
+  write(root, "04_storyboard/storyboard.json", board);
+  write(root, "04_storyboard/shot-prompt-plan.json", { errors: [], storyboard_digest: storyboardDigestOf(board), script_digest: scriptDigestOf({ lines: [] }) });
+  write(root, "04_storyboard/continuity-plan.json", {
+    total_shots: board.shots.length,
+    storyboard_digest: storyboardDigestOf(board),
+    channel_status: "confirmed",
+    errors: [],
+  });
+  write(root, "toonflow/assets/BOARD-ALL/content.md", "# BOARD · ALL\n");
+  write(root, "04_storyboard/.canvas-sync.json", {
+    workspace: "toonflow",
+    pushed_at: new Date().toISOString(),
+    storyboard_shots_hash: hashShots(board),
+    nodes: [{ kind: "board", key: "ALL", label: "BOARD · ALL", node_id: "BOARD-ALL", content_path: "assets/BOARD-ALL/content.md", mtime_ms: fs.statSync(path.join(root, "toonflow/assets/BOARD-ALL/content.md")).mtimeMs }],
+  });
+  write(root, "06_edit/timeline.json", {
+    width: 320,
+    height: 240,
+    fps: 30,
+    output: "07_delivery/film.mp4",
+    shots: [{ shot_id: "S001", source: "05_assets/frames/S001.png", duration: 2 }],
+  });
+  write(root, "07_delivery/film.mp4", "test-film-v1");
+  write(root, "07_delivery/qc-report.json", { checks: [] });
+  return root;
+}
+
+function run(script, root, extra = []) {
+  return spawnSync(process.execPath, [path.join(scripts, script), "--project", root, ...extra], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+}
+
+function makeClip(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const result = spawnSync(findFfmpeg(), [
+    "-y", "-hide_banner", "-loglevel", "error",
+    "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30",
+    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", file,
+  ], { encoding: "utf8", windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+}
+
+try {
+  const routeA = makeProject();
+  const autoBlocked = run("auto_film.mjs", routeA, ["--allow-cards", "--no-derivatives"]);
+  assert.equal(autoBlocked.status, 2, autoBlocked.stderr);
+  assert.match(autoBlocked.stderr, /重新确认路线 B/);
+  const timelineBlocked = run("build_timeline.mjs", routeA, ["--force"]);
+  assert.equal(timelineBlocked.status, 2, timelineBlocked.stderr);
+  assert.match(timelineBlocked.stderr, /缺 1 个视频片段/);
+  const renderBlocked = run("render_film.mjs", routeA, ["--dry-run"]);
+  assert.equal(renderBlocked.status, 2, renderBlocked.stderr);
+  assert.match(renderBlocked.stderr, /缺 1 个视频片段/);
+  write(routeA, "06_video/clips/S001.mp4", "clip");
+  write(routeA, "06_edit/timeline.json", {
+    width: 320,
+    height: 240,
+    fps: 30,
+    output: "07_delivery/film.mp4",
+    shots: [{ shot_id: "S001", source: "06_video/clips/S001.mp4", duration: 2 }],
+  });
+  assert.equal(run("render_film.mjs", routeA, ["--dry-run"]).status, 0);
+  const brokenSeal = JSON.parse(fs.readFileSync(path.join(routeA, "04_storyboard/storyboard.json"), "utf8"));
+  delete brokenSeal.channel_contract;
+  write(routeA, "04_storyboard/storyboard.json", brokenSeal);
+  const renderGateBlocked = run("render_film.mjs", routeA, ["--dry-run"]);
+  assert.equal(renderGateBlocked.status, 2, renderGateBlocked.stderr);
+  assert.match(renderGateBlocked.stderr, /渠道封印/);
+  const preview = run("render_film.mjs", routeA, ["--timeline", path.join(os.tmpdir(), "p0-preview.json"), "--dry-run"]);
+  assert.equal(preview.status, 1, "项目外预览不执行正式入口闸门，但仍检查时间线存在");
+  assert.doesNotMatch(preview.stderr, /渠道封印/);
+
+  const unsealed = makeProject("B");
+  const board = JSON.parse(fs.readFileSync(path.join(unsealed, "04_storyboard/storyboard.json"), "utf8"));
+  delete board.channel_contract;
+  write(unsealed, "04_storyboard/storyboard.json", board);
+  const bypass = run("render_film.mjs", unsealed, ["--dry-run"]);
+  assert.equal(bypass.status, 2, bypass.stderr);
+  assert.match(bypass.stderr, /渠道封印/);
+
+  const acceptance = makeProject();
+  makeClip(path.join(acceptance, "06_video/clips/S001.mp4"));
+  write(acceptance, "05_assets/frames/S001.png", "test-frame-v1");
+  write(acceptance, "06_edit/timeline.json", {
+    width: 320,
+    height: 240,
+    fps: 30,
+    output: "07_delivery/film.mp4",
+    shots: [{ shot_id: "S001", source: "06_video/clips/S001.mp4", duration: 2 }],
+  });
+  const pendingAuto = run("auto_film.mjs", acceptance, ["--no-derivatives"]);
+  assert.equal(pendingAuto.status, 0, `${pendingAuto.stdout}\n${pendingAuto.stderr}`);
+  assert.match(pendingAuto.stdout, /全部 pass 后，重跑本命令完成交付/);
+  assert.equal(fs.existsSync(path.join(acceptance, "07_delivery/publish-kit.md")), false);
+  const publishBlocked = run("build_publish_kit.mjs", acceptance);
+  assert.equal(publishBlocked.status, 2, publishBlocked.stderr);
+  assert.match(publishBlocked.stderr, /内容验收/);
+  const pending = run("review_content.mjs", acceptance, ["--mark", "cold_goal=pass", "--note", "已看片"]);
+  assert.equal(pending.status, 2, pending.stderr);
+  assert.match(pending.stderr, /冷观众能说出核心阻碍：pending/);
+  const marks = CONTENT_REVIEW_ITEMS.map(([id]) => `${id}=pass`).join(",");
+  const passed = run("review_content.mjs", acceptance, ["--mark", marks, "--note", "完整看片复核"]);
+  assert.equal(passed.status, 0, `${passed.stdout}\n${passed.stderr}`);
+  assert.deepEqual(contentAcceptanceProblems(acceptance, {
+    film: "07_delivery/film.mp4",
+    timeline: "06_edit/timeline.json",
+    qc: "07_delivery/qc-report.json",
+  }), []);
+  const delivered = run("build_publish_kit.mjs", acceptance);
+  assert.equal(delivered.status, 0, `${delivered.stdout}\n${delivered.stderr}`);
+  assert.equal(fs.existsSync(path.join(acceptance, "07_delivery/publish-kit.md")), true);
+
+  write(acceptance, "07_delivery/film.mp4", "test-film-v2");
+  const stale = run("build_publish_kit.mjs", acceptance);
+  assert.equal(stale.status, 2, stale.stderr);
+  assert.match(stale.stderr, /已过期/);
+
+  const episode = makeProject("B");
+  const episodeFile = contentAcceptanceFileOf(episode, "07_delivery/episodes/E01/qc-report.json");
+  assert.equal(episodeFile, path.join(episode, "07_delivery/episodes/E01/content-acceptance.json"));
+  const episodeOptions = {
+    film: "07_delivery/E01.mp4",
+    timeline: "06_edit/timeline-E01.json",
+    qc: "07_delivery/episodes/E01/qc-report.json",
+  };
+  write(episode, "07_delivery/E01.mp4", "episode-v1");
+  write(episode, "06_edit/timeline-E01.json", {
+    output: "07_delivery/E01.mp4",
+    shots: [{ shot_id: "S001", source: "05_assets/frames/S001.png", duration: 2 }],
+  });
+  write(episode, episodeOptions.qc, { checks: [] });
+  assert.equal(run("review_content.mjs", episode, [
+    "--film", episodeOptions.film,
+    "--timeline", episodeOptions.timeline,
+    "--qc", episodeOptions.qc,
+    "--mark", marks,
+  ]).status, 0);
+  write(episode, "06_edit/timeline-master.json", { shots: [] });
+  assert.deepEqual(masterContentAcceptanceProblems(
+    episode,
+    path.join(episode, "06_edit/timeline-master.json"),
+  ), [], "系列衍生母版必须按每集实际路径找到内容验收");
+
+  const help = run("review_content.mjs", acceptance, ["--help"]);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /不支持一键全过/);
+  console.log("production-p0.test：全部通过");
+} finally {
+  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+}

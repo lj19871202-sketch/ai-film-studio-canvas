@@ -1,0 +1,39 @@
+{
+  "_note": "单支短片骨架模板。填完后把 enabled 改为 true，再跑 plan_structure.mjs。没有集数概念时用 settlements 标出局面变化点。",
+  "enabled": false,
+  "format": "short",
+  "title": "【片名】",
+  "episodes": 1,
+  "episode_duration": 90,
+  "selling_point": "【一句话卖点】",
+  "audience_surrogate": "【观众代入谁】",
+  "payoff_target": "【爽点/情绪落在谁身上】",
+  "engine": "【故事靠什么往前推】",
+  "promise": {
+    "opening": "【前 3 秒承诺什么】",
+    "final_payoff": "【结尾兑现什么】"
+  },
+  "truth": [],
+  "countdown": null,
+  "units": [],
+  "rounds": [],
+  "paywalls": [],
+  "knowledge": [],
+  "evidence": [],
+  "wins": [],
+  "logic_patches": [],
+  "settlements": [
+    {
+      "at_ratio": 0.25,
+      "change": "【第一次不可撤回的选择/局面变化】"
+    },
+    {
+      "at_ratio": 0.6,
+      "change": "【第二次代价或反转】"
+    },
+    {
+      "at_ratio": 0.88,
+      "change": "【第三次兑现/认知翻转】"
+    }
+  ]
+}
