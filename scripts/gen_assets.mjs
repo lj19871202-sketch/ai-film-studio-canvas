@@ -233,6 +233,7 @@ const confirmedImageModel = confirmedModelOf(config, "image_model");
 const imageModelSpec = args["image-model"]
   ? String(args["image-model"])
   : confirmedImageModel;
+const modelOverride = Boolean(args["image-model"]) && imageModelSpec !== confirmedImageModel;
 if (!args["image-model"] && imageModelSpec) {
   console.log(`使用已确认图片渠道：${imageModelSpec}`);
 }
@@ -1210,10 +1211,11 @@ async function collectGenerated(task, nodeId, modelChoice) {
 const jobs = [];
 for (const [index, task] of pending.entries()) {
   const label = `资产 · ${task.id} · ${task.asset_type}`;
-  const nodeId = await ensureNode(
+  const position = { x: 120 + (index % 3) * 620, y: 80 + Math.floor(index / 3) * 520 };
+  let nodeId = await ensureNode(
     IMAGE_GEN_TYPE,
     label,
-    { x: 120 + (index % 3) * 620, y: 80 + Math.floor(index / 3) * 520 },
+    position,
   );
 
   if (!modelChoice) {
@@ -1241,6 +1243,30 @@ for (const [index, task] of pending.entries()) {
       process.exit(1);
     }
     console.log(`图片模型：${modelChoice.providerId} · ${modelChoice.modelId}`);
+  }
+
+  // 生成节点会把通道绑定在节点内部：复用节点时只改 config，请求仍可能走旧模型
+  // （表现为换了模型却返回旧模型的拦截文案）。模型不一致时删掉重建。
+  const nodeConfig = await client.call(
+    "nodeTools",
+    { nodeId, name: "node:getConfig", args: {} },
+    canvasTarget,
+  ).catch(() => null);
+  const bound = nodeConfig?.config || {};
+  if (
+    modelOverride ||
+    bound.providerId !== modelChoice.providerId ||
+    bound.modelId !== modelChoice.modelId
+  ) {
+    await client.call("deleteNodes", { nodeIds: [nodeId] }, canvasTarget);
+    const created = await client.call(
+      "addNode",
+      { type: IMAGE_GEN_TYPE, position, label },
+      canvasTarget,
+    );
+    nodeId = created.node?.id;
+    byLabel.set(label, { id: nodeId, label, type: IMAGE_GEN_TYPE, created: true });
+    console.log(`${task.id}: 检测到节点绑定旧模型，已重建生成节点`);
   }
 
   const masters = task.masters || (task.master ? [{ id: task.id, name: task.name, rel: task.master }] : []);
