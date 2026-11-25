@@ -168,6 +168,8 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 | `audio-driven` | 不适用（FL2VA 不接音频参考） | `Audio N` 用途写 `lipsync`，嘴部严格跟随音频节奏 |
 | `closed` | 所有人物闭嘴；画外音、电话、背影、静音镜头统一用此模式 | 同左；画外音不得指定 `visible_mouth_owner` |
 
+多人齐声口号只用于短镜：分镜写 `mouth_mode: "chorus"`，提示词写明“所有可见说话者同步开口、同一句、句末一起闭合”，不要让角色各自说不同台词。除此之外，一镜仍只能一个嘴型主体。
+
 ```json
 { "shot_id": "S003", "audio_reference": { "line_id": "L001", "use": "timbre" } }
 ```

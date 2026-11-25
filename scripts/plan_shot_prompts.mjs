@@ -487,7 +487,7 @@ const reportShots = shots.map((shot, index) => {
       ),
     );
   }
-  if (!isStaticRoute && route === "ref2va" && estBeats > 1 && Number.isFinite(maxBeats)) {
+  if (!isStaticRoute && route === "ref2va" && estBeats > 2 && Number.isFinite(maxBeats)) {
     suggestions.push(
       record(
         "ref2va-beat-compression",

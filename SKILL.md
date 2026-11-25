@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在 Toonflow 单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。用户要求在 Toonflow 画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.3.0"
+  version: "1.3.1"
   displayName: AI 影视工作室（Toonflow 单画布全链路）
 ---
 
@@ -42,6 +42,10 @@ metadata:
 `00_producer/canvas-workflow.json` 是唯一的 13 阶段状态台账，依次为 `intake → spec → channels → style → script → storyboard → canvas → assets → frames → videos → render → review → publish`。每次只执行第一个未通过阶段；未通过前置时退出码 2，不能用 `--prepare`、`--deliver` 或 `--stage` 越级。`pending/running/failed/awaiting_approval/stale/passed/blocked` 分别表达未开始、执行中、失败、待人工、已失效、通过和被前置阻断。旧版 `canvas-runtime.json` 中的 `publish/deliver=passed` 不会升级为本流程通过。
 
 **文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；内容验收仍为 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
+
+目录输入按递归文件 SHA 计算，目录内改图也会使审批失效。资产审批记录当前清单中的逐资产文件 SHA；首帧审批同时绑定分镜与全部首帧。只有全部校验通过后才写独立审批与阶段通过，不保留“文件已通过、阶段未通过”的半成品记录。纯本地前置阶段不启动 Toonflow；`--prepare` / `--deliver` 逐阶段推进，只校验当前阶段的真实前置。
+
+系列项目按 `E01/E02...` 分别校验时间线、成片、QC、七项内容验收和发布包；每集验收写入对应 `07_delivery/episodes/EXX/content-acceptance.json`，全部集通过后才允许发布。显式合集使用 `06_edit/timeline-master.json` 和主交付目录的验收记录。
 
 同一画布的现有创作/生成节点由原技能的成熟脚本创建和维护；新增的 `canvas_hub.mjs --sync-delivery` 将配音与成片镜像到同一画布。它们共享连接，不是第二条独立工作流。
 

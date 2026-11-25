@@ -100,6 +100,9 @@ const sourceText = sourceRead.text.replace(/\r\n?/g, "\n");
 function normalize(text) {
   return String(text || "")
     .replace(/[“”「」『』"]/g, "")
+    // Markdown 排版标记不是台词内容：`愿望——**变身**。` 与 `愿望——变身。`
+    // 必须视为同一句，否则剧本里正常加的粗体会被误判成改写。
+    .replace(/\*\*/g, "")
     .replace(/[…]+/g, "…")
     .replace(/[，,]/g, "，")
     .replace(/[。\.]/g, "。")

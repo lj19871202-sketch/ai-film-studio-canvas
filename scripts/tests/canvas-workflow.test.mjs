@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { WorkflowState, WORKFLOW_STAGES, stageProblems } from "../lib/workflow-state.mjs";
+import { WorkflowState, WORKFLOW_STAGES, stageProblems, stageFingerprint, deliveryUnits } from "../lib/workflow-state.mjs";
 import { digest } from "../lib/canvas-runtime.mjs";
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,6 +22,10 @@ assert.throws(() => new WorkflowState(root).assertReady("publish"), /前置阶�
 const skipped = run(["--stage", "publish"]);
 assert.equal(skipped.status, 2, skipped.stderr);
 assert.equal(fs.existsSync(path.join(root, "00_producer/.canvas-runtime-descriptor.json")), false, "越级不能启动共享会话或写运行描述");
+const localIntake = run(["--stage", "intake"]);
+assert.equal(localIntake.status, 2, "未确认立项应停在待处理，但不需要 Toonflow");
+assert.doesNotMatch(localIntake.stderr, /MCP|Toonflow 桌面端/);
+assert.equal(fs.existsSync(path.join(root, "00_producer/.canvas-runtime-descriptor.json")), false);
 
 write("00_producer/project.json", {
   brief_status: "confirmed", field_sources: { genre: "user", duration: "user" },
@@ -98,6 +102,27 @@ write("05_assets/frames/S001.png", "changed-frame");
 assert.ok(stageProblems(root, "frames", { approval: true }).some((item) => item.includes("S001")));
 assert.equal(new WorkflowState(root).inspect().stages.frames.status, "stale");
 
+const directoryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-directory-"));
+fs.mkdirSync(path.join(directoryRoot, "00_producer"), { recursive: true });
+fs.writeFileSync(path.join(directoryRoot, "00_producer/project.json"), JSON.stringify({ channels: { route: "A" } }));
+fs.mkdirSync(path.join(directoryRoot, "05_assets/master"), { recursive: true });
+fs.writeFileSync(path.join(directoryRoot, "05_assets/master/a.png"), "one");
+const directoryBefore = stageFingerprint(directoryRoot, "assets");
+fs.writeFileSync(path.join(directoryRoot, "05_assets/master/a.png"), "two");
+assert.notEqual(stageFingerprint(directoryRoot, "assets"), directoryBefore, "目录中媒体变化必须使指纹变化");
+
+const seriesRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-series-"));
+fs.mkdirSync(path.join(seriesRoot, "00_producer"), { recursive: true });
+fs.mkdirSync(path.join(seriesRoot, "04_storyboard"), { recursive: true });
+fs.writeFileSync(path.join(seriesRoot, "00_producer/project.json"), JSON.stringify({ episodes: 2, channels: { route: "A" } }));
+fs.writeFileSync(path.join(seriesRoot, "04_storyboard/storyboard.json"), JSON.stringify({ shots: [{ shot_id: "S001", episode_id: 1 }, { shot_id: "S002", episode_id: 2 }] }));
+assert.deepEqual(deliveryUnits(seriesRoot).map((unit) => unit.id), ["E01", "E02"]);
+assert.ok(stageProblems(seriesRoot, "render").some((item) => item.includes("E02")));
+assert.ok(stageProblems(seriesRoot, "review").some((item) => item.includes("E01")));
+fs.mkdirSync(path.join(seriesRoot, "06_edit"), { recursive: true });
+fs.writeFileSync(path.join(seriesRoot, "06_edit/timeline-master.json"), JSON.stringify({ shots: [] }));
+assert.deepEqual(deliveryUnits(seriesRoot).map((unit) => unit.id), ["master"]);
+
 write("00_producer/project.json", { channels: { route: "B" } });
 assert.ok(stageProblems(root, "videos").some((item) => item.includes("路线 B")), "路线 B 缺样张不能进入渲染");
 
@@ -106,4 +131,20 @@ write("07_delivery/content-acceptance.json", { checks: { cold_goal: { status: "p
 assert.ok(stageProblems(root, "review").length > 0, "有文件不等于七项内容验收通过");
 write("07_delivery/film.mp4", "film-v2");
 assert.ok(stageProblems(root, "review").some((item) => item.includes("过期") || item.includes("不匹配")));
+
+const aliasRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-alias-"));
+const alias = new WorkflowState(aliasRoot);
+for (const id of ["intake", "spec", "channels", "style", "script", "storyboard"]) {
+  alias.start(id);
+  alias.finish(id, "passed", { approval: { note: "已确认" } });
+}
+const aliasRun = spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", aliasRoot, "--prepare"], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
+assert.doesNotMatch(aliasRun.stderr, /assets 不能执行：前置阶段 canvas 未通过/, "别名不能把自己的后续阶段误判为越级");
+
+const interrupted = new WorkflowState(aliasRoot, null, { readOnly: true });
+interrupted.state.stages.intake.status = "running";
+interrupted.save();
+const interruptedView = new WorkflowState(aliasRoot, null, { readOnly: true }).inspect();
+assert.equal(interruptedView.stages.intake.status, "failed");
+assert.match(interruptedView.stages.intake.reason, /中断/);
 console.log("canvas-workflow：顺序、执行留痕、独立人工审批、变更失效与旧状态隔离均通过");

@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
-import { WORKFLOW_STAGES, WorkflowState, stageProblems, recordFrameApproval } from "./lib/workflow-state.mjs";
+import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./lib/workflow-state.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = parseArgs(process.argv.slice(2));
@@ -37,7 +37,6 @@ if (args.check) {
 if (args.approve) {
   try {
     const id = String(args.approve);
-    if (id === "frames") recordFrameApproval(project, args.note);
     workflow.approve(id, args.note);
     console.log(`${id} 人工确认已留痕。`);
     process.exit(0);
@@ -46,20 +45,24 @@ if (args.approve) {
 function selectedStages() {
   return planned;
 }
-for (const id of selectedStages()) {
-  const stage = workflow.inspect().stages[id];
-  if (!stage) { console.error(`未知阶段 ${id}`); process.exit(1); }
-  if (stage.status === "blocked") { console.error(`${id} 不能执行：${stage.reason}`); process.exit(2); }
+for (const id of selectedStages()) if (!workflow.inspect().stages[id]) { console.error(`未知阶段 ${id}`); process.exit(1); }
+const firstStage = selectedStages()[0];
+if (firstStage) {
+  const stage = workflow.inspect().stages[firstStage];
+  if (stage.status === "blocked") { console.error(`${firstStage} 不能执行：${stage.reason}`); process.exit(2); }
 }
-const runtime = new CanvasRuntime({ project, skillDir });
-await runtime.share();
-const descriptor = path.join(project, "00_producer/.canvas-runtime-descriptor.json");
-fs.mkdirSync(path.dirname(descriptor), { recursive: true });
-fs.writeFileSync(descriptor, JSON.stringify({ project, skillDir }));
-process.env.AI_FILM_CANVAS_RUNTIME = descriptor;
-process.env.AI_FILM_CANVAS_SHARED = "1";
-runtime.on("stage", (event) => console.log(`[画布链路] ${event.stage || event.script}：${event.status}`));
-runtime.on("log", (text) => process.stdout.write(text));
+const localOnly = selectedStages().every((id) => ["intake", "spec", "channels", "style", "script", "storyboard"].includes(id));
+const runtime = localOnly ? null : new CanvasRuntime({ project, skillDir });
+if (runtime) {
+  await runtime.share();
+  const descriptor = path.join(project, "00_producer/.canvas-runtime-descriptor.json");
+  fs.mkdirSync(path.dirname(descriptor), { recursive: true });
+  fs.writeFileSync(descriptor, JSON.stringify({ project, skillDir }));
+  process.env.AI_FILM_CANVAS_RUNTIME = descriptor;
+  process.env.AI_FILM_CANVAS_SHARED = "1";
+  runtime.on("stage", (event) => console.log(`[画布链路] ${event.stage || event.script}：${event.status}`));
+  runtime.on("log", (text) => process.stdout.write(text));
+}
 
 const configFile = "00_producer/project.json";
 const config = readJson(path.join(project, configFile), {});
@@ -125,9 +128,11 @@ async function execute(id) {
       return;
     }
     if (id === "review") {
-      try { await runtime.run("review_content.mjs", ["--project", project, "--init"]); }
-      catch (error) { if (error.code !== 2) throw error; }
-      workflow.finish(id, "awaiting_approval", { evidence: "七项独立内容验收，退出码 0 不代表已通过" });
+      for (const unit of deliveryUnits(project)) {
+        try { await runtime.run("review_content.mjs", ["--project", project, "--film", unit.film, "--timeline", unit.timeline, "--qc", unit.qc, "--init"]); }
+        catch (error) { if (error.code !== 2) throw error; }
+      }
+      workflow.finish(id, "awaiting_approval", { evidence: deliveryUnits(project).map((unit) => `${unit.id}：${unit.acceptance}`) });
       return;
     }
     if (id === "videos") {
@@ -136,7 +141,7 @@ async function execute(id) {
         await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
         await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...paidArgs]);
       } else if (config.channels?.route === "B") {
-        await runtime.run("auto_film.mjs", ["--project", project, "--b-sample", "--no-derivatives"]);
+        if (stageProblems(project, id).length) await runtime.run("auto_film.mjs", ["--project", project, "--b-sample", "--no-derivatives"]);
       } else await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
       const problems = stageProblems(project, id);
       workflow.finish(id, problems.length ? "failed" : "passed", { evidence: "06_video/video-tasks.json", ...(problems.length ? { error: problems.join("\n") } : {}) });
@@ -163,9 +168,6 @@ async function execute(id) {
 
 try {
   for (const id of selectedStages()) {
-    const before = workflow.inspect().stages[id];
-    if (!before) throw Object.assign(new Error(`未知阶段 ${id}`), { code: 1 });
-    if (before.status === "blocked") throw Object.assign(new Error(`${id} 不能执行：${before.reason}`), { code: 2 });
     await execute(id);
     const after = workflow.inspect().stages[id];
     if (after.status !== "passed") {
@@ -178,6 +180,4 @@ try {
 } catch (error) {
   console.error(error.message);
   process.exitCode = error.code || 1;
-} finally {
-  await runtime.close();
-}
+} finally { await runtime?.close(); }

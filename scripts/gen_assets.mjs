@@ -291,6 +291,20 @@ const referenceDecision = userReferences.length
   : Boolean(args["no-user-reference"]) || projectReferenceStatus === "none"
     ? "none"
     : null;
+const globalUserReferences = userReferences.filter((item) => item.scope === "all");
+const assetIds = [
+  ...(bible.characters || []).map((item) => identityOf(item, "character")),
+  ...(bible.locations || []).map((item) => identityOf(item, "location")),
+  ...(bible.props || []).map((item) => identityOf(item, "prop")),
+].filter(Boolean);
+if (globalUserReferences.length && assetIds.length > 1 && !args["allow-global-reference"]) {
+  console.error(
+    `参考图 ${globalUserReferences.map((item) => item.name).join("、")} 没有指定作用域，会接到全部 ${assetIds.length} 个资产；` +
+      `人物照片、产品图这类身份参考必须写成 --reference "C01=<路径>"（或项目里 reference_images 写成 "C01=<路径>"），` +
+      `避免把主角脸接到其他角色、道具与场景上。确认要全局套用风格参考时加 --allow-global-reference。`,
+  );
+  process.exit(1);
+}
 
 // 单次运行的数量闸门：paid_allowed 只判断"是否允许付费"，不复核金额；
 // 真正防误触发批量的是这个上限。默认 1，必须显式 --max-assets 才放大。

@@ -99,6 +99,8 @@ node .codex/skills/ai-film-studio-canvas/scripts/gen_assets.mjs --project "<项�
 
 参考图分两种，不能混：用户参考图（外部照片/产品图/场景照）是**输入锚点**，用于 master 定样；master 生成后派生的角色参考板、道具四视图、场景宫格是**内部派生**，只接 master。`--reference` 支持 `路径` 或 `C01=路径`（只作用于该资产），多张用逗号分隔；立项时答过 `reference_status=provided` 会自动带进来，不用重复传。没答过又没传 `--reference` / `--no-user-reference`，脚本以退出码 2 停下——这是故意的，避免模型自己发明造型。
 
+没有 ID 前缀的参考图是**全局作用域**，会被接到每一个角色、场景和道具上。人物照片、产品照这类身份锚点必须写成 `C01=<路径>` / `P01=<路径>`；项目里同时有多个资产却只给了全局参考时，脚本直接退出，确认只是风格参考再显式加 `--allow-global-reference`，防止把主角脸串到妈妈、怪兽和场景上。
+
 资产生成失败时进程以退出码 3 结束，失败项保留在 `05_assets/asset-tasks.json` 的 `status` 字段。不要只看终端“生成完成”就进入首帧阶段；先处理失败项，或明确改用其他模型/参考方案重跑。
 
 先 `--list` 只看清单与提示词，或 `--dry-run` 只配置节点不发起生成。`--allow-unanchored` 才会在缺 master 时继续，并在任务清单标 `unanchored`。

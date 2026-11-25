@@ -187,6 +187,7 @@ try {
     "--timeline", episodeOptions.timeline,
     "--qc", episodeOptions.qc,
     "--mark", marks,
+    "--note", "分集完整看片复核",
   ]).status, 0);
   write(episode, "06_edit/timeline-master.json", { shots: [] });
   assert.deepEqual(masterContentAcceptanceProblems(

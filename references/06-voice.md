@@ -19,7 +19,7 @@
 
 ## 多人对白：说话者与嘴型
 
-每句台词记录 `speaker_id`、`source_type`（visible/offscreen/PA/phone）、`visible_mouth_owner`、`non_speaker_mouth_state`、`turn_order`、说话时动作和听者反应。可见对白只有一个嘴型主体；其他角色闭嘴、侧脸、背对、遮挡或虚焦。工作人员讲规则时必须由本人可见开口，或把声音绑定到可见广播设备/画外来源。错人开口、声线串角色、非说话者同步张嘴均为 P0，不能靠字幕修复。
+每句台词记录 `speaker_id`、`source_type`（visible/offscreen/PA/phone）、`visible_mouth_owner`、`non_speaker_mouth_state`、`turn_order`、说话时动作和听者反应。常规可见对白只有一个嘴型主体；其他角色闭嘴、侧脸、背对、遮挡或虚焦。多人齐声喊口号是显式例外：镜头写 `mouth_mode: "chorus"` 才能让多个可见说话者同步动嘴，仍须句末闭合；不得用它掩盖多人各说各话。工作人员讲规则时必须由本人可见开口，或把声音绑定到可见广播设备/画外来源。错人开口、声线串角色、非说话者同步张嘴均为 P0，不能靠字幕修复。
 
 多人对白按“说话者动作 → 台词 → 听者闭嘴反应 → 下一轮”编排。完整表演模式、参考音频绑定与音乐弧见 [performance-and-sound](performance-and-sound.md)。
 

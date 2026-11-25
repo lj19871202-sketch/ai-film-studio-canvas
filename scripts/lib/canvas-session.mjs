@@ -5,6 +5,10 @@ export async function startSharedCanvasServer(runtime, { host = "127.0.0.1", por
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => {
+      sockets.delete(socket);
+      socket.destroy();
+    });
     let buffer = "";
     socket.setEncoding("utf8");
     socket.on("data", async (chunk) => {

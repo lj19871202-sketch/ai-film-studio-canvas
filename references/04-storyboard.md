@@ -102,7 +102,8 @@ node $s/sync_canvas.mjs --project $project --pull
 | duration | 是 | 成片使用秒数，0.2–120；小于 0.2 会被 build_timeline 拒绝 |
 | gen_duration | 否 | 生成时长，需符合模型档位 |
 | dialogue_ids | 否 | 对应台词 |
-| visible_mouth_owner | 有可见对白时建议 | 本镜唯一动嘴的角色 ID；不写时从台词 `speaker_id`/`character` 推，多个可见说话人推不出就判硬错 |
+| visible_mouth_owner | 有可见对白时建议 | 本镜唯一动嘴的角色 ID；不写时从台词 `speaker_id`/`character` 推，多个可见说话人推不出就判硬错。多人同声口号改为写 `mouth_mode: "chorus"`，不要假装只有一人动嘴 |
+| mouth_mode | 否 | 默认单人；`"chorus"` 表示本镜是多人同声口号/齐声喊话的短镜，允许所有可见说话者同步张嘴，仍要求句末闭合、不出现台词文字 |
 | non_speaker_mouth_state | 多人同框建议 | 其他角色的嘴部状态：闭嘴/侧脸/背对/遮挡/虚焦；不写时默认全部闭嘴 |
 | audio_reference | 否 | Ref2VA 音频参考，只在该镜显式需要音色/声音延续/口型驱动时写：`{"file": "05_audio/xxx.wav"}` 或 `{"line_id": "L001", "use": "timbre"}`；`use` 取 `timbre`（只借音色）、`continuation`（承接语速气息）或 `lipsync`（只驱动口型）。不写＝不接音频、不建节点、不额外计费；仅 Ref2VA 路线生效 |
 | evidence_id | 否 | 本镜亮出的证据 ID；必须存在于 `structure.json` |
@@ -152,7 +153,8 @@ node $s/sync_canvas.mjs --project $project --pull
 
 规则：
 
-- 同一镜只能有一个 `visible_mouth_owner`。多人轮流说话要么拆镜，要么明确谁在这一镜开口。
+- 常规对白同一镜只能有一个 `visible_mouth_owner`。多人轮流说话要么拆镜，要么明确谁在这一镜开口。
+- 多人同声口号是唯一例外：写 `mouth_mode: "chorus"`，且只用于一两句齐声短喊；人数、口型同步方向与句末闭合要在 `notes` 或 `performance` 里写明。不能用它掩盖“几个人各说各的”的错人开口。
 - 画外音/电话/广播归 `closed`，不能一边标画外音、一边让人物对口型。
 - “模型支持原生音频”只是能力，不会自动启用；本片仍走后期配音时一律 `sync`，否则模型按自编语音动嘴、最终换上 TTS 仍对不上。
 - 首帧只写“起始口型”：允许自然闭合或微启，不要提前给说话中途的夸张嘴形。
@@ -295,7 +297,7 @@ S004 ref2va action-gap new-composition + link.gap
 
 | 字段 | 用法 |
 | --- | --- |
-| `max_beats` / `max_beats_fl2va` / `max_beats_ref2va` | 单次请求能承载的动作节拍上限。按 `ceil(单镜最长秒数 / 5)` 估算、封顶 6，是**规划上限不是模型保证**；分镜里写 `shot.action_beats` 时以显式值为准 |
+| `max_beats` / `max_beats_fl2va` / `max_beats_ref2va` | 单次请求能承载的动作节拍上限。按 `ceil(单镜最长秒数 / 5)` 估算、封顶 6，是**规划上限不是模型保证**；分镜里写 `shot.action_beats` 时以显式值为准。Ref2VA 的“1 个主节拍 + 1 个微动”算 2 段，属于可用范围，超过 2 段才提示拆镜 |
 | `camera_max_energy` / `camera_types` | 模型是否声明了跟拍、甩镜、快速推拉。当前为 `null` 表示未声明，默认只写稳定推拉/横移 |
 | `native_dialogue` | 镜头级显式选用原生对白；只有模型声明原生音频输出时才能设 `true`。不写或 `false` 时，即使模型支持原生音频也按后期配音写口型。与 `audio_mode: "mute"` 互斥 |
 | `reference_video_max_seconds` | Ref2VA 尾段参考的截取秒数，与 `toonflow_bridge.mjs --ref2va-tail-seconds` 同源，默认 3 秒；连续动作要在这段窗口内可读 |

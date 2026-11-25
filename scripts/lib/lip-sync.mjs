@@ -308,10 +308,27 @@ export function validateLipSync(shot = {}, { spokenLines = [] } = {}) {
     );
   }
   const owner = resolveMouthOwner(shot, lines);
-  if (visible.length > 0 && owner.ambiguous) {
+  const visibleSpeakers = [
+    ...new Set(
+      visible
+        .map((line) => text(line?.speaker_id || line?.character))
+        .filter(Boolean),
+    ),
+  ];
+  const chorus = text(shot.mouth_mode).toLowerCase() === "chorus";
+  if (declaredOwner && visibleSpeakers.length > 1 && !chorus) {
     errors.push(
-      `${id}：这一镜有 ${visible.length} 句不同角色的可见对白，却没有唯一的 visible_mouth_owner；同一镜只能一人动嘴，拆镜或写明谁开口。`,
+      `${id}：这一镜有 ${visibleSpeakers.length} 个可见说话人（${visibleSpeakers.join(
+        "、",
+      )}），却用 visible_mouth_owner 指定了「${declaredOwner}」；拆镜，或显式写 mouth_mode="chorus" 表示多人同声。`,
     );
+  }
+  if (visible.length > 0 && owner.ambiguous) {
+    if (!chorus) {
+      errors.push(
+        `${id}：这一镜有 ${visible.length} 句不同角色的可见对白，却没有唯一的 visible_mouth_owner；同一镜只能一人动嘴，拆镜、写明谁开口，或显式写 mouth_mode="chorus"。`,
+      );
+    }
   }
   if (
     visible.length > 0 &&

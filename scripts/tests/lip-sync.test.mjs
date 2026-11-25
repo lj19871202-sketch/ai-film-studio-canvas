@@ -168,6 +168,39 @@ const wrongOwner = validateLipSync(
 );
 assert.equal(wrongOwner.errors.length, 1, "owner 不在本镜角色里必须硬错");
 
+const mixedWithOwner = validateLipSync(
+  { ...shot, characters: ["C01", "C02"], visible_mouth_owner: "C01" },
+  {
+    spokenLines: [
+      { ...line, line_id: "L001", speaker_id: "C01" },
+      { ...line, line_id: "L002", speaker_id: "C02", character: "C02" },
+    ],
+  },
+);
+assert.equal(
+  mixedWithOwner.errors.length,
+  1,
+  "同一镜多人说话时不能只指定一个 owner 假装只有一人动嘴",
+);
+assert.match(mixedWithOwner.errors[0], /mouth_mode="chorus"/);
+
+const chorus = validateLipSync(
+  {
+    ...shot,
+    characters: ["C01", "C02"],
+    visible_mouth_owner: "C01",
+    mouth_mode: "chorus",
+    non_speaker_mouth_state: "另一名角色同声齐喊",
+  },
+  {
+    spokenLines: [
+      { ...line, line_id: "L001", speaker_id: "C01" },
+      { ...line, line_id: "L002", speaker_id: "C02", character: "C02" },
+    ],
+  },
+);
+assert.equal(chorus.errors.length, 0, "显式 chorus 应允许多人同声");
+
 const offscreenWithOwner = validateLipSync(
   { ...shot, visible_mouth_owner: "C01" },
   { spokenLines: [{ ...line, source_type: "phone" }] },
