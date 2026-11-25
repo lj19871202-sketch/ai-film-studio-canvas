@@ -9,6 +9,7 @@ import { outputSpecProblems } from "../lib/output-spec.mjs";
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-film-platform-"));
+const root2 = fs.mkdtempSync(path.join(os.tmpdir(), "ai-film-platform-ask-"));
 
 try {
   assert.equal(resolvePlatformProfile("B站").aspect, "16:9");
@@ -40,6 +41,29 @@ try {
   assert.equal(project.width, 1920);
   assert.equal(project.height, 1080);
   assert.equal(project.target_duration, 180);
+  assert.equal(project.field_sources.duration, "assumed");
+
+  const ask = spawnSync(
+    process.execPath,
+    [
+      path.join(scripts, "new_project.mjs"),
+      "--dir",
+      root2,
+      "--title",
+      "横屏待确认",
+      "--platform",
+      "B站",
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(ask.status, 0, ask.stderr);
+  const pending = JSON.parse(
+    fs.readFileSync(path.join(root2, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(pending.field_sources.duration, "pending");
+  assert.notEqual(pending.field_sources.duration, "platform-default");
+  assert.match(ask.stdout, /先读剧本.*推荐时长/);
+  assert.doesNotMatch(ask.stdout, /当前填写：90/);
 
   const partial = spawnSync(process.execPath, [
     path.join(scripts, "plan_output_spec.mjs"), "--project", root, "--ratio", "4:5", "--ratio-only",
@@ -78,4 +102,5 @@ try {
   console.log("platforms.test：全部通过");
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root2, { recursive: true, force: true });
 }

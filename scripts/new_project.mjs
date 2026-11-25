@@ -87,7 +87,7 @@ const CREATIVE = {
   duration: {
     label: "单集时长",
     fallback: 90,
-    question: "单集多长？30/60/90/120 秒；多集请一并说明集数。",
+    question: "成片多长？先根据剧本判断单支或系列，并给出推荐时长与备选；用户可选定方案，也可直接填写自己的时长。",
     why: "决定镜头数与预算，后期改会连锁重排",
   },
   protagonist: {
@@ -335,9 +335,10 @@ if (normalizedDuration !== null && fieldSources.duration === "user") {
   creative.duration = normalizedDuration;
 }
 
-// 平台档案只在用户没有明确指定规格时提供默认，不覆盖用户或已确认项目。
+// 平台档案只提供画幅等技术参考；时长属于创作项，只能由用户指定。
 const platformProfile = resolvePlatformProfile(creative.platform);
 if (
+  assumeAll &&
   platformProfile &&
   fieldSources.duration !== "user" &&
   explicitDuration === undefined &&
@@ -345,7 +346,7 @@ if (
   !Number.isInteger(adaptationDuration)
 ) {
   creative.duration = platformProfile.default_seconds;
-  fieldSources.duration = "platform-default";
+  fieldSources.duration = "assumed";
 }
 
 /**
@@ -1268,19 +1269,28 @@ if (pendingFields.length) {
     console.log(`${index + 1}. ${meta.label}：${meta.question}`);
     console.log(`   影响：${meta.why}`);
     console.log(
-      `   默认值：${
+      `   当前填写：${
         key === "episodes"
-          ? `${episodes} 集 × ${targetDuration} 秒${
+          ? `${episodes} 集 × ${
+              fieldSources.duration === "pending" ? "时长待确认" : `${targetDuration} 秒`
+            }${
               adaptationCapacity
                 ? `（原著容量建议 ${adaptationCapacity.recommended_episodes} 集，可支撑 ${adaptationCapacity.min_episodes}–${adaptationCapacity.max_episodes} 集）`
                 : ""
             }`
-          : key in creative
-            ? creative[key]
-            : project[key]
+          : key === "duration" && fieldSources.duration === "pending"
+            ? "未确认（必须由用户指定，不得采用默认值）"
+            : key in creative
+              ? creative[key]
+              : project[key]
       }`,
     );
   });
+  if (pendingFields.includes("duration")) {
+    console.log(
+      "\n时长是硬闸门：先读剧本，判断单支/系列、推荐时长和集数，给出 2–3 个方案及理由，再请用户选择或自填；不能只问数字，也不能替用户决定。",
+    );
+  }
   if (pendingFields.includes("episodes") && !adaptationPlan) {
     console.log("\n这是小说/长文：先跑改编规划，不要直接按默认 1 集开写：");
     console.log(
