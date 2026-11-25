@@ -46,7 +46,7 @@ export function assertNoCanvasSplit({ canvas, workspace, archived = [] }) {
 export function resolveCanvasName({
   project,
   cliCanvas,
-  defaultName = "ai-film-studio",
+  defaultName = "ai-film-studio-canvas",
   workspace,
 }) {
   const config = readProjectJson(project) || {};

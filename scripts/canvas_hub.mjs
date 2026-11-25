@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
@@ -108,7 +109,7 @@ if (args["sync-delivery"]) {
 
 if (args["build-plugin"]) {
   const source = path.join(skillDir, "assets/toonflow-plugin");
-  const buildRoot = "D:/codex-plugin-build-ai-film-canvas";
+  const buildRoot = path.join(os.tmpdir(), "ai-film-studio-canvas-plugin-build");
   const destination = path.join(buildRoot, "plugins/filmCanvasHubNode");
   fs.mkdirSync(destination, { recursive: true });
   fs.cpSync(source, destination, { recursive: true });

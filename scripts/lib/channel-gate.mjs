@@ -80,6 +80,13 @@ export function assertChannelConfirmed(project, { context = "生成", allowDraft
  */
 export function channelContractOf(config, project = null) {
   const channels = config.channels || {};
+  config = {
+    ...config,
+    channels: {
+      ...channels,
+      ...(config.resolution ? { resolution: config.resolution } : {}),
+    },
+  };
   const profile = config.production_profile || {};
   // 老项目没有分辨率字段，不能塞一个 null 进摘要：
   // 那会让已封印的分镜全部被判成“渠道变了”。
@@ -95,6 +102,7 @@ export function channelContractOf(config, project = null) {
     video_model: channels.video_model || null,
     video_model_fl2va: channels.video_model_fl2va || null,
     video_model_ref2va: channels.video_model_ref2va || null,
+    ...(config.aspect ? { aspect: config.aspect } : {}),
     ...(resolution ? { resolution } : {}),
     max_shot_seconds_fl2va: profile.max_shot_seconds_fl2va ?? null,
     max_shot_seconds_ref2va: profile.max_shot_seconds_ref2va ?? null,
@@ -115,6 +123,7 @@ export function resolutionOf(config) {
   return (
     String(
       config?.channels?.resolution ||
+        config?.resolution ||
         config?.production_profile?.resolution ||
         "",
     ).trim() || null
@@ -145,6 +154,7 @@ export function contractDiff(sealed = {}, current = {}) {
     "style_choice_digest",
   ];
   // 只在现有值里出现时才比较分辨率，避免老项目被误报。
+  if (sealed.aspect || current.aspect) fields.push("aspect");
   if (sealed.resolution || current.resolution) fields.push("resolution");
   return fields
     .filter((field) => String(sealed[field] ?? "") !== String(current[field] ?? ""))
@@ -189,17 +199,17 @@ export function storyboardContractIssues(board, config, project = null) {
     // 这种情况归为“可复审”，交给 plan_shot_prompts 复审后自动补盖，
     // 否则老项目会卡在“审计要新章、盖章要新审计”的死锁里。
     if (
-      !sealed.resolution &&
-      current.resolution &&
+      (!sealed.resolution || !sealed.aspect) &&
+      (current.resolution || current.aspect) &&
       contractDiff(sealed, current).every((item) =>
-        item.startsWith("resolution:"),
+        item.startsWith("resolution:") || item.startsWith("aspect:"),
       )
     ) {
       return [
         {
           code: "seal-upgrade",
           message:
-            "分镜封印缺少分辨率档位（本次技能升级新增）。除分辨率外渠道未变；重跑 plan_shot_prompts.mjs 复审后会自动补章。",
+            "分镜封印缺少画幅或分辨率（本次技能升级新增）。其他渠道约束未变；重跑 plan_shot_prompts.mjs 复审后会自动补章。",
         },
       ];
     }

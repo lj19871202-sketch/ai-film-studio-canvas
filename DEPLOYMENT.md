@@ -1,0 +1,43 @@
+# 可迁移部署
+
+## 部署范围
+
+技能目录可以复制到任意路径，不要求 `D:`、`F:` 盘，不需要在技能目录执行 `npm install`。运行脚本只需要 Node.js 18+ 自带模块；可选中枢插件的构建依赖由 Toonflow 开发工具处理，插件不是默认依赖。
+
+已验证的全功能运行边界是 Windows + Toonflow 桌面端。ffmpeg 与脚本可在其他系统执行，但窗口恢复、本机 System.Speech 配音仅支持 Windows；其他系统的预检会明确跳过本机 TTS，需使用已授权语音 API 或提供音频。不能把离线测试通过等同于真实模型、供应商余额、付费生成或所有平台均已验收。
+
+## 首次部署
+
+1. 把整个 `ai-film-studio-canvas/` 目录复制到 `${CODEX_HOME}/skills/`，未设置 `CODEX_HOME` 时复制到 `~/.codex/skills/`；也可以保留在任意独立目录，用绝对路径执行。
+2. 安装 Node.js 18+，准备 ffmpeg 与 ffprobe。脚本按“`FFMPEG_PATH` / `FFPROBE_PATH` 环境变量 → Toonflow 数据目录 → PATH”查找。可用 `TOONFLOW_DATA_DIR` 指向实际 Toonflow `data` 目录，或 `TOONFLOW_HOME` 指向其上级目录。
+3. 启动 Toonflow 桌面端并保持主窗口可见，启用 MCP。默认地址是 `http://127.0.0.1:10590/mcp`；可用 `TOONFLOW_MCP_URL`、`TOONFLOW_MCP_TOKEN` 覆盖，也读取 `${CODEX_HOME}/config.toml` 的 `[mcp_servers.toonflow]`。
+4. 在 Toonflow 内重新安装所需模型供应商、配置 API key、核对模型能力与余额。供应商授权不随技能目录迁移，不承诺沿用原机器的模型、音色或账号。
+5. 依次执行下面的预检和部署验收；全部通过后才把迁移部署标为通过。
+
+```powershell
+$s = "<技能目录>\scripts"
+$r = "<验收报告目录>"
+node $s/preflight_environment.mjs --report "$r/preflight.json"
+node $s/verify_deployment.mjs --report "$r/deployment.json" --live
+```
+
+`preflight_environment.mjs` 不生成媒体。`--skip-toonflow` 只用于纯离线开发；它会把 Toonflow 标为跳过，不是完整环境通过。
+
+`verify_deployment.mjs` 会复制技能到新的临时目录，从副本创建项目，检查默认单画布、相对导入、ffmpeg 和全部离线测试。`--live` 连接真实 Toonflow，在临时项目中验证共享会话、同画布节点、配音/成片镜像与媒体路径回读；只用合成测试媒体，不请求付费模型。`--keep` 保留隔离目录供排查。
+
+## 部署后的使用
+
+```powershell
+$s = "<技能目录>\scripts"
+$p = "<新环境>\outputs\片名"
+node $s/new_project.mjs --dir $p --title "片名"
+node $s/canvas_workflow.mjs --project $p
+```
+
+默认画布为 `ai-film-studio-canvas`，项目工作区为 `<项目>/toonflow/`。移动技能后无需改脚本；已有影片项目若显式绑定其他画布名，会保留该绑定，不自动覆盖。
+
+模型配置仅缓存在当前共享会话内，不写回可迁移项目。换环境、换供应商或新会话会重新读取真实模型清单；仍须在制作前由用户确认路线、模型和风格。
+
+## 验收证据
+
+`preflight` 与 `deployment` 报告分别记录检查状态和退出码。只有 `deployment.passed=true` 且包含 `live:single-canvas-and-shared-session`、`live:delivery-roundtrip` 两项通过，才能称为当前机器上的可迁移部署验收通过。报告不包含真实模型生成、账户授权或成片质量的证明。

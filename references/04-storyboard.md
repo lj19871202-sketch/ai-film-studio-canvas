@@ -13,7 +13,7 @@
 节点统一放在画布左侧创作区（`x ≈ -2400`），资产、首帧、视频节点仍在右侧生成区。同一集镜头多时按 `BOARD · E01 · 分镜 1/2`、`2/2` 分块，每块不超过 20 镜且不切断 `segment_id`。
 
 ```powershell
-$s = ".codex/skills/ai-film-studio/scripts"
+$s = ".codex/skills/ai-film-studio-canvas/scripts"
 $project = "outputs/20261111-片名"
 
 # 4c 闸门通过、分镜已带 channel_contract 后发布（可先 --dry-run 看节点清单）
@@ -311,6 +311,8 @@ S004 ref2va action-gap new-composition + link.gap
 "channel_contract": {
   "route": "A",
   "segment_link_mode": "mixed",
+  "aspect": "9:16",
+  "resolution": "1080P",
   "image_model": "供应商/图片模型",
   "video_model_fl2va": "供应商/FL2VA 模型",
   "video_model_ref2va": "供应商/Ref2VA 模型",
@@ -326,7 +328,7 @@ S004 ref2va action-gap new-composition + link.gap
 
 两条摘要各管一件事：
 
-- `digest` 是渠道合同摘要（路线、衔接方式、图片/视频模型、单镜上限）。换模型、换路线或改单镜上限，摘要就变。
+- `digest` 是渠道合同摘要（路线、衔接方式、图片/视频模型、画幅、分辨率、单镜上限）。换模型、换路线、改画幅、改分辨率或改单镜上限，摘要就变。
 - `storyboard_digest` 是镜头内容摘要。任何镜头字段被手改，摘要就变。
 
 用法：
@@ -558,10 +560,10 @@ node scripts/seal_storyboard.mjs --project "outputs/项目" --force
 
 ```powershell
 # 先查故事骨架：回合、卡点、证据、知情边界、长低谷
-node .codex/skills/ai-film-studio/scripts/plan_structure.mjs --project "outputs/项目" --require
+node .codex/skills/ai-film-studio-canvas/scripts/plan_structure.mjs --project "outputs/项目" --require
 
 # 再查镜头衔接：每两镜怎么接
-node .codex/skills/ai-film-studio/scripts/plan_continuity.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/plan_continuity.mjs --project "outputs/项目"
 ```
 
 `plan_structure.mjs` 退出码 0 后才写分镜；它检查的是回合和证据层，不替代 `plan_continuity.mjs`。`plan_continuity.mjs` 退出码 0 / 2，报告写在 `04_storyboard/continuity-plan.json`，包含每镜的 `tail_frame_ok` 标记，供后续视频生成读取。

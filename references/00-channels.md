@@ -12,7 +12,7 @@
 
 ## 什么时候跑
 
-- 立项确认后立即跑；小说/长文可以等改编方案选定集数后紧接着跑，但必须在写剧本、写分镜之前完成。
+- 立项且画幅比例、分辨率均确认后立即跑；小说/长文可以等改编方案选定集数后紧接着跑，但必须在写剧本、写分镜之前完成。规格用 `plan_output_spec.mjs` 分两次选择，不在本步骤默认。
 - 集数变化后重跑一次，让单镜时长上限与总镜头预算跟着重算。
 - 换供应商、补 key、Toonflow 升级、或视频连续失败后重跑一次。
 
@@ -24,7 +24,7 @@
 ## 命令
 
 ```powershell
-$skill = ".codex/skills/ai-film-studio"
+$skill = ".codex/skills/ai-film-studio-canvas"
 $project = "outputs/20261112-片名"
 
 # 预检：列出图片/视频模型与可用状态
@@ -197,7 +197,7 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
     "resolution": "720P",
     "plan_file": "00_producer/channel-plan.json",
     "workspace": "toonflow",
-    "canvas": "ai-film-studio",
+    "canvas": "ai-film-studio-canvas",
     "checked_at": "2026-11-15T00:00:00.000Z"
   },
   "production_profile": {
@@ -255,7 +255,7 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 | --- | --- |
 | `route` | `A` 图生视频 / `B` 首帧运镜 / `C` 实拍混剪 |
 | `segment_link_mode` | `tail-frame` / `ref2va` / `mixed` / `parallel` |
-| `resolution` | 成片分辨率档位，默认 `720P`。同一模型不同分辨率可能支持不同单镜时长，上限按这一档计算 |
+| `resolution` | 用户在画幅之后单独确认的成片档位，没有默认 `720P`。同一模型不同分辨率可能支持不同单镜时长，上限按这一档计算 |
 | `max_shot_seconds` | 当前路线允许的单镜最长秒数；混排取两个模型的上限较小值 |
 | `max_shot_seconds_fl2va` / `_ref2va` | 混排时逐镜按 `video_route` 取用 |
 | `image.multi_reference` | 图片模型是否支持多参考图 |

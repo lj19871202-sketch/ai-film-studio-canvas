@@ -28,6 +28,7 @@ import {
 import { supportsMultiReference } from "./lib/video-modes.mjs";
 import { resolveDeclaredModel } from "./lib/model-selection.mjs";
 import { creationGateProblems } from "./lib/creation-gates.mjs";
+import { ratioSupportProblem } from "./lib/output-spec.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const project = path.resolve(String(args.project || ""));
@@ -75,7 +76,7 @@ if (!args.project || !fs.existsSync(project)) {
   --timeout <秒>         单张等待上限，默认 300
   --force                已有产物也重新生成
   --workspace <目录>     Toonflow 工作区，默认 <项目>/toonflow
-  --canvas <名称>        画布名；默认读 project.json 的 toonflow.canvas，再退回 ai-film-studio`);
+  --canvas <名称>        画布名；默认读 project.json 的 toonflow.canvas，再退回 ai-film-studio-canvas`);
   process.exit(1);
 }
 
@@ -1027,11 +1028,9 @@ function pickImageSize(model) {
 }
 
 function pickImageRatio(model, wanted) {
-  const ratios = (model.imageRatios || []).filter(Boolean);
-  if (ratios.length === 0 || ratios.includes(wanted)) return wanted;
-  throw new Error(
-    `模型 ${model.providerId}/${model.modelId} 不支持画幅 ${wanted}；真实档位为 ${ratios.join("、")}。`,
-  );
+  const problem = ratioSupportProblem(model, wanted);
+  if (problem) throw new Error(problem);
+  return wanted;
 }
 
 async function waitGeneration(nodeId) {

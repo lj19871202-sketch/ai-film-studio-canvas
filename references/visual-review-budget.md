@@ -25,15 +25,15 @@
 
 ```powershell
 # 首帧：全部镜头压成联系表
-node .codex/skills/ai-film-studio/scripts/make_review_sheets.mjs --project "outputs/项目" `
+node .codex/skills/ai-film-studio-canvas/scripts/make_review_sheets.mjs --project "outputs/项目" `
   --input "05_assets/frames" --out "05_assets/review/ai"
 
 # 单个资产目录
-node .codex/skills/ai-film-studio/scripts/make_review_sheets.mjs --project "outputs/项目" `
+node .codex/skills/ai-film-studio-canvas/scripts/make_review_sheets.mjs --project "outputs/项目" `
   --input "05_assets/characters" --out "05_assets/review/characters"
 
 # 成片 QC 会自动生成；也可手动重建
-node .codex/skills/ai-film-studio/scripts/make_review_sheets.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/make_review_sheets.mjs --project "outputs/项目"
 ```
 
 QC 默认输出：

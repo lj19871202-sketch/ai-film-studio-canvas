@@ -52,7 +52,7 @@ const server = http.createServer((request, response) => {
         result = { connections: [{ id: "mock-connection", state: { directory: workspace, canvasId } }] };
       } else if (name === "getCanvas") {
         result = {
-          canvases: [{ id: canvasId, name: "ai-film-studio" }],
+          canvases: [{ id: canvasId, name: "ai-film-studio-canvas" }],
           availableNodeTypes: [
             { type: "mock/image", label: "图片生成" },
             { type: "mock/video", label: "视频生成" },

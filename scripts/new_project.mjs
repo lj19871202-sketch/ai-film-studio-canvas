@@ -11,6 +11,7 @@ import {
   formatPlatformProfiles,
   resolvePlatformProfile,
 } from "./lib/platforms.mjs";
+import { ASPECT_RATIOS, RESOLUTIONS, dimensionsFor, normalizeAspect, normalizeResolution } from "./lib/output-spec.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -18,7 +19,7 @@ const args = parseArgs(process.argv.slice(2));
 if (args["list-platforms"] || args["list-platform"]) {
   console.log("可用发布平台档案（也可用 --list-platforms 查询）：\n");
   console.log(formatPlatformProfiles());
-  console.log("\n未列出的平台可自由填写；画幅与时长请用 --ratio / --duration 明确指定。");
+  console.log("\n未列出的平台可自由填写；先选画幅比例，再单独选分辨率。平台只提供建议，不代替确认。");
   process.exit(0);
 }
 if (args.help) {
@@ -299,9 +300,9 @@ creativeFallbacks.input_mode = hasSource ? "novel" : "auto";
 const CLI_ALIASES = { duration: "duration", platform: "platform" };
 const existingSources = existingProject?.field_sources || {};
 const explicitRatio = briefValue("ratio") ?? args.ratio;
+const explicitResolution = briefValue("resolution") ?? args.resolution;
 const explicitDuration = briefValue("duration") ?? args.duration;
 const existingDurationSource = existingSources.duration;
-const existingRatioSource = existingProject?.field_sources?.ratio;
 
 for (const [key, meta] of Object.entries(CREATIVE)) {
   const cliKey = Object.keys(CLI_ALIASES).find((name) => CLI_ALIASES[name] === key && args[name] !== undefined);
@@ -346,12 +347,6 @@ if (
   creative.duration = platformProfile.default_seconds;
   fieldSources.duration = "platform-default";
 }
-const defaultRatio =
-  platformProfile &&
-  explicitRatio === undefined &&
-  existingRatioSource !== "user"
-    ? platformProfile.aspect
-    : "9:16";
 
 /**
  * 参考图：用户答“没有/无/none”要落成 none，答路径要拆成数组。
@@ -406,21 +401,26 @@ try {
   console.error(error.message);
   process.exit(1);
 }
-const ratioValue = String(
-  explicitRatio ?? existingProject?.aspect ?? defaultRatio,
-);
-const width = Number(args.width || (ratioValue === "16:9" ? 1920 : ratioValue === "1:1" ? 1080 : 1080));
-const height = Number(args.height || (ratioValue === "16:9" ? 1080 : ratioValue === "1:1" ? 1080 : 1920));
-// 之前 --width abc 会写成 null，直到 build_timeline/render 才炸；在立项阶段就拦住。
-for (const [name, value, raw] of [
-  ["width", width, args.width],
-  ["height", height, args.height],
-]) {
-  if (!Number.isInteger(value) || value < 240 || value > 4096 || value % 2 !== 0) {
-    console.error(`--${name} 必须是 240–4096 的偶数，收到 "${raw}"。`);
-    process.exit(1);
-  }
+const ratioValue = explicitRatio ?? existingProject?.aspect ?? (assumeAll ? platformProfile?.aspect || "9:16" : null);
+const aspect = ratioValue ? normalizeAspect(ratioValue) : null;
+if (ratioValue && !aspect) {
+  console.error(`画幅只选择比例：${ASPECT_RATIOS.join(" / ")}；不要直接填写宽高。`);
+  process.exit(1);
 }
+const legacyDimensions = !existingProject?.resolution && existingProject?.width && existingProject?.height;
+fieldSources.ratio = explicitRatio !== undefined ? "user" : legacyDimensions ? "legacy" : existingProject?.field_sources?.ratio || (assumeAll ? "assumed" : "pending");
+const resolutionValue = explicitResolution ?? existingProject?.resolution ?? (assumeAll ? "1080P" : null);
+const resolution = legacyDimensions && explicitResolution === undefined ? null : normalizeResolution(resolutionValue);
+if (resolutionValue && !resolution && !legacyDimensions) {
+  console.error(`分辨率必须单独选择：${RESOLUTIONS.join(" / ")}。`);
+  process.exit(1);
+}
+fieldSources.resolution = explicitResolution !== undefined ? "user" : legacyDimensions && explicitRatio === undefined ? "legacy" : existingProject?.field_sources?.resolution || (assumeAll ? "assumed" : "pending");
+const dimensions = aspect && resolution ? dimensionsFor(aspect, resolution) : {
+  width: legacyDimensions ? Number(existingProject.width) : null,
+  height: legacyDimensions ? Number(existingProject.height) : null,
+};
+const { width, height } = dimensions;
 const platform = String(creative.platform);
 const likeness = briefValue("likeness");
 const boardRaw = String(
@@ -498,6 +498,7 @@ if (episodesSource === "pending") pendingFields.push("episodes");
 if (episodesSource === "user" || episodesSource === "assumed") {
   fieldSources.episodes = episodesSource;
 }
+for (const key of ["ratio", "resolution"]) if (fieldSources[key] === "pending") pendingFields.push(key);
 
 const folders = [
   "00_producer",
@@ -534,6 +535,7 @@ const now = new Date().toISOString();
 const hasCliInput = [
   ...Object.keys(CLI_ALIASES),
   "ratio",
+  "resolution",
   "episodes",
   "title",
   "fps",
@@ -559,7 +561,9 @@ const project = {
   series,
   auto_profile: null,
   structure: "01_story/structure.json",
-  aspect: width === height ? "1:1" : width > height ? "16:9" : "9:16",
+  aspect,
+  resolution,
+  output_spec_status: aspect && (resolution || legacyDimensions) ? "confirmed" : aspect ? "ratio-selected" : "pending",
   width,
   height,
   fps,
@@ -626,6 +630,11 @@ const project = {
   },
   created_at: now,
 };
+if (existingProject?.channels && explicitResolution === undefined && explicitRatio === undefined) {
+  project.channels = existingProject.channels;
+  project.channel_status = existingProject.channel_status;
+  project.production_profile = existingProject.production_profile;
+}
 
 const timeline = {
   title,
@@ -1130,7 +1139,17 @@ const episodesMeta = {
 };
 const metaFor = (key) =>
   CREATIVE[key] ||
-  (key === "episodes" ? episodesMeta : { label: key, question: "", why: "", fallback: "" });
+  (key === "episodes" ? episodesMeta : key === "ratio" ? {
+    label: "画幅比例",
+    question: `只选择比例：${ASPECT_RATIOS.join(" / ")}。平台建议 ${platformProfile?.aspect || "无"}，不代替你的确认。`,
+    why: "统一约束分镜、首帧、视频提示词、模型节点与最终导出",
+    fallback: platformProfile?.aspect || "9:16",
+  } : key === "resolution" ? {
+    label: "分辨率",
+    question: `已选画幅 ${aspect || "（先选比例）"}；请再选择 ${RESOLUTIONS.join(" / ")}。`,
+    why: "比例不决定像素尺寸；分辨率还影响模型可用档位和单镜时长",
+    fallback: "1080P",
+  } : { label: key, question: "", why: "", fallback: "" });
 
 const assumptionLines = (source) =>
   Object.entries(fieldSources)
@@ -1167,7 +1186,7 @@ ${pendingFields.map((key) => `- [ ] ${metaFor(key).label}：${metaFor(key).why}`
 ## 技术默认（不阻塞，可随时改）
 
 - 形态：${series ? "系列短剧" : "单支短片"}，${episodes} 集
-- 画幅：${width}x${height}，${fps}fps
+- 画幅：${aspect || "待选"}；分辨率：${resolution || "待选"}${width ? `（${width}x${height}）` : ""}，${fps}fps
 - 语言：中文
 - 字幕：中文硬字幕 + 外挂 SRT
 - 编码：H.264 / AAC，faststart

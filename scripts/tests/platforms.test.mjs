@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePlatformProfile } from "../lib/platforms.mjs";
+import { outputSpecProblems } from "../lib/output-spec.mjs";
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-film-platform-"));
@@ -35,7 +36,36 @@ try {
   );
   assert.equal(project.platform_profile.id, "bilibili");
   assert.equal(project.aspect, "16:9");
+  assert.equal(project.resolution, "1080P");
+  assert.equal(project.width, 1920);
+  assert.equal(project.height, 1080);
   assert.equal(project.target_duration, 180);
+
+  const partial = spawnSync(process.execPath, [
+    path.join(scripts, "plan_output_spec.mjs"), "--project", root, "--ratio", "4:5", "--ratio-only",
+  ], { encoding: "utf8", windowsHide: true });
+  assert.equal(partial.status, 0, partial.stderr);
+  const ratioOnly = JSON.parse(fs.readFileSync(path.join(root, "00_producer/project.json"), "utf8"));
+  assert.equal(ratioOnly.aspect, "4:5");
+  assert.equal(ratioOnly.output_spec_status, "ratio-selected");
+  assert.equal(ratioOnly.brief_status, "pending");
+  assert.equal(ratioOnly.resolution, undefined);
+  assert.equal(ratioOnly.width, undefined);
+  assert.equal(ratioOnly.height, undefined);
+  assert.equal(ratioOnly.channels.resolution, undefined);
+  assert.equal(ratioOnly.production_profile?.resolution, undefined);
+  assert.match(outputSpecProblems(ratioOnly).join("\n"), /分辨率未确认/);
+
+  const complete = spawnSync(process.execPath, [
+    path.join(scripts, "plan_output_spec.mjs"), "--project", root, "--ratio", "4:5", "--resolution", "720P",
+  ], { encoding: "utf8", windowsHide: true });
+  assert.equal(complete.status, 0, complete.stderr);
+  const confirmed = JSON.parse(fs.readFileSync(path.join(root, "00_producer/project.json"), "utf8"));
+  assert.equal(confirmed.resolution, "720P");
+  assert.equal(confirmed.width, 1024);
+  assert.equal(confirmed.height, 1280);
+  assert.equal(confirmed.brief_status, "confirmed");
+  assert.deepEqual(outputSpecProblems(confirmed), []);
 
   const list = spawnSync(
     process.execPath,

@@ -44,6 +44,7 @@ import {
   resolveShotVideoRoute,
   videoReferenceLimit,
 } from "./lib/video-modes.mjs";
+import { aspectFromDimensions, outputSpecProblems, platformPrompt } from "./lib/output-spec.mjs";
 
 /**
  * 用法：node scripts/prepare_video_tasks.mjs --project <项目> [--provider x] [--model y] [--handle 秒]
@@ -92,6 +93,11 @@ if (shots.length === 0) {
 }
 
 const config = readJson(path.join(project, "00_producer/project.json"), {});
+const specProblems = outputSpecProblems(config, board, { requireResolution: Object.hasOwn(config, "resolution") || ["user", "assumed"].includes(config.field_sources?.resolution) });
+if (specProblems.length) {
+  console.error(specProblems.join("\n"));
+  process.exit(2);
+}
 const creation = creationGateProblems(project, config);
 for (const item of creation.warnings) console.warn(`提示：${item}`);
 if (creation.problems.length) {
@@ -440,32 +446,6 @@ function findEndFrame(shotId) {
   return null;
 }
 
-const RATIOS = [
-  [9, 16, "9:16"],
-  [16, 9, "16:9"],
-  [1, 1, "1:1"],
-  [4, 3, "4:3"],
-  [3, 4, "3:4"],
-  [4, 5, "4:5"],
-  [21, 9, "21:9"],
-];
-
-function ratioOf(width, height) {
-  const w = Number(width) || 1080;
-  const h = Number(height) || 1920;
-  const target = w / h;
-  let best = RATIOS[0];
-  for (const item of RATIOS) {
-    if (
-      Math.abs(item[0] / item[1] - target) <
-      Math.abs(best[0] / best[1] - target)
-    ) {
-      best = item;
-    }
-  }
-  return best[2];
-}
-
 /** FL2VA：强首帧 / 首尾帧，按 toonflow_bridge 的措辞写。 */
 function buildFl2vaPrompt(
   shot,
@@ -476,6 +456,8 @@ function buildFl2vaPrompt(
   const scene = shot.scene_id ? locationText(shot.scene_id) : "";
   const propText = propTextOf(shot.props);
   return [
+    `视频画幅严格为 ${config.aspect || aspectFromDimensions(board.width || config.width, board.height || config.height)}。`,
+    platformPrompt(config),
     hasFrame
       ? tailFrame
         ? "以参考图 1 为首帧；它是上一镜成片的最后一帧，必须从该画面无缝继续。"
@@ -590,10 +572,7 @@ const tasks = shots.map((shot, index) => {
     route === "fl2va" && outputUsage.use ? previousId : null;
   const referenceVideoFrom =
     route === "ref2va" && outputUsage.use ? previousId : null;
-  const ratio = ratioOf(
-    board.width || config.width,
-    board.height || config.height,
-  );
+  const ratio = config.aspect || aspectFromDimensions(board.width || config.width, board.height || config.height);
   const frameReady = fs.existsSync(path.resolve(project, frameFile));
   const endFrameFile = frameReady ? findEndFrame(shotId) : null;
   const declaration = modelDeclarationOf(routeModel.spec);

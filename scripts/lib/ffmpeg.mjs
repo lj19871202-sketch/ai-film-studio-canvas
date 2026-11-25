@@ -1,47 +1,89 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
-const FFMPEG_CANDIDATES = [
-  process.env.FFMPEG_PATH,
-  process.env.FFMPEG,
-  "F:/toonflow/data/ffmpeg/win32-x64/ffmpeg.exe",
-  "D:/软件/CapCut/9.2.0.3931/ffmpeg.exe",
-  "C:/ffmpeg/bin/ffmpeg.exe",
-].filter(Boolean);
-
-const FFPROBE_CANDIDATES = [
-  process.env.FFPROBE_PATH,
-  process.env.FFPROBE,
-  "F:/toonflow/data/ffmpeg/win32-x64/ffprobe.exe",
-  "C:/ffmpeg/bin/ffprobe.exe",
-].filter(Boolean);
-
-function fromPath(name) {
-  const result = spawnSync("where.exe", [name], { encoding: "utf8" });
+export function fromPath(name) {
+  const locator = process.platform === "win32" ? "where.exe" : "which";
+  const result = spawnSync(locator, [name], { encoding: "utf8", windowsHide: true });
   if (result.status !== 0) return null;
   const first = result.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
   return first || null;
 }
 
-export function findFfmpeg() {
-  for (const candidate of [...FFMPEG_CANDIDATES, fromPath("ffmpeg")]) {
-    if (candidate && fs.existsSync(candidate)) return path.resolve(candidate);
+function executable(name) {
+  return process.platform === "win32" ? `${name}.exe` : name;
+}
+
+export function toonflowDataRoots(env = process.env) {
+  const roots = [env.TOONFLOW_DATA_DIR, env.TOONFLOW_HOME]
+    .filter(Boolean)
+    .map((root) => path.resolve(root));
+  const localAppData = env.LOCALAPPDATA;
+  const appData = env.APPDATA;
+  if (process.platform === "win32") {
+    for (const root of [localAppData, appData].filter(Boolean)) {
+      roots.push(path.join(root, "toonflow"), path.join(root, "Toonflow"));
+    }
+  } else {
+    roots.push(path.join(os.homedir(), ".toonflow"));
   }
+  return [...new Set(roots)].flatMap((root) => [
+    path.basename(root).toLowerCase() === "data" ? root : path.join(root, "data"),
+    root,
+  ]);
+}
+
+function toonflowBinary(name, env = process.env) {
+  const binary = executable(name);
+  for (const root of toonflowDataRoots(env)) {
+    const candidates = [
+      path.join(root, "ffmpeg", process.platform === "win32" ? "win32-x64" : `${process.platform}-${process.arch}`, binary),
+      path.join(root, "ffmpeg", binary),
+    ];
+    for (const candidate of candidates) if (fs.existsSync(candidate)) return candidate;
+    const ffmpegDir = path.join(root, "ffmpeg");
+    if (!fs.existsSync(ffmpegDir)) continue;
+    for (const entry of fs.readdirSync(ffmpegDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const candidate = path.join(ffmpegDir, entry.name, binary);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+export function discoverMediaBinaries(env = process.env) {
+  const ffmpeg = env.FFMPEG_PATH || env.FFMPEG || toonflowBinary("ffmpeg", env) || fromPath("ffmpeg");
+  const sibling = ffmpeg && fs.existsSync(ffmpeg) ? path.join(path.dirname(ffmpeg), executable("ffprobe")) : null;
+  const ffprobe = env.FFPROBE_PATH || env.FFPROBE || toonflowBinary("ffprobe", env) || sibling || fromPath("ffprobe");
+  const result = { ffmpeg: null, ffprobe: null };
+  for (const [key, candidate] of Object.entries({ ffmpeg, ffprobe })) {
+    if (candidate && fs.existsSync(candidate)) result[key] = path.resolve(candidate);
+  }
+  return result;
+}
+
+export function findFfmpeg() {
+  const candidate = discoverMediaBinaries().ffmpeg;
+  if (candidate) return candidate;
   throw new Error(
-    "找不到 ffmpeg。请设置 FFMPEG_PATH，或把 ffmpeg 加入 PATH。",
+    "找不到 ffmpeg。请设置 FFMPEG_PATH / TOONFLOW_DATA_DIR，或把 ffmpeg 加入 PATH。",
   );
 }
 
 export function findFfprobe(ffmpegPath = null) {
   const sibling = ffmpegPath
-    ? path.join(path.dirname(ffmpegPath), process.platform === "win32" ? "ffprobe.exe" : "ffprobe")
+    ? path.join(path.dirname(ffmpegPath), executable("ffprobe"))
     : null;
-  for (const candidate of [sibling, ...FFPROBE_CANDIDATES, fromPath("ffprobe")]) {
-    if (candidate && fs.existsSync(candidate)) return path.resolve(candidate);
-  }
+  const candidates = [
+    discoverMediaBinaries().ffprobe,
+    sibling,
+  ];
+  const candidate = candidates.find((item) => item && fs.existsSync(item));
+  if (candidate) return path.resolve(candidate);
   throw new Error(
-    "找不到 ffprobe。请设置 FFPROBE_PATH，或把 ffprobe 加入 PATH。",
+    "找不到 ffprobe。请设置 FFPROBE_PATH / TOONFLOW_DATA_DIR，或把 ffprobe 加入 PATH。",
   );
 }
 

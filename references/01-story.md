@@ -423,7 +423,7 @@
 系列 / 小说改编项目写完 `structure.json` 后，先跑：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/plan_structure.mjs --project "outputs/项目" --require
+node .codex/skills/ai-film-studio-canvas/scripts/plan_structure.mjs --project "outputs/项目" --require
 ```
 
 退出码 0 才写分集剧本和分镜；退出码 2 先改骨架。报告写到 `01_story/structure-report.md`，机读结果写 `01_story/structure-check.json`（`passed=true` 才算通过），并派生 `knowledge-boundary.csv` 与 `evidence-ledger.csv` 供人读。`auto_film.mjs` 与 `build_timeline.mjs` 会读这份机读结果；骨架改过但没重跑，报告早于 `structure.json` 同样判未通过。

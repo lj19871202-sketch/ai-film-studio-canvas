@@ -25,7 +25,7 @@ const binding = canvasBindingOf(project);
 const workspace = path.resolve(
   String(args.workspace || resolveWorkspacePath(project, binding.workspace)),
 );
-const expected = binding.canvas || "ai-film-studio";
+const expected = binding.canvas || "ai-film-studio-canvas";
 
 if (!fs.existsSync(workspace)) {
   console.error(`工作区不存在：${workspace}`);

@@ -8,6 +8,7 @@ import {
 } from "./auto-profile.mjs";
 import { styleGateProblems } from "./style-gate.mjs";
 import { adaptationGateProblems } from "./adaptation-gate.mjs";
+import { outputSpecProblems } from "./output-spec.mjs";
 
 /**
  * 创作层入口闸门：立项确认、改编选择、导演风格、结构闸门、台词保真。
@@ -44,6 +45,9 @@ export function creationGateProblems(project, config = null) {
   const cfg = config || readJson(path.join(root, "00_producer/project.json")) || {};
   const problems = [];
   const warnings = [];
+  if (Object.hasOwn(cfg, "resolution") || ["user", "assumed"].includes(cfg.field_sources?.resolution)) {
+    problems.push(...outputSpecProblems(cfg));
+  }
   problems.push(...styleGateProblems(root));
   problems.push(...adaptationGateProblems(root, cfg));
 

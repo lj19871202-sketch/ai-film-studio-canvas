@@ -70,27 +70,27 @@ node <skill>/scripts/gen_assets.mjs --project "outputs/项目" --type character 
 生成式宫格仍可能不遵守行列或场景顺序：实测出现过 `3x2` 被画成三行、`2x2` 中 `L06/L07` 对调。对参考一致性要求高时，不要依赖模型排版，直接用已验收的场景 master 做确定性拼版：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/compose_scene_grid.mjs --project "outputs/20261111-片名"
+node .codex/skills/ai-film-studio-canvas/scripts/compose_scene_grid.mjs --project "outputs/20261111-片名"
 ```
 
 该脚本按 `visual-bible.json` 顺序把 `L01_master_v01.png` 等 master 拼成两张 `2x2` 参考板，裁出 `L01_v01.png` 等单格，并写回 `asset-manifest.json`；不调用 Toonflow、不产生费用、顺序固定。若仍用生成式宫格，生成后必须逐格核对，不能只看“生成成功”。
 
 ```powershell
 # 1. 渠道预检：列出真实可用图片/视频模型，由人选定（不生成、不计费）
-node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "<项目>"
-node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "<项目>" `
+node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "<项目>"
+node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "<项目>" `
   --route B --image-model "<供应商>/<图片模型>"
 
 # 2. 先生成 master 主视觉（角色/场景/道具）
 #    用户给了参考图就传进去；没给要显式声明，否则脚本拒绝生成
-node .codex/skills/ai-film-studio/scripts/gen_assets.mjs --project "<项目>" `
+node .codex/skills/ai-film-studio-canvas/scripts/gen_assets.mjs --project "<项目>" `
   --type master --reference "C01=<人物照片>" --allow-paid --budget-note "master 定样"
 
-node .codex/skills/ai-film-studio/scripts/gen_assets.mjs --project "<项目>" `
+node .codex/skills/ai-film-studio-canvas/scripts/gen_assets.mjs --project "<项目>" `
   --type master --no-user-reference --allow-paid --budget-note "master 定样"
 
 # 3. 再生成角色参考板、道具四视图与宫格（自动接 master 参考）
-node .codex/skills/ai-film-studio/scripts/gen_assets.mjs --project "<项目>" `
+node .codex/skills/ai-film-studio-canvas/scripts/gen_assets.mjs --project "<项目>" `
   --type character,prop,sceneGrid `
   --allow-paid --budget-note "角色参考板/宫格 N 张"
 ```
@@ -102,6 +102,8 @@ node .codex/skills/ai-film-studio/scripts/gen_assets.mjs --project "<项目>" `
 资产生成失败时进程以退出码 3 结束，失败项保留在 `05_assets/asset-tasks.json` 的 `status` 字段。不要只看终端“生成完成”就进入首帧阶段；先处理失败项，或明确改用其他模型/参考方案重跑。
 
 先 `--list` 只看清单与提示词，或 `--dry-run` 只配置节点不发起生成。`--allow-unanchored` 才会在缺 master 时继续，并在任务清单标 `unanchored`。
+
+首帧提示词与节点必须使用项目已确认的比例和平台安全区。图片尺寸档位随所选分辨率默认取 `720P→1K`、`1080P/2K→2K`；模型不支持所选比例时在选择阶段阻断，不能静默换成其他画幅。下表的资产板比例只约束参考资产，不会覆盖成片规格。
 
 | `--type` | 产物 | 画幅 | 备注 |
 | --- | --- | --- | --- |
@@ -128,9 +130,9 @@ node .codex/skills/ai-film-studio/scripts/gen_assets.mjs --project "<项目>" `
 角色、场景、道具三类定样图不手写画风：先按阶段 3 锁定的 `style_ref`，用 `pick_style.mjs` 取对应类型的完整提示词（含固定版式），再把项目锁定项作为补充要求传入（`scene/poster` 进「画面要求」，`character/prop/sceneGrid` 进固定版式末尾的事实块）。例如：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/pick_style.mjs --show <风格ID> --type characterFourPanel --reference --prompt
-node .codex/skills/ai-film-studio/scripts/pick_style.mjs --show <风格ID> --type prop --reference --prompt
-node .codex/skills/ai-film-studio/scripts/pick_style.mjs --show <风格ID> --type sceneGrid --grid 3x2 --reference --prompt
+node .codex/skills/ai-film-studio-canvas/scripts/pick_style.mjs --show <风格ID> --type characterFourPanel --reference --prompt
+node .codex/skills/ai-film-studio-canvas/scripts/pick_style.mjs --show <风格ID> --type prop --reference --prompt
+node .codex/skills/ai-film-studio-canvas/scripts/pick_style.mjs --show <风格ID> --type sceneGrid --grid 3x2 --reference --prompt
 ```
 
 三种角色参考板都固定 16:9、道具四视图固定 1:1、场景宫格支持 `2x2 / 3x2 / 3x3`；负面词自动带类型级约束（禁止环境、禁止人物、禁止版式文字）。注意道具不是“禁止一切文字”：证件、卡面、包装、铭牌上的印刷内容属于外形，必须保留；禁止的是说明性排版、尺寸标注和水印。场景首帧用 `--type scene`，不带 `--reference` 时是文生图版，带 `--reference` 时是原图转绘版。
@@ -143,10 +145,10 @@ node .codex/skills/ai-film-studio/scripts/pick_style.mjs --show <风格ID> --typ
 
 ```powershell
 # 1. 读真实可用的图片模型（同时列出视频模型，便于一起决定路线）
-node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "<项目>"
+node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "<项目>"
 
 # 2. 由人选定图片模型后生成首帧
-node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "<项目>" `
+node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "<项目>" `
   --frames-only --image-model "<供应商>/<图片模型>" `
   --allow-paid --budget-note "首帧 N 张"
 ```
@@ -160,11 +162,11 @@ node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "<项目
 一个故事只允许一张 Toonflow 画布。`00_producer/project.json` 的 `toonflow.canvas` 是唯一绑定，资产定样图、参考图、首帧生成与视频节点全部落在这张画布。`gen_assets.mjs` 和 `toonflow_bridge.mjs` 默认读同一绑定；传入不同 `--canvas` 会被拒绝，避免同一故事分叉到多张画布。
 
 ```powershell
-# 首次绑定（新项目已默认 ai-film-studio，通常无需执行）
+# 首次绑定（新项目已默认 ai-film-studio-canvas，通常无需执行）
 # 修改 project.json 的 toonflow.canvas 后，后续所有 Toonflow 脚本统一生效
 
 # 审计：只读检查工作区内是否有其他画布承载了同一故事的节点
-node .codex/skills/ai-film-studio/scripts/audit_canvases.mjs --project "<项目>"
+node .codex/skills/ai-film-studio-canvas/scripts/audit_canvases.mjs --project "<项目>"
 ```
 
 审计退出码 2 表示发现分散内容，先统一画布再继续生成；不要用 `--canvas` 临时绕开。
@@ -215,7 +217,7 @@ node $s/asset_board.mjs --project $project --clear
 {
   "toonflow": {
     "workspace": "toonflow",
-    "canvas": "ai-film-studio",
+    "canvas": "ai-film-studio-canvas",
     "archived_canvases": ["ai-assets"]
   }
 }
@@ -245,11 +247,11 @@ node $s/asset_board.mjs --project $project --clear
 
 ```powershell
 # 只配置节点、参考图与提示词，不产生费用；--image-model 仍需由人选定
-node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "<项目>" `
+node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "<项目>" `
   --frames-only --force-frames --image-model "<供应商>/<图片模型>" --shots S005
 
 # 确认参考图、提示词和模型无误后，才真正发起付费生成
-node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "<项目>" `
+node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "<项目>" `
   --frames-only --force-frames --image-model "<供应商>/<图片模型>" `
   --allow-paid --budget-note "首帧 N 张"
 ```
@@ -269,7 +271,7 @@ node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "<项目
 生成前可先做零费用审计：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/audit_references.mjs --project "<项目>"
+node .codex/skills/ai-film-studio-canvas/scripts/audit_references.mjs --project "<项目>"
 ```
 
 它逐镜解析实际会连接的参考，报告「缺场景参考」「仍在用四视图 / 整张宫格」等问题；退出码 2 表示还有镜头会漂移。
@@ -283,7 +285,7 @@ node .codex/skills/ai-film-studio/scripts/audit_references.mjs --project "<项�
 首帧生成后先把原图压成联系表，再让 Codex 审查：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/make_review_sheets.mjs --project "<项目>" `
+node .codex/skills/ai-film-studio-canvas/scripts/make_review_sheets.mjs --project "<项目>" `
   --input "05_assets/frames" --out "05_assets/review/ai"
 ```
 
@@ -432,7 +434,7 @@ node $s/audit_stale.mjs --project $project
 没有 `imagegen`、没有参考图、也不允许调用付费图像接口时，不要停在这里。运行：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/make_cards.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/make_cards.mjs --project "outputs/项目"
 ```
 
 它会按分镜生成 `05_assets/frames/<shot_id>.png` 排版信息卡，内容包括：

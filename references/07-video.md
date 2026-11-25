@@ -134,12 +134,12 @@ Ref2VA 不是“把上一镜最后一帧当首帧”，而是多模态参考生�
 
 ```powershell
 # 渠道预检：选声明 videoReference 的模型，并把项目策略写成 ref2va
-node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "outputs/项目" `
+node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "outputs/项目" `
   --route A --segment-link ref2va `
   --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<Ref2VA 模型>"
 
 # 配置或生成：默认读 project.json 的 ref2va
-node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "outputs/项目" `
+node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "outputs/项目" `
   --allow-paid --max-shots 1
 ```
 
@@ -198,7 +198,7 @@ node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "outputs
 渠道预检必须同时确认两个槽位：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "outputs/项目" `
+node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "outputs/项目" `
   --route A --segment-link mixed `
   --image-model "<供应商>/<图片模型>" `
   --video-model-fl2va "<供应商>/<FL2VA 模型>" `
@@ -220,7 +220,7 @@ node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "outputs/�
 
 `--model` / `--model-fl2va` / `--model-ref2va` 只能复述渠道预检已确认的模型；写成别的模型会直接退出码 2。单镜时长上限、首尾帧能力和参考预算都是按已确认模型算的，临时换模型等于让分镜在错误的约束下生成。要换模型，先重跑 `plan_channels.mjs`，再复审并重新封印分镜。
 
-`--resolution` 默认读 `production_profile.resolution`（再退回 `720p`）。同一模型不同分辨率档位可能支持不同单镜时长，`pickDuration()` 只在所选档位内取档；档位未声明时报 `resolution_declared: false` 并在台账记录，不会静默按别的档位算。
+`--resolution` 只能复述用户在选完画幅后单独确认、并由 `plan_channels.mjs` 写入 `production_profile.resolution` 的档位，不再退回默认 `720p`。视频节点同时读取已确认画幅；比例或档位不被所选模型支持时直接阻断。`pickDuration()` 只在所选档位内取档，档位未声明时报 `resolution_declared: false` 并在台账记录，不会静默按别的档位算。
 
 视频节点的首尾帧没有独立配置字段，靠图片连线顺序区分：先连首帧，再连结束帧。单图首帧优先 `endFrameOptional` / `singleImage`；不要用 `startFrameOptional` 接单张图——Toonflow 会把它当尾帧。需要两张图时用 `startEndRequired` / `startFrameOptional` / `endFrameOptional`。模型只有混合参考时，尾帧接力阻断。
 
@@ -232,11 +232,11 @@ node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "outputs/�
 
 ```powershell
 # 生成：每镜前后各留 1 秒，即 4 秒镜头向模型要 6 秒
-node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "outputs/项目" `
+node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "outputs/项目" `
   --model "<供应商/模型>" --handle 1 --allow-paid --max-shots 1
 
 # 重建时间线：读 video-tasks.json 的 handle_in，自动写 source_in
-node .codex/skills/ai-film-studio/scripts/build_timeline.mjs --project "outputs/项目" --force
+node .codex/skills/ai-film-studio-canvas/scripts/build_timeline.mjs --project "outputs/项目" --force
 ```
 
 规则：
@@ -271,7 +271,7 @@ node $s/pick_take.mjs --project $project --shot S001 --take take-02
 片段回灌后、进时间线前，对声明 `link.anchor: "tail-frame"` 的镜头跑一次零费用审计：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/audit_seams.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/audit_seams.mjs --project "outputs/项目"
 ```
 
 它从上一镜 `06_video/clips/<ID>.mp4` 按时间线实际 `source_in + duration` 抽末帧，与下一镜片头帧比 SSIM，默认低于 0.75 判失败、低于 0.85 提示复核。失败时先看 `07_delivery/seams/` 的首尾对照图，再决定改首帧、重生成或改剪辑点；不要为了让分数通过而改阈值。快速运动与调色会自然拉低 SSIM，审计通过仍需人工看切点。
@@ -296,14 +296,14 @@ node .codex/skills/ai-film-studio/scripts/audit_seams.mjs --project "outputs/项
 
 ```powershell
 # 渠道预检：图片 + 视频模型一次列出，由人选定（不生成、不计费）
-node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "<项目>"
+node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "<项目>"
 
 # 路线 A：图片 + 视频都选
-node .codex/skills/ai-film-studio/scripts/plan_channels.mjs --project "<项目>" `
+node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "<项目>" `
   --route A --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"
 
 # 也可以只列模型，再用 toonflow_bridge --list-models 看完整能力
-node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "<项目>" --list-models
+node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "<项目>" --list-models
 ```
 
 `plan_channels.mjs` 输出图片/视频两段清单，每项带 `供应商/模型ID`、mode、尺寸/比例或时长档位、可用状态。把 `00_producer/channel-plan.md` 给用户看，让其选定路线与模型；再用 `--route`、`--image-model`、`--video-model` 写回。`toonflow_bridge.mjs --list-models` 可看更细的节点能力，但不要用它替代用户选择。
@@ -312,7 +312,7 @@ node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "<项目
 
 ```powershell
 # 只配置/生成 SEG02 这一段；段内仍按 tail-frame 顺序接力
-node .codex/skills/ai-film-studio/scripts/toonflow_bridge.mjs --project "outputs/项目" --segment SEG02 --allow-paid --max-shots 2
+node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "outputs/项目" --segment SEG02 --allow-paid --max-shots 2
 ```
 
 段名必须在分镜里存在，写错直接退出，不会先建节点再报错。`--segment` 与 `--shots` 同时给出时取交集。

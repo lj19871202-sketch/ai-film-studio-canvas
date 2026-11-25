@@ -10,6 +10,8 @@
   "auto_profile": null,
   "structure": "01_story/structure.json",
   "aspect": "9:16",
+  "resolution": "1080P",
+  "output_spec_status": "confirmed",
   "width": 1080,
   "height": 1920,
   "fps": 30,
@@ -42,7 +44,9 @@
     "duration": "pending",
     "protagonist": "pending",
     "budget": "pending",
-    "platform": "pending"
+    "platform": "pending",
+    "ratio": "user",
+    "resolution": "user"
   },
   "audience": "18–35 岁中文短视频用户",
   "genre": "都市悬疑 + 情感反转",
@@ -53,7 +57,7 @@
   "subtitle": "中文硬字幕 + 外挂 SRT",
   "toonflow": {
     "workspace": "toonflow",
-    "canvas": "ai-film-studio"
+    "canvas": "ai-film-studio-canvas"
   },
   "channel_status": "pending",
   "channels": {

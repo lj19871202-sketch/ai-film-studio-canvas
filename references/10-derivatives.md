@@ -27,10 +27,10 @@
 
 ```powershell
 # 默认：90 秒亮点 + 210 秒预告
-node .codex/skills/ai-film-studio/scripts/auto_film.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/auto_film.mjs --project "outputs/项目"
 
 # 不需要衍生版本
-node .codex/skills/ai-film-studio/scripts/auto_film.mjs --project "outputs/项目" --no-derivatives
+node .codex/skills/ai-film-studio-canvas/scripts/auto_film.mjs --project "outputs/项目" --no-derivatives
 ```
 
 主片不足 60 秒时，亮点无法在不重复素材的前提下成立；不足 180 秒时，预告同样跳过。`auto_film` 会把它们标记为跳过并继续完成主片，不把已经成功的 `film.mp4` 判成失败。
@@ -39,17 +39,17 @@ node .codex/skills/ai-film-studio/scripts/auto_film.mjs --project "outputs/项�
 
 ```powershell
 # 两个版本都重做
-node .codex/skills/ai-film-studio/scripts/build_derivatives.mjs `
+node .codex/skills/ai-film-studio-canvas/scripts/build_derivatives.mjs `
   --project "outputs/项目" --force
 
 # 只做亮点或只做预告
-node .codex/skills/ai-film-studio/scripts/build_derivatives.mjs `
+node .codex/skills/ai-film-studio-canvas/scripts/build_derivatives.mjs `
   --project "outputs/项目" --target highlight --force
-node .codex/skills/ai-film-studio/scripts/build_derivatives.mjs `
+node .codex/skills/ai-film-studio-canvas/scripts/build_derivatives.mjs `
   --project "outputs/项目" --target trailer --force
 
 # 只出选镜表，不渲染
-node .codex/skills/ai-film-studio/scripts/build_derivatives.mjs `
+node .codex/skills/ai-film-studio-canvas/scripts/build_derivatives.mjs `
   --project "outputs/项目" --plan-only --force
 ```
 

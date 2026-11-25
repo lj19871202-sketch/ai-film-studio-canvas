@@ -23,6 +23,7 @@ import {
 } from "./lib/canvas-binding.mjs";
 import { channelConfirmed } from "./lib/channel-gate.mjs";
 import { resolveDeclaredModel } from "./lib/model-selection.mjs";
+import { outputSpecProblems, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const project = path.resolve(String(args.project || ""));
@@ -41,7 +42,7 @@ if (args.help && !args.project) {
   --video-model-ref2va <p/m>   混排时 Ref2VA 镜头使用的视频模型
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段的长度，默认 3（与 toonflow_bridge 同参数）
-  --resolution <档位>      成片分辨率档位，默认 720P；不同档位支持的单镜时长可能不同
+  --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
   --provider <id>          只看某个供应商
   --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
   --json                   终端只输出 channel-plan.json`);
@@ -62,7 +63,7 @@ if (!args.project || !fs.existsSync(project)) {
   --video-model-ref2va <p/m>   混排时 Ref2VA 镜头使用的视频模型
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段的长度，默认 3（与 toonflow_bridge 同参数）
-  --resolution <档位>      成片分辨率档位，默认 720P；不同档位支持的单镜时长可能不同
+  --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
   --provider <id>          只看某个供应商
   --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
   --json                   终端只输出 channel-plan.json
@@ -76,6 +77,14 @@ const projectFile = path.join(project, "00_producer/project.json");
 const planJsonFile = path.join(project, "00_producer/channel-plan.json");
 const planMdFile = path.join(project, "00_producer/channel-plan.md");
 const config = readJson(projectFile, {});
+const specProblems = outputSpecProblems(config, null, { requireResolution: Object.hasOwn(config, "resolution") || ["user", "assumed"].includes(config.field_sources?.resolution) });
+if (config.brief_status === "pending") {
+  specProblems.push("创作九项与画幅/分辨率尚未全部确认，不能选择模型或进入生产。");
+}
+if (specProblems.length && !(args.force && ["B", "C"].includes(String(args.route || "").toUpperCase()))) {
+  console.error(`${specProblems.join("\n")}\n先运行 plan_output_spec.mjs 完成两段规格确认，再选择模型。`);
+  process.exit(2);
+}
 const binding = canvasBindingOf(project);
 const workspace = path.resolve(
   String(args.workspace || resolveWorkspacePath(project, binding.workspace)),
@@ -330,7 +339,7 @@ const segmentLinkArg = args["segment-link"]
   ? String(args["segment-link"]).trim().toLowerCase()
   : null;
 const resolutionRequested = String(
-  args.resolution || config.production_profile?.resolution || "",
+  args.resolution || config.resolution || config.channels?.resolution || config.production_profile?.resolution || "",
 ).trim() || null;
 const ref2vaTailSeconds =
   args["ref2va-tail-seconds"] === undefined
@@ -463,7 +472,6 @@ const configuredVideoFl2va = config.channels?.video_model_fl2va
 const configuredVideoRef2va = config.channels?.video_model_ref2va
   ? videoModels.find((item) => item.spec === config.channels.video_model_ref2va)
   : null;
-const effectiveImage = selectedImage || previousImage;
 const effectiveVideoFl2va =
   selectedVideoFl2va ||
   selectedVideo ||
@@ -481,6 +489,21 @@ const effectiveVideo = wantsMixed
   : effectiveSegmentLink === "ref2va"
     ? effectiveVideoRef2va
     : effectiveVideoFl2va;
+const effectiveImage = selectedImage || previousImage;
+if (effectiveImage && config.aspect) {
+  const problem = ratioSupportProblem(effectiveImage, config.aspect);
+  if (problem) {
+    console.error(problem);
+    process.exit(2);
+  }
+}
+for (const item of [effectiveVideo, effectiveVideoFl2va, effectiveVideoRef2va].filter(Boolean)) {
+  const problem = videoRatioSupportProblem(item, config.aspect);
+  if (problem) {
+    console.error(problem);
+    process.exit(2);
+  }
+}
 // 分辨率必须取模型真的声明过的一档：手写一个它没有的档位，
 // 生成时会静默回落到最后一档，时长上限也跟着算错。
 const resolutionModels = wantsMixed
@@ -546,7 +569,7 @@ const resolutionArg =
     .map((check) => check.resolution)
     .filter(Boolean)
     .at(-1) ||
-  "720P";
+  config.resolution || config.channels?.resolution || null;
 const needsWrite = Boolean(
   routeArg ||
     selectedImage ||
@@ -1046,6 +1069,8 @@ if (needsWrite) {
   };
   writeJson(projectFile, {
     ...config,
+    ...(resolutionArg ? { resolution: resolutionArg, output_spec_status: "confirmed" } : {}),
+    field_sources: { ...(config.field_sources || {}), ...(resolutionArg ? { resolution: "user" } : {}) },
     channel_status: nextChannelStatus,
     channels,
     ...(segmentLinkArg || autoParallel

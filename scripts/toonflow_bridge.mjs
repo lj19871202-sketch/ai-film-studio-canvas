@@ -81,6 +81,7 @@ import {
   resolutionSelection,
   resolveDeclaredModel,
 } from "./lib/model-selection.mjs";
+import { aspectFromDimensions, imageSizeFor, outputSpecProblems, platformPrompt, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -91,7 +92,7 @@ if (args.help) {
 再用 --model / --image-model 指定。
 
   --workspace <目录>     Toonflow 工作区，默认 <项目>/toonflow
-  --canvas <名称>        画布名；默认读 project.json 的 toonflow.canvas，再退回“ai-film-studio”
+  --canvas <名称>        画布名；默认读 project.json 的 toonflow.canvas，再退回“ai-film-studio-canvas”
   --provider <id>        只列举该供应商的模型（过滤用）
   --model <provider/modelId>   共享视频模型；非混排路线使用
   --model-fl2va <provider/modelId>  混排时 FL2VA 镜头使用的视频模型
@@ -138,7 +139,7 @@ if (!args.project || !fs.existsSync(project)) {
 再用 --model / --image-model 指定。
 
   --workspace <目录>     Toonflow 工作区，默认 <项目>/toonflow
-  --canvas <名称>        画布名；默认读 project.json 的 toonflow.canvas，再退回“ai-film-studio”
+  --canvas <名称>        画布名；默认读 project.json 的 toonflow.canvas，再退回“ai-film-studio-canvas”
   --provider <id>        只列举该供应商的模型（过滤用）
   --model <provider/modelId>   共享视频模型；非混排路线使用
   --model-fl2va <provider/modelId>  混排时 FL2VA 镜头使用的视频模型
@@ -408,9 +409,9 @@ if (!Number.isFinite(maxShots) || maxShots < 1) {
 const timeoutSec = Number(args.timeout || 900);
 const pollMs = Number(args.poll || 3000);
 const resolutionWanted = String(
-  args.resolution || config.production_profile?.resolution || "720p",
+  args.resolution || config.resolution || config.channels?.resolution || config.production_profile?.resolution || "720p",
 );
-const imageSizeWanted = String(args["image-size"] || "2K");
+const imageSizeWanted = String(args["image-size"] || imageSizeFor(resolutionWanted));
 const imageTimeoutSec = Number(args["image-timeout"] || 300);
 const framesOnly = Boolean(args["frames-only"]);
 // 并发只开放给“各镜首帧互相独立”的 --frames-only。视频阶段有尾帧/尾段
@@ -445,6 +446,11 @@ if (!Number.isInteger(maxFrameRefs) || maxFrameRefs < 0) {
 const useFrameRefs = !Boolean(args["no-frame-refs"]);
 const width = Number(board.width || config.width || 1080);
 const height = Number(board.height || config.height || 1920);
+const specProblems = outputSpecProblems(config, board, { requireResolution: Object.hasOwn(config, "resolution") || ["user", "assumed"].includes(config.field_sources?.resolution) });
+if (specProblems.length && !bridgeReadOnly) {
+  console.error(specProblems.join("\n"));
+  process.exit(2);
+}
 
 // 尾帧接力是新项目的默认生成策略；历史项目没有该字段时按并行处理，
 // 避免升级技能后突然改变老项目的生成结果。
@@ -572,20 +578,7 @@ if (!readOnlyLedgerModes) {
   }
 }
 
-function ratioOf(w, h) {
-  const value = w / h;
-  const table = [
-    [16 / 9, "16:9"],
-    [9 / 16, "9:16"],
-    [1, "1:1"],
-    [4 / 3, "4:3"],
-    [3 / 4, "3:4"],
-  ];
-  return table.reduce((best, item) =>
-    Math.abs(item[0] - value) < Math.abs(best[0] - value) ? item : best,
-  )[1];
-}
-const ratio = ratioOf(width, height);
+const ratio = config.aspect || aspectFromDimensions(width, height);
 
 // make_cards 写出的信息卡只是占位，默认用生图替换；用户自备或已生成的真首帧不受影响。
 const cardManifest = readJson(cardManifestFile, null);
@@ -760,6 +753,7 @@ function buildFramePrompt(shot, references = []) {
   return {
     prompt: [
     `静止单帧剧照，${ratio === "9:16" ? "竖构图 9:16" : `构图 ${ratio}`}。`,
+    platformPrompt(config),
     (shot.characters || []).length
       ? `主体：${(shot.characters || []).map(characterOf).join("。")}`
       : "",
@@ -821,6 +815,8 @@ function buildPrompt(
     });
   return {
     prompt: [
+    `视频画幅严格为 ${ratio}，不得改成其他横竖比例。`,
+    platformPrompt(config),
     hasFrame
       ? tailFrame
         ? "以参考图 1 为首帧；它是上一镜成片的最后一帧，必须从该画面无缝继续。"
@@ -1115,10 +1111,9 @@ function pickImageSize(model, wanted) {
 
 function pickImageRatio(model, wanted) {
   const ratios = (model.imageRatios || []).filter(Boolean);
-  if (ratios.length === 0 || ratios.includes(wanted)) return wanted;
-  throw new Error(
-    `模型 ${model.providerId}/${model.modelId} 不支持画幅 ${wanted}；真实档位为 ${ratios.join("、")}。`,
-  );
+  const problem = ratioSupportProblem(model, wanted);
+  if (problem) throw new Error(problem);
+  return wanted;
 }
 
 function safePathSegment(value) {
@@ -2590,6 +2585,11 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     );
   }
   model = routeModel;
+  const ratioProblem = videoRatioSupportProblem(routeModel, ratio);
+  if (ratioProblem) {
+    console.error(`${shotId}: ${ratioProblem}`);
+    process.exit(2);
+  }
 
   const resolutionCheck = resolutionSelection(routeModel, resolutionWanted);
   if (resolutionCheck.error) {

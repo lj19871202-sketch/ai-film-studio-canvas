@@ -36,7 +36,7 @@ Windows 自带中文音色：
 调用：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/build_voice.mjs --project "outputs/项目" --rate -2
+node .codex/skills/ai-film-studio-canvas/scripts/build_voice.mjs --project "outputs/项目" --rate -2
 ```
 
 脚本会读取 `02_script/script.json`，输出 `05_audio/voice/L001.mp3` 与 `voice-manifest.json`，并统一响度到 -16 LUFS。SAPI 只适合试配/保底；正式片优先用 `build_voice_api.mjs` 接有授权的音频 API，或用 MiniMax、ElevenLabs、真人配音替换同名文件。
@@ -78,17 +78,17 @@ $env:VOICE_API_KEY = "<你的临时 key>"
 先看有哪些模型和音色，不产生生成费用：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/build_voice_api.mjs `
+node .codex/skills/ai-film-studio-canvas/scripts/build_voice_api.mjs `
   --project "outputs/项目" --list-models
 
-node .codex/skills/ai-film-studio/scripts/build_voice_api.mjs `
+node .codex/skills/ai-film-studio-canvas/scripts/build_voice_api.mjs `
   --project "outputs/项目" --list-voices
 ```
 
 用户选定模型和音色后，先 dry-run。没有 `--allow-paid` 时永远不调用生成接口：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/build_voice_api.mjs `
+node .codex/skills/ai-film-studio-canvas/scripts/build_voice_api.mjs `
   --project "outputs/项目" `
   --model "选定的TTS模型" `
   --voice "选定的音色ID"
@@ -97,7 +97,7 @@ node .codex/skills/ai-film-studio/scripts/build_voice_api.mjs `
 确认句数、字数和音色映射后正式生成：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/build_voice_api.mjs `
+node .codex/skills/ai-film-studio-canvas/scripts/build_voice_api.mjs `
   --project "outputs/项目" `
   --model "选定的TTS模型" `
   --voice "选定的音色ID" `
@@ -112,7 +112,7 @@ API 返回后统一用 ffmpeg 转成 48kHz 单声道 MP3、约 -16 LUFS。`perfo
 已生成 API 配音后，`auto_film` 检测到清单引擎为 API，会沿用音频而不调用本机 SAPI。若之后改了台词但没有重跑 API，`auto_film` 会停止并提示，避免本机 TTS 静默覆盖云端音频。也可以显式：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/auto_film.mjs `
+node .codex/skills/ai-film-studio-canvas/scripts/auto_film.mjs `
   --project "outputs/项目" --no-voice
 ```
 

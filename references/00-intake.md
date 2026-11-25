@@ -31,7 +31,7 @@ Windows 上下载或导出的中文小说常是 GBK/GB18030。`plan_adaptation.m
 
 1. 读用户原始材料，逐项标注 `已知事实`、`用户偏好`、`缺失信息`。
 2. 运行 `new_project.mjs` 输出立项确认卡，把九项创作输入原样给用户。
-2b（阶段 0.5）. 立项确认后立即跑 `plan_channels.mjs`：从 Toonflow 读真实可用的图片/视频模型，把 `00_producer/channel-plan.md` 给用户选定路线 A/B/C 与模型，写回 `project.json` 的 `channels`。此步不发起生成、不计费；会在目标画布临时创建两个预检节点后删除，缺画布时会新建。Toonflow 不可用时，只有用户明确同意，才用 `--route B/C --force` 记录保底。详见 [00-channels](00-channels.md)。
+2b（阶段 0.5）. 规格确认后跑 `plan_channels.mjs`：从 Toonflow 读真实可用的图片/视频模型，把 `00_producer/channel-plan.md` 给用户选定路线 A/B/C 与模型，写回 `project.json` 的 `channels`。此步不发起生成、不计费；会在目标画布临时创建两个预检节点后删除，缺画布时会新建。Toonflow 不可用时，只有用户明确同意，才用 `--route B/C --force` 记录保底。详见 [00-channels](00-channels.md)。
 2c（阶段 0.6）. 渠道后运行 `pick_style.mjs --project <项目>`，把 3 条导演风格候选交给用户。选定后写 `03_direction/style-choice.json`；未确认不能给分镜盖章或进入下游。
 3. 拿到答复后写 `--brief` 回填；用户说“你定”才用 `--assume`。不把“我猜的”写成“用户确认的”。
 4. `project.json` 的 `brief_status` 为 `pending` 时停在阶段 0，不进入故事、剧本、生图。
@@ -55,7 +55,7 @@ Windows 上下载或导出的中文小说常是 GBK/GB18030。`plan_adaptation.m
 | `protagonist` | 主角是谁，几个主要角色 | 每多一个角色，一致性成本翻倍 |
 | `reference_images` | 有没有人物/场景/道具参考图：给路径，或明确答“没有” | 参考图是造型不漂移的唯一硬锚点；没确认过就生成，等于允许每张图各自想象 |
 | `budget` | 是否允许付费（可答“是/否”或数字）、金额上限（数字会写入 `amount_limit`）、是否用真人 | 未授权只能首帧运镜；`amount_limit` 仅记录与审计，不做硬拦截；真人必须授权 |
-| `platform` | 主要发在哪 | 决定画幅、时长习惯、封面尺寸 |
+| `platform` | 主要发在哪 | 提供画幅、时长习惯、封面安全区建议，不代替规格确认 |
 
 `episodes` 不是技术参数：单支短片填 1；系列短剧填实际集数。`duration` 永远指单集秒数，不填“全剧 60 集”这种混合值。`new_project.mjs` 会写 `duration_scope: "per-episode"` 和 `series: true/false`。若用户把“60 集 × 90 秒”写进 `duration`，脚本会尽量拆出集数与单集秒数并提示；但正式 brief 应始终分开填，避免歧义。
 
@@ -63,7 +63,9 @@ Windows 上下载或导出的中文小说常是 GBK/GB18030。`plan_adaptation.m
 
 用 `node scripts/new_project.mjs --list-platforms` 查看完整平台档案。当前内置：抖音、快手、小红书、视频号、B站、YouTube、YouTube Shorts、TikTok、Instagram Reels；未列出的平台可自由填写。
 
-平台命中档案时，`project.json.platform_profile` 记录画幅、建议单集时长与封面安全区。没有明确指定画幅/时长时，立项用档案给出默认；`--ratio`、`--width`、`--height`、`--duration` 或 brief 中的同名字段始终优先。B站与 YouTube 默认横屏 16:9，Shorts、TikTok、Reels 等默认竖屏 9:16。多平台按输入顺序取第一个命中的主平台，其他平台的适配版本另行导出。
+平台命中档案时，`project.json.platform_profile` 记录建议比例、建议单集时长与封面安全区。**画幅只选择比例**：`9:16 / 16:9 / 1:1 / 4:3 / 3:4 / 4:5 / 21:9`，先执行 `plan_output_spec.mjs --project <项目> --ratio <比例> --ratio-only`。随后再单独选择 `720P / 1080P / 2K`，用 `--ratio <比例> --resolution <档位>` 完成确认。不得直接写宽高代替这两步，也不得让 `plan_channels.mjs` 自动挑档。用户明确说“你定”时，`--assume` 才采用平台建议比例与 `1080P`。
+
+长边按 `720P=1280 / 1080P=1920 / 2K=2560` 映射，短边取偶数。例如 `9:16 + 1080P = 1080×1920`，`4:5 + 720P = 1024×1280`。改比例必须重新选择分辨率；旧项目已有明确宽高时兼容读取，不要求返工重选。多平台按输入顺序取第一个命中的主平台，其他平台的适配版本另行导出。
 
 发布包会回读平台档案，列出目标画幅、建议时长与封面安全区。档案是制作默认值，不替代平台最新上传规则；未匹配档案时必须明确填写画幅与时长。
 
@@ -127,7 +129,7 @@ node <skill>/scripts/check_dialogue_fidelity.mjs --project "outputs/项目"
 - [ ] `project.json` 的 `brief_status` 为 `confirmed` 或 `assumed`
 - [ ] `input_mode` 已确认，且台词改动权限与素材类型一致
 - [ ] 能一句话说清“给谁看、看多久、看完得到什么情绪”
-- [ ] 画幅、时长、平台、语言已确定
+- [ ] 已先选画幅比例、再单独选分辨率；时长、平台、语言已确定
 - [ ] 单支/系列形态、集数、单集时长已分开写清
 - [ ] `project.json.auto_profile` 已由脚本生成，且片型与项目内容一致；没有手工覆盖字段
 - [ ] 小说/长文已跑 `plan_adaptation.mjs`；集数在文本容量内，或已给缺口与扩写清单并由用户确认

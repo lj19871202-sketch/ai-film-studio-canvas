@@ -22,6 +22,7 @@ MCP 会话，画布节点清单和模型配置只读一次；媒体只传工作�
 
 const project = path.resolve(String(args.project));
 const runtime = new CanvasRuntime({ project, skillDir });
+await runtime.share();
 const descriptor = path.join(project, "00_producer/.canvas-runtime-descriptor.json");
 fs.mkdirSync(path.dirname(descriptor), { recursive: true });
 fs.writeFileSync(descriptor, JSON.stringify({ project, skillDir }));
@@ -109,4 +110,6 @@ try {
 } catch (error) {
   console.error(error.message);
   process.exit(error.code || 1);
+} finally {
+  await runtime.close();
 }

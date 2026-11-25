@@ -10,6 +10,7 @@ import {
   run,
 } from "./lib/ffmpeg.mjs";
 import { createReviewPacket } from "./lib/visual-review.mjs";
+import { outputSpecOf } from "./lib/output-spec.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -101,6 +102,10 @@ function readTimeline() {
 }
 
 const timelineData = readTimeline();
+const projectConfig = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8").replace(/^\uFEFF/, "")); }
+  catch { return {}; }
+})();
 
 function parseBlack(output) {
   return [...output.matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)\s+black_duration:([\d.]+)/g)].map(
@@ -646,7 +651,17 @@ function check(name, ok, detail) {
 check("视频流", Boolean(video), video ? `${video.codec_name} ${video.width}x${video.height}` : "没有视频流");
 check("时长", duration > 0.5, `${duration.toFixed(2)} 秒`);
 check("音频流", Boolean(audio), audio ? `${audio.codec_name} ${audio.sample_rate}Hz ${audio.channels}ch` : "没有音频流");
-check("分辨率", Boolean(video?.width && video?.height), video ? `${video.width}x${video.height}` : "未知");
+const expectedSpec = outputSpecOf(projectConfig, timelineData);
+const expectedDimensions = expectedSpec.resolution
+  ? expectedSpec
+  : timelineData?.width && timelineData?.height
+    ? { width: Number(timelineData.width), height: Number(timelineData.height) }
+    : null;
+check(
+  "分辨率",
+  Boolean(video?.width && video?.height && expectedDimensions && video.width === expectedDimensions.width && video.height === expectedDimensions.height),
+  expectedDimensions ? `实际 ${video?.width || "?"}x${video?.height || "?"} / 要求 ${expectedDimensions.width}x${expectedDimensions.height}（${expectedSpec.aspect || "画幅未确认"} / ${expectedSpec.resolution || "旧项目"}）` : "未找到项目规格",
+);
 check("黑帧", blackFrames.every((item) => item.duration < 1.2), blackFrames.length ? JSON.stringify(blackFrames) : "未检测到");
 check(
   "冻结",

@@ -9,6 +9,7 @@ import {
   findFfprobe,
   run,
 } from "./lib/ffmpeg.mjs";
+import { outputSpecOf, outputSpecProblems } from "./lib/output-spec.mjs";
 import { findFrameFile, loadTimeline } from "./lib/timeline.mjs";
 import { missingRouteAClips, productionGateProblems } from "./lib/production-gate.mjs";
 import { writeAutoProfile } from "./lib/auto-profile.mjs";
@@ -223,6 +224,15 @@ const output = {
     margin_v_ratio: 0.16,
     },
 };
+const spec = outputSpecOf(projectConfig, board);
+const specProblems = outputSpecProblems(projectConfig, board, { requireResolution: Object.hasOwn(projectConfig, "resolution") || ["user", "assumed"].includes(projectConfig.field_sources?.resolution) });
+if (args.width && Number(args.width) !== spec.width || args.height && Number(args.height) !== spec.height) {
+  specProblems.push("不能用 --width/--height 绕过已确认规格；请先用 plan_output_spec.mjs 改画幅比例或分辨率。 ");
+}
+if (specProblems.length) {
+  console.error(specProblems.join("\n"));
+  process.exit(2);
+}
 
 // 与 lib/timeline.mjs 的 loadTimeline 保持同一套约束，避免写出一个
 // 能过 build 却在 render 才失败的时间线（例如 --width 1001）。

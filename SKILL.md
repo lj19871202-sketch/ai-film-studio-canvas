@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在 Toonflow 单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。用户要求在 Toonflow 画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.0.0"
+  version: "1.2.0"
   displayName: AI 影视工作室（Toonflow 单画布全链路）
 ---
 
@@ -37,7 +37,7 @@ metadata:
 
 ## 与旧技能的差别
 
-`ai-film-studio` 的旧桥接每阶段建立独立连接并重复读取状态。本技能通过 `canvas_workflow.mjs` 启动共享运行时，子进程自动复用同一客户端；`canvas-runtime.json` 保存阶段指纹、模型配置缓存和画布绑定，未变化且产物齐全的阶段可跳过。
+`ai-film-studio` 的旧桥接每阶段建立独立连接并重复读取状态。本技能通过 `canvas_workflow.mjs` 启动本地共享会话，子进程复用同一个 MCP 客户端；`canvas-runtime.json` 只保存阶段指纹和画布绑定。模型清单只在当前进程内缓存，不跨机器、跨进程复用，未变化且产物齐全的阶段可跳过。
 
 同一画布的现有创作/生成节点由原技能的成熟脚本创建和维护；新增的 `canvas_hub.mjs --sync-delivery` 将配音与成片镜像到同一画布。它们共享连接，不是第二条独立工作流。
 
@@ -47,13 +47,19 @@ metadata:
 
 必须先确认创作九项、改编范围（长文）、渠道/模型、导演风格。用户已在对话明确给出的信息视为确认，不重复问；用户说“你定”才使用 `--assume`。未确认前禁止写定稿、生成资产或提交付费任务。
 
+画幅与分辨率是两次独立选择：**先只选比例，再按已选比例选择 720P / 1080P / 2K**。平台只建议比例，不代替用户确认，也不自动决定分辨率。映射统一取长边 1280 / 1920 / 2560，例如 `9:16 + 1080P = 1080×1920`、`4:5 + 720P = 1024×1280`。已确认规格进入渠道封印，并约束分镜、首帧与视频提示词、模型节点、时间线和 QC。
+
 ```powershell
-$s = "D:\codex多媒体\.codex\skills\ai-film-studio-canvas\scripts"
-$p = "D:\codex多媒体\outputs\20261125-片名"
+$s = Join-Path $PSScriptRoot "scripts" # 或直接填写新环境中的 <技能目录>\scripts
+$p = Join-Path (Get-Location) "outputs\片名"
 
 node $s/new_project.mjs --dir $p --title "片名"
 # 用户答复后回填；长文先 plan_adaptation.mjs 并由用户选 A/B/C。
 node $s/new_project.mjs --dir $p --brief '<已确认的九项JSON>'
+# 第一次只选比例；旧项目改比例时也清除旧分辨率。
+node $s/plan_output_spec.mjs --project $p --ratio 9:16 --ratio-only
+# 第二次单独选分辨率，完成规格确认。
+node $s/plan_output_spec.mjs --project $p --ratio 9:16 --resolution 1080P
 node $s/plan_channels.mjs --project $p
 # 用户选路线与模型后，用 plan_channels.mjs 的确认参数写回。
 node $s/pick_style.mjs --project $p
@@ -116,6 +122,7 @@ node $s/canvas_workflow.mjs --project $p --deliver
 
 ## 运行边界
 
+- 首次部署和换环境后先执行 `node $s/preflight_environment.mjs --report <报告.json>`；再进行 `node $s/verify_deployment.mjs --report <报告.json> --live` 的隔离验收。迁移与依赖说明见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 - 需要 Toonflow 桌面端主窗口打开，且 MCP 可用；切换项目/画布后必须重新获取目标，不复用旧节点 ID。
 - 所有节点类型、模型、端口与函数名以实时 Toonflow 清单为准，不能猜参数。
 - `assets/toonflow-plugin/` 是可选的增强型中枢源码，不是默认运行依赖；未完成构建和安装验证前不得宣称已安装或可用。

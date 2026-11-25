@@ -94,7 +94,7 @@
 ## 渲染
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/render_film.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/render_film.mjs --project "outputs/项目"
 ```
 
 脚本会：
@@ -112,7 +112,7 @@ node .codex/skills/ai-film-studio/scripts/render_film.mjs --project "outputs/项
 系列项目默认一集一个成片，分镜里每镜都要写 `episode_id`：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/auto_film.mjs --project "outputs/项目" --per-episode
+node .codex/skills/ai-film-studio-canvas/scripts/auto_film.mjs --project "outputs/项目" --per-episode
 ```
 
 它会逐集生成 `06_edit/timeline-E01.json` 并输出 `07_delivery/E01.mp4`；每集字幕写 `07_delivery/episodes/E01/subtitles.srt`，QC 联系表、切点帧与报告也各归各集目录，不会互相覆盖。分镜的 `sfx` / `dialogue` 带 `episode_id` 时只进对应集，不带则每集共用（`at` 按该集起点计）。
@@ -120,8 +120,8 @@ node .codex/skills/ai-film-studio/scripts/auto_film.mjs --project "outputs/项�
 单独处理某一集：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/build_timeline.mjs --project "outputs/项目" --episode 2 --force
-node .codex/skills/ai-film-studio/scripts/render_film.mjs --project "outputs/项目" `
+node .codex/skills/ai-film-studio-canvas/scripts/build_timeline.mjs --project "outputs/项目" --episode 2 --force
+node .codex/skills/ai-film-studio-canvas/scripts/render_film.mjs --project "outputs/项目" `
   --timeline 06_edit/timeline-E02.json --output 07_delivery/E02.mp4 `
   --srt 07_delivery/episodes/E02/subtitles.srt
 ```
@@ -137,7 +137,7 @@ node .codex/skills/ai-film-studio/scripts/render_film.mjs --project "outputs/项
 台词全部写成 `audio_mode: "mute"` 时，成片只有字幕没有配音，QC 会按“整片静音”判失败。这是有意的设计，不是缺陷；加显式放行：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/auto_film.mjs --project "outputs/项目" --allow-silent
+node .codex/skills/ai-film-studio-canvas/scripts/auto_film.mjs --project "outputs/项目" --allow-silent
 ```
 
 交付说明必须写“本片无配音/纯字幕”，不能省略。整片本来就没有台词时脚本会自动放行，不需要这个参数。
@@ -145,16 +145,16 @@ node .codex/skills/ai-film-studio/scripts/auto_film.mjs --project "outputs/项�
 先 dry-run 检查：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/render_film.mjs --project "outputs/项目" --dry-run
+node .codex/skills/ai-film-studio-canvas/scripts/render_film.mjs --project "outputs/项目" --dry-run
 ```
 
 ## 质检
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/qc_video.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/qc_video.mjs --project "outputs/项目"
 
 # 加 --cuts：把每个切点的前几帧/后几帧并排抽出来，专门查衔接
-node .codex/skills/ai-film-studio/scripts/qc_video.mjs --project "outputs/项目" --cuts
+node .codex/skills/ai-film-studio-canvas/scripts/qc_video.mjs --project "outputs/项目" --cuts
 ```
 
 自动检查：视频流、音频流、时长、分辨率、黑帧、冻结、响度、真峰值、联系表、采样合同。
@@ -185,7 +185,7 @@ Codex 不直接读 `shots/`、`extra/` 与 `cuts/` 的原图。先按 `ai/index.
 合同之外的帧必须显式申请：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/qc_video.mjs --project "outputs/项目" `
+node .codex/skills/ai-film-studio-canvas/scripts/qc_video.mjs --project "outputs/项目" `
   --extra 12.5,19.8 --reason "核对第 3 镜手部与道具"
 ```
 
@@ -211,17 +211,19 @@ node .codex/skills/ai-film-studio/scripts/qc_video.mjs --project "outputs/项目
 
 ## 导出规格
 
-默认：
+编码与封装默认：
 
 ```
-MP4 / H.264 High / yuv420p / 1080×1920 / 30fps / AAC 192kbps 48kHz / +faststart
+MP4 / H.264 High / yuv420p / 30fps / AAC 192kbps 48kHz / +faststart
 ```
 
-按平台调整：
+像素尺寸严格读取“先比例、后分辨率”的项目确认结果；以下仅是组合示例，不是覆盖项目规格的默认值：
 
-- 抖音/视频号/小红书：1080×1920，30fps，8–12 Mbps。
-- 横屏品牌片：1920×1080，24/25/30fps。
-- 方图：1080×1080。
+- `9:16 + 1080P`：1080×1920。
+- `16:9 + 1080P`：1920×1080。
+- `1:1 + 1080P`：1920×1920。
+
+`build_timeline.mjs` 拒绝用 `--width/--height` 绕过已确认规格；`qc_video.mjs` 比对实际成片尺寸，不一致则失败。
 
 不要为“高帧率”盲目插帧；AI 片段的脸/手在插帧后更容易出现伪影。
 

@@ -70,10 +70,10 @@ P0/P1 不得用字幕、音乐或快速剪辑掩盖。生成标签文字变异�
 
 ```powershell
 # 系列项目先查故事骨架：回合、卡点、证据、知情边界
-node .codex/skills/ai-film-studio/scripts/plan_structure.mjs --project "outputs/项目" --require
+node .codex/skills/ai-film-studio-canvas/scripts/plan_structure.mjs --project "outputs/项目" --require
 
 # 再查镜头衔接
-node .codex/skills/ai-film-studio/scripts/plan_continuity.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/plan_continuity.mjs --project "outputs/项目"
 ```
 
 每镜的 `link.mode` 只能是五类：`open` / `action-continuous` / `action-gap` / `match-cut` / `hard-cut`。字段与规则见 [04-storyboard](04-storyboard.md#镜头衔接声明)。
@@ -97,7 +97,7 @@ node .codex/skills/ai-film-studio/scripts/plan_continuity.mjs --project "outputs
 ### 生成后的切点检查
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/qc_video.mjs --project "outputs/项目" --cuts
+node .codex/skills/ai-film-studio-canvas/scripts/qc_video.mjs --project "outputs/项目" --cuts
 ```
 
 默认同时生成 `07_delivery/review/`：每镜起/中/落三帧、每个切点的前一镜落帧与后一镜起帧、成片首尾，逐镜原图清单在 `review/index.md`，Codex 默认入口是压缩后的 `review/ai/index.md`。缺帧会判「采样合同」失败；额外抽帧必须 `--extra <秒> --reason <理由>`。
@@ -112,7 +112,7 @@ node .codex/skills/ai-film-studio/scripts/qc_video.mjs --project "outputs/项目
 尾帧接力的镜头先跑一次自动审计，把“上一镜可用段末帧”和“下一镜实际片头帧”抽出来做 SSIM 对比：
 
 ```powershell
-node .codex/skills/ai-film-studio/scripts/audit_seams.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/audit_seams.mjs --project "outputs/项目"
 ```
 
 默认 `fail < 0.75`、`review < 0.85`，报告写在 `07_delivery/seams/seam-report.json`，并保留每对 `tail.png` / `head.png` 供人眼对照。退出码 2 表示存在失败项；`auto_film.mjs` 会继续生成供返工查看的成片，但内容验收与发布会阻断，直到返工或人工记录结论。

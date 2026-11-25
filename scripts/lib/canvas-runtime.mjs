@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
 import { createClient } from "./toonflow-mcp.mjs";
+import { startSharedCanvasServer } from "./canvas-session.mjs";
 
 export const digest = (value) => crypto.createHash("sha256")
   .update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
@@ -12,7 +13,6 @@ export function readJson(file, fallback = null) {
   try { return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); }
   catch { return fallback; }
 }
-
 export function changedInputs(project, files, previous = {}) {
   const inputs = Object.fromEntries(files.map((file) => {
     const absolute = path.resolve(project, file);
@@ -61,15 +61,15 @@ export function planDelta(previous, next) {
 }
 
 export function attachCanvasClient(client, state) {
-  if (!state?.cache?.models) state.cache = { models: {} };
+  const modelCache = new Map();
   if (client.__canvasRawCall) return client;
   const call = client.__canvasRawCall = client.call.bind(client);
   client.call = async (name, args, target, timeout) => {
     if (name === "nodeTools" && args?.name === "node:getConfig") {
       const key = digest([target?.directory, target?.canvasId, args.nodeId]);
-      if (state.cache.models[key]) return state.cache.models[key];
+      if (modelCache.has(key)) return modelCache.get(key);
       const result = await call(name, args, target, timeout);
-      state.cache.models[key] = result;
+      modelCache.set(key, result);
       return result;
     }
     if (name === "findCanvasNodes" && !args?.cursor && args?.limit === 100 && !args?.query && !args?.types) {
@@ -100,8 +100,10 @@ export class CanvasRuntime extends EventEmitter {
     this.project = path.resolve(project);
     this.skillDir = skillDir;
     this.stateFile = stateFile || path.join(this.project, "00_producer/canvas-runtime.json");
-    this.state = readJson(this.stateFile, { version: 1, cache: {}, stages: {}, tasks: {} });
-    this.state.cache ||= { models: {} };
+    this.state = readJson(this.stateFile, null) || { version: 2, stages: {}, tasks: {} };
+    if (typeof this.state !== "object" || Array.isArray(this.state)) this.state = {};
+    this.state.version = 2;
+    delete this.state.cache;
     this.state.stages ||= {};
     this.state.tasks ||= {};
     this.client = attachCanvasClient(createClient(), this.state);
@@ -133,6 +135,19 @@ export class CanvasRuntime extends EventEmitter {
     this.state.canvas = { id: canvasId, name, workspace };
     this.save();
     return this.canvasTarget;
+  }
+
+  async share() {
+    if (this.sharedServer) return this.sharedServer;
+    const server = await startSharedCanvasServer(this);
+    this.sharedServer = server;
+    this.sessionUrl = server.url;
+    return server;
+  }
+
+  async close() {
+    await this.sharedServer?.close();
+    this.sharedServer = null;
   }
 
   async ensureNode(type, label, position, target) {
@@ -177,7 +192,12 @@ export class CanvasRuntime extends EventEmitter {
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(this.skillDir, "scripts", script), ...args], {
         cwd: this.project,
-        env: { ...process.env, AI_FILM_CANVAS_SHARED: "1" },
+        env: {
+          ...process.env,
+          AI_FILM_CANVAS_SHARED: "1",
+          AI_FILM_CANVAS_SESSION: this.sessionUrl || process.env.AI_FILM_CANVAS_SESSION || "",
+          AI_FILM_CANVAS_RUNTIME: path.join(this.project, "00_producer/.canvas-runtime-descriptor.json"),
+        },
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -197,12 +217,4 @@ export class CanvasRuntime extends EventEmitter {
       });
     });
   }
-}
-
-export function sharedClientFromEnvironment() {
-  const file = process.env.AI_FILM_CANVAS_RUNTIME;
-  const descriptor = file && fs.existsSync(file) ? readJson(file) : null;
-  if (!descriptor?.project) return null;
-  const state = readJson(path.join(descriptor.project, "00_producer/canvas-runtime.json"), { cache: {} });
-  return attachCanvasClient(createClient({ standalone: true }), state);
 }

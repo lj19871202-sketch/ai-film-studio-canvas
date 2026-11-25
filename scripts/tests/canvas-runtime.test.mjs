@@ -5,7 +5,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { planDelta, changedInputs, attachCanvasClient, CanvasRuntime } from "../lib/canvas-runtime.mjs";
 import { createClient } from "../lib/toonflow-mcp.mjs";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 
 const first = { key: "S001", prompt: "甲" };
 const initial = planDelta([], [first]);
@@ -42,6 +42,7 @@ try {
   assert.equal(calls.filter(([name]) => name === "findCanvasNodes").length, 1);
 
   const runtime = new CanvasRuntime({ project: root, skillDir: root });
+  assert.equal(runtime.state.cache, undefined);
   fs.mkdirSync(path.join(root, "input"));
   fs.writeFileSync(path.join(root, "input/board.json"), "1");
   fs.writeFileSync(path.join(root, "output.txt"), "ok");
@@ -62,14 +63,37 @@ try {
   const shared = createClient();
   assert.equal(typeof shared.ensureProject, "function");
   assert.equal(typeof shared.then, "function");
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+  const remoteCalls = [];
+  runtime.client = attachCanvasClient({
+    ensureProject: async (directory) => ({ connectionId: "test", directory, canvasId: "one.json" }),
+    call: async (name) => {
+      remoteCalls.push(name);
+      return { models: [{ modelId: "fresh-model" }] };
+    },
+  }, runtime.state);
+  const server = await runtime.share();
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import { createClient } from ${JSON.stringify(new URL("../lib/toonflow-mcp.mjs", import.meta.url).href)};
     const client = createClient();
     const target = await client.ensureProject(${JSON.stringify(path.join(root, "toonflow"))});
+    const config = await client.call("nodeTools", { nodeId: "a", name: "node:getConfig", args: {} }, target);
+    if (config.models[0].modelId !== "fresh-model") throw new Error("模型缓存迁移错误");
     console.log(JSON.stringify(target));
-  `], { encoding: "utf8", env: { ...process.env }, timeout: 15000 });
-  assert.notEqual(child.status, null, child.error?.message);
-  assert.equal(child.status, 0, child.stderr);
+    client.close?.();
+  `], { env: { ...process.env, AI_FILM_CANVAS_SESSION: server.url }, windowsHide: true });
+  let childOutput = "";
+  child.stdout.on("data", (chunk) => { childOutput += chunk; });
+  child.stderr.on("data", (chunk) => { childOutput += chunk; });
+  const childCode = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`共享子进程超时：${childOutput}`)), 15000);
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+  assert.equal(childCode, 0, childOutput);
+  assert.equal(remoteCalls.filter((name) => name === "getAppState").length, 0);
+  await runtime.close();
   delete process.env.AI_FILM_CANVAS_RUNTIME;
   delete process.env.AI_FILM_CANVAS_SHARED;
   console.log("canvas-runtime：差量、缓存、目录指纹、缺失产物重建均通过");

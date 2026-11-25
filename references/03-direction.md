@@ -143,7 +143,7 @@
 渠道确认后、分镜定稿前必须从 `references/style-library/短剧风格库-127种.csv` 由用户选定一个风格。`pick_style --project` 输出 3 条候选并以退出码 2 停下；确认后写 `visual-bible.json` 的 `style.style_ref` 和 `03_direction/style-choice.json`。首帧与视频提示词自动带完整风格，不再手写 `medium/lighting/lens/texture`。
 
 ```powershell
-$s = ".codex/skills/ai-film-studio/scripts"
+$s = ".codex/skills/ai-film-studio-canvas/scripts"
 
 # 1. 独立候选卡：把 3 条原样给用户，等待选择
 node $s/pick_style.mjs --project "outputs/20261112-片名"

@@ -10,6 +10,7 @@ function compactError(value, limit = 500) {
 }
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { toonflowDataRoots } from "./ffmpeg.mjs";
 
 const DEFAULT_URL = "http://127.0.0.1:10590/mcp";
 const DEFAULT_TIMEOUT = Number(process.env.TOONFLOW_MCP_TIMEOUT_MS || 120000);
@@ -125,6 +126,26 @@ function readConfig() {
   const file = path.join(home, "config.toml");
   let url = process.env.TOONFLOW_MCP_URL || DEFAULT_URL;
   let token = process.env.TOONFLOW_MCP_TOKEN || "";
+  if (!process.env.TOONFLOW_MCP_URL) {
+    for (const root of toonflowDataRoots()) {
+      if (!fs.existsSync(root)) continue;
+      const candidates = fs.readdirSync(root).filter((name) => /^mcpRuntime\d+\.json$/i.test(name));
+      for (const name of candidates) {
+        try {
+          const runtime = JSON.parse(fs.readFileSync(path.join(root, name), "utf8"));
+          const port = new URL(runtime.url).port;
+          if (runtime.url && net.isIPv4(new URL(runtime.url).hostname) && port) {
+            const listening = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `if (Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }`], { windowsHide: true, timeout: 3000 });
+            if (listening.status === 0) {
+              url = runtime.url;
+              if (!process.env.TOONFLOW_MCP_TOKEN && runtime.token) token = runtime.token;
+              return { url, token };
+            }
+          }
+        } catch {}
+      }
+    }
+  }
   if (!fs.existsSync(file)) return { url, token };
   const text = fs.readFileSync(file, "utf8");
   const block = text
@@ -539,6 +560,9 @@ export class ToonflowMcp {
 
 export function createClient(options) {
   if (process.env.AI_FILM_CANVAS_SHARED === "1" && !options?.standalone) {
+    if (process.env.AI_FILM_CANVAS_SESSION) {
+      return createRemoteClient(process.env.AI_FILM_CANVAS_SESSION);
+    }
     // 老脚本以 const client = createClient() 同步接收客户端；不能让共享
     // 初始化的 Promise 泄漏成客户端本身。方法调用仍可 await，保持原 API。
     return new Proxy({}, {
@@ -550,12 +574,74 @@ export function createClient(options) {
   return new ToonflowMcp(options);
 }
 
+function createRemoteClient(url) {
+  const pending = new Map();
+  let socket;
+  let connecting;
+  let sequence = 0;
+  let buffer = "";
+  const fail = (error) => {
+    for (const item of pending.values()) item.reject(error);
+    pending.clear();
+  };
+  const connect = async () => {
+    if (socket) return;
+    if (connecting) return connecting;
+    connecting = import("node:net").then(({ default: net }) => new Promise((resolve, reject) => {
+      const target = new URL(url);
+      socket = net.connect(Number(target.port), target.hostname, resolve);
+      socket.setEncoding("utf8");
+      socket.unref();
+      socket.on("data", (chunk) => {
+        buffer += chunk;
+        let boundary;
+        while ((boundary = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 1);
+          if (!line) continue;
+          const message = JSON.parse(line);
+          const item = pending.get(message.id);
+          if (!item) continue;
+          pending.delete(message.id);
+          if (message.error) item.reject(new Error(message.error));
+          else item.resolve(message.result);
+        }
+        if (pending.size === 0) socket.unref();
+      });
+      socket.on("error", (error) => { socket = null; fail(error); reject(error); });
+      socket.on("close", () => { socket = null; fail(new Error("共享 Toonflow 会话已关闭")); });
+    }));
+    return connecting;
+  };
+  const remote = async (method, args) => {
+    await connect();
+    return new Promise((resolve, reject) => {
+      const id = ++sequence;
+      pending.set(id, { resolve, reject });
+      socket.ref();
+      socket.write(`${JSON.stringify({ id, method, args })}\n`);
+    });
+  };
+  return {
+    call: (...args) => remote("call", args),
+    ensureProject: (...args) => remote("ensureProject", args),
+    ensureWindowReady: () => ({}),
+    close: () => {
+      if (socket) {
+        socket.destroy();
+        socket = null;
+      }
+    },
+  };
+}
+
 let sharedPromise;
 async function sharedClient() {
   if (!sharedPromise) {
-    sharedPromise = import("./canvas-runtime.mjs").then(({ sharedClientFromEnvironment }) => {
-      return sharedClientFromEnvironment() || new ToonflowMcp();
-    });
+    if (process.env.AI_FILM_CANVAS_SESSION) {
+      return createRemoteClient(process.env.AI_FILM_CANVAS_SESSION);
+    }
+    sharedPromise = Promise.reject(new Error("共享运行时未提供 AI_FILM_CANVAS_SESSION，请从 canvas_workflow.mjs 启动；禁止静默新建独立 MCP 会话。"));
   }
   return sharedPromise;
 }
