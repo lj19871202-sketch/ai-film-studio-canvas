@@ -64,6 +64,8 @@ try {
   assert.notEqual(pending.field_sources.duration, "platform-default");
   assert.match(ask.stdout, /先读剧本.*推荐时长/);
   assert.doesNotMatch(ask.stdout, /当前填写：90/);
+  assert.equal((ask.stdout.match(/画幅比例：/g) || []).length, 1);
+  assert.equal((ask.stdout.match(/分辨率：/g) || []).length, 1);
 
   const partial = spawnSync(process.execPath, [
     path.join(scripts, "plan_output_spec.mjs"), "--project", root, "--ratio", "4:5", "--ratio-only",

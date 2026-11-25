@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { findStyle, searchStyles, toBibleStyle } from "./style-library.mjs";
+import { findStyle, loadStyles, searchStyles, toBibleStyle } from "./style-library.mjs";
 
 function readJson(file) {
   if (!fs.existsSync(file)) return null;
@@ -72,24 +72,55 @@ export function styleContractOf(project) {
   };
 }
 
-export function styleCandidates(project, { search = "" } = {}) {
-  const terms = String(search).trim()
+export function styleCandidates(project, { search = "", limit = 3 } = {}) {
+  const config = readJson(path.join(project, "00_producer/project.json")) || {};
+  // 候选要按剧本内容特征挑，不是直接拿风格库前几条补齐。
+  // 只用 genre 搜不到时，旧写法会把“王家卫港夜”当第三条候选交给儿童片，
+  // 那不是候选，是噪声：用户看不到真正可选的画风。
+  const sources = String(search).trim()
     ? [String(search).trim()]
-    : [readJson(path.join(project, "00_producer/project.json"))?.genre || ""];
-  const candidates = [];
-  const seen = new Set();
-  for (const term of terms) {
-    for (const entry of searchStyles(term, 12)) {
-      if (seen.has(entry.id)) continue;
-      seen.add(entry.id);
-      candidates.push(entry);
-      if (candidates.length === 3) break;
+    : [config.genre, config.emotional_promise, config.visual_style, config.audience]
+        .filter(Boolean)
+        .map(String);
+  const tokens = [];
+  for (const source of sources) {
+    for (const part of source.split(/[、,，/／|｜·;；\s]+/)) {
+      const token = part.trim();
+      if (token.length >= 2 && !tokens.includes(token)) tokens.push(token);
     }
-    if (candidates.length === 3) break;
   }
-  for (const entry of searchStyles("", 20)) {
-    if (candidates.length === 3) break;
-    if (!seen.has(entry.id)) {
+  // 题材字段常写成“儿童奇幻冒险 / 家庭超级英雄”这种复合短语，整串在风格库里
+  // 必然搜不到；拆成 2 字词才打得到“儿童”“奇幻”“家庭”“英雄”这些真实入口。
+  const signals = [];
+  for (const token of tokens) {
+    signals.push({ term: token, weight: 2 });
+    if (token.length >= 4) {
+      for (let i = 0; i + 2 <= token.length; i += 1) {
+        const gram = token.slice(i, i + 2);
+        if (/^[\u4e00-\u9fa5]{2}$/.test(gram)) signals.push({ term: gram, weight: 1 });
+      }
+    }
+  }
+  const score = new Map();
+  for (const signal of signals) {
+    for (const entry of searchStyles(signal.term, 40)) {
+      score.set(entry.id, (score.get(entry.id) || 0) + signal.weight);
+    }
+  }
+  const ranked = loadStyles()
+    .filter((entry) => score.has(entry.id))
+    .sort(
+      (a, b) =>
+        (score.get(b.id) || 0) - (score.get(a.id) || 0) ||
+        (a.index || 0) - (b.index || 0),
+    );
+  const candidates = ranked.slice(0, limit);
+  // 信号太弱时兜底，保证仍有 3 张卡可看；此时排序不代表推荐强度。
+  if (candidates.length < limit) {
+    const seen = new Set(candidates.map((entry) => entry.id));
+    for (const entry of loadStyles()) {
+      if (candidates.length >= limit) break;
+      if (seen.has(entry.id)) continue;
       seen.add(entry.id);
       candidates.push(entry);
     }

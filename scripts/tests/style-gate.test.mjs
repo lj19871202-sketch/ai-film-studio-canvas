@@ -45,7 +45,19 @@ try {
 
   const entry = findStyle("realistic-suspense-cool") || findStyle("悬疑") || findStyle("");
   assert.ok(entry);
-  const confirmed = run(["--project", root, "--show", entry.id, "--apply", root]);
+  // 没有 --from-user 时不能把 Agent 自选写成“用户选择”。
+  const noProof = run(["--project", root, "--show", entry.id, "--apply", root]);
+  assert.equal(noProof.status, 1, "缺 --from-user 必须拒绝写 user 记录");
+  assert.match(noProof.stderr, /必须来自用户/);
+  assert.equal(
+    fs.existsSync(path.join(root, "03_direction/style-choice.json")),
+    false,
+    "被拒绝时不应留下确认记录",
+  );
+
+  const confirmed = run([
+    "--project", root, "--show", entry.id, "--apply", root, "--from-user",
+  ]);
   assert.equal(confirmed.status, 0, confirmed.stderr);
   assert.equal(read("03_direction/style-choice.json").status, "confirmed");
   assert.equal(read("03_direction/style-choice.json").source, "user");
@@ -53,11 +65,13 @@ try {
 
   const other = findStyle("black-white-ink");
   assert.ok(other && other.id !== entry.id);
-  const conflict = run(["--project", root, "--show", other.id, "--apply", root]);
+  const conflict = run([
+    "--project", root, "--show", other.id, "--apply", root, "--from-user",
+  ]);
   assert.equal(conflict.status, 1, "换风格必须显式 --force");
 
   const forced = run([
-    "--project", root, "--show", other.id, "--apply", root, "--force",
+    "--project", root, "--show", other.id, "--apply", root, "--force", "--from-user",
     "--note", "按新导演风格复审分镜",
   ]);
   assert.equal(forced.status, 0, forced.stderr);
@@ -67,7 +81,7 @@ try {
   tampered.style_ref = entry.id;
   fs.writeFileSync(path.join(root, "03_direction/style-choice.json"), JSON.stringify(tampered));
   assert.match(styleGateProblems(root).join("\n"), /不一致/);
-  run(["--project", root, "--show", other.id, "--apply", root, "--force"]);
+  run(["--project", root, "--show", other.id, "--apply", root, "--force", "--from-user"]);
 
   const config = {
     channel_status: "confirmed",

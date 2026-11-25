@@ -499,7 +499,9 @@ if (episodesSource === "pending") pendingFields.push("episodes");
 if (episodesSource === "user" || episodesSource === "assumed") {
   fieldSources.episodes = episodesSource;
 }
-for (const key of ["ratio", "resolution"]) if (fieldSources[key] === "pending") pendingFields.push(key);
+for (const key of ["ratio", "resolution"]) {
+  if (fieldSources[key] === "pending" && !pendingFields.includes(key)) pendingFields.push(key);
+}
 
 const folders = [
   "00_producer",
@@ -1320,7 +1322,8 @@ const confirmedProject = (() => {
 })();
 console.log("\n=== 导演风格选择（渠道后、分镜定稿前） ===");
 console.log(`  node scripts/pick_style.mjs --project "${root}"`);
-console.log("把 3 条候选交给用户选择；用户明确说“你定”时才加 --assume。");
+  console.log("把 3 条候选交给用户选择；用户选定后加 --from-user，用户明确说“你定”时才加 --assume。");
+  console.log("风格不能由 Agent 默认：不要跳过候选、直接把自选记成“用户选择”。");
 const channelConfig = confirmedProject.channels || null;
 console.log("\n=== 输出渠道预检（立项后、写剧本前） ===");
 const channelReady = channelConfirmed(confirmedProject);

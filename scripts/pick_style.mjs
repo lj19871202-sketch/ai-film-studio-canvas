@@ -35,6 +35,7 @@ function usage() {
   --extra "<补充要求>"       角色/道具/宫格作为事实块追加；场景/海报作为画面要求
   --apply <项目目录>         把选中的风格写进 <项目>/03_direction/visual-bible.json
   --project <项目目录>       不选风格时输出 3 条导演风格候选卡
+  --from-user                与 --apply 同用：证明风格是用户选的（缺它拒绝写 user 记录）
   --assume                   用户明确说“你定”后采用第 1 条候选并记录
   --note <说明>              记录选择理由或复审说明
   --check                    只检查风格确认记录与视觉圣经是否一致
@@ -44,7 +45,8 @@ function usage() {
   node scripts/pick_style.mjs --search 悬疑
   node scripts/pick_style.mjs --show realistic-suspense-cool --type scene --prompt
   node scripts/pick_style.mjs --show realistic-suspense-cool --type character --reference --prompt
-  node scripts/pick_style.mjs --show black-white-ink --apply "outputs/20261112-取件码"`);
+  node scripts/pick_style.mjs --show black-white-ink --apply "outputs/20261112-取件码" --from-user
+  node scripts/pick_style.mjs --project "outputs/20261112-取件码" --assume`);
 }
 
 if (args.help) {
@@ -79,6 +81,7 @@ if (args.project && !args.show && !args.list && !args.search) {
   }
   console.log("=== 导演风格选择（独立阻塞闸门） ===");
   console.log("请选择 1–3；也可以指定其他风格 ID，或明确说“你定”。\n");
+  console.log("候选按剧本的题材/受众/画风匹配排序；换方向用 --search <关键词>（如 卡通 / 悬疑 / 水墨）。\n");
   candidates.forEach((entry, index) => {
     console.log(`${index + 1}. ${entry.name}（${entry.id}）`);
     console.log(`   ${entry.category}｜${entry.summary}`);
@@ -185,10 +188,33 @@ if (args.show) {
       );
       process.exit(1);
     }
-    confirmStyle(project, entry, {
-      source: "user",
-      note: args.note || "用户在导演风格候选中选择",
-    });
+    // 风格和时长一样是创作项：Agent 自选不能记成“用户选择”。
+    // 没有 --from-user 就拒绝写 user 记录，逼回“先给候选、再让用户选”。
+    const assumed = args.assume === true;
+    const fromUser = args["from-user"] === true || args["user-chose"] === true;
+    if (!fromUser && !assumed) {
+      console.error(
+        "风格确认必须来自用户，不能由 Agent 代为决定：\n" +
+          `  1. 先出 3 条候选：node scripts/pick_style.mjs --project "${project}"\n` +
+          "  2. 用户选定后加 --from-user（建议再带 --note 记下用户原话）；\n" +
+          "  3. 只有用户明确说“你定”才加 --assume，记录为 Agent 决定。\n" +
+          "禁止把 Agent 自选写成“用户在导演风格候选中选择”。",
+      );
+      process.exit(1);
+    }
+    confirmStyle(
+      project,
+      entry,
+      assumed
+        ? {
+            source: "assumed",
+            note: args.note || "用户明确授权由 Agent 决定导演风格",
+          }
+        : {
+            source: "user",
+            note: args.note || "用户在导演风格候选中选择",
+          },
+    );
     console.log(`已写入 ${bibleFile}`);
     console.log(`确认记录：${path.join(project, "03_direction/style-choice.json")}`);
     console.log(`风格：${entry.name}（${entry.id}）`);

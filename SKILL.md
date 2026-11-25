@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在 Toonflow 单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。用户要求在 Toonflow 画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.2.1"
+  version: "1.2.3"
   displayName: AI 影视工作室（Toonflow 单画布全链路）
 ---
 
@@ -49,6 +49,8 @@ metadata:
 
 用户没有直接给出时长时，不能只问“要多少分钟”，也不能套平台建议或常见短片长度。先读剧本，判断单支还是系列、推荐集数与每集体量，给出 2–3 个方案及取舍，再让用户选定或自填。推荐依据写进立项说明，用户确认后才写入 `duration` / `episodes`。
 
+导演风格同样不能由 Agent 默认：先 `pick_style.mjs --project <项目>` 出 3 条候选（按剧本的题材/受众/画风匹配排序）交给用户选，用户可以挑其中一条、指定别的风格 ID，或明确说“你定”。写确认记录时必须用 `--from-user` 标明来源来自用户；只有用户说“你定”才用 `--assume` 记为 Agent 决定。禁止把 Agent 自选写成“用户在导演风格候选中选择”。
+
 画幅与分辨率是两次独立选择：**先只选比例，再按已选比例选择 720P / 1080P / 2K**。平台只建议比例，不代替用户确认，也不自动决定分辨率。映射统一取长边 1280 / 1920 / 2560，例如 `9:16 + 1080P = 1080×1920`、`4:5 + 720P = 1024×1280`。已确认规格进入渠道封印，并约束分镜、首帧与视频提示词、模型节点、时间线和 QC。
 
 ```powershell
@@ -65,7 +67,8 @@ node $s/plan_output_spec.mjs --project $p --ratio 9:16 --resolution 1080P
 node $s/plan_channels.mjs --project $p
 # 用户选路线与模型后，用 plan_channels.mjs 的确认参数写回。
 node $s/pick_style.mjs --project $p
-# 用户选风格后，用 pick_style.mjs --show <ID> --apply $p。
+# 用户选风格后：pick_style.mjs --show <ID> --apply $p --from-user
+# 用户说“你定”才：pick_style.mjs --project $p --assume
 ```
 
 ### 1. 创作、分镜与上画布
