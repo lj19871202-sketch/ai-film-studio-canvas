@@ -58,7 +58,7 @@ try {
   const ffmpeg = findFfmpeg();
   execute("ffmpeg-in-relocated-skill", ffmpeg, ["-version"]);
   if (args.live) {
-    const workflow = execute("live:single-canvas-and-shared-session", process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", project]);
+    const workflow = execute("live:single-canvas-and-shared-session", process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", project, "--stage", "intake"]);
     if (workflow.status === 0) execute("live:delivery-roundtrip", process.execPath, [path.join(scripts, "tests/canvas-live-smoke.mjs"), project]);
   } else record("live:toonflow", "skipped", null, "未传 --live；不能据此宣称真实 Toonflow 验收通过");
   if (args.keep) record("keep-isolated-artifacts", "passed", 0, root);

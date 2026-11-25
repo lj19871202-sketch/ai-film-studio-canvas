@@ -176,6 +176,13 @@ for (const line of lines) {
   const declared = line.source_text ? normalize(line.source_text) : null;
   if (declared) {
     if (sourceLines.has(declared) || sourceText.includes(String(line.source_text))) {
+      // 长台词可以按镜头拆开配音；必须登记原句，且拆出的各段仍能在
+      // 这句原文里逐字找到，不能用“有 source_text”绕过改写检查。
+      if (text && text !== declared && !declared.includes(text)) {
+        rewritten += 1;
+        errors.push(`${id}：台词不是 source_text 的连续原文片段：${line.text}`);
+        continue;
+      }
       matched += 1;
       continue;
     }

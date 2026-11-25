@@ -42,7 +42,14 @@ function makeProject({ route = "B" } = {}) {
       {
         channel_status: "confirmed",
         brief_status: "confirmed",
-        channels: { status: "confirmed", route, image_model: "x/y", video_model: null },
+        channels: {
+          status: "confirmed",
+          route,
+          image_model: "x/y",
+          video_model: null,
+          route_selection: { route, source: "user", decided_at: "2026-11-01T00:00:00.000Z" },
+          model_selection: { source: "user", decided_at: "2026-11-01T00:00:00.000Z" },
+        },
       },
       null,
       2,

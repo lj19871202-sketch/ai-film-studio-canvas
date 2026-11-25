@@ -21,9 +21,16 @@ export function channelGate(project) {
   }
   const channels = config.channels || {};
   const route = String(channels.route || "").trim().toUpperCase();
+  const routeSelection = routeSelectionOf(config);
+  const modelSelection = modelSelectionOf(config);
   const confirmed = channelConfirmed(config) && Boolean(route);
   const missing = [];
   if (!route) missing.push("路线 A/B/C");
+  else if (!routeSelection) missing.push("路线由用户确认（route_selection.source）");
+  // 路线 C 是实拍混剪，只确认路线即可；A/B 还要确认模型。
+  if (route && route !== "C" && !modelSelection) {
+    missing.push("模型由用户确认（model_selection.source）");
+  }
   if (route === "A") {
     if (!channels.image_model) missing.push("图片模型");
     if (
@@ -36,7 +43,37 @@ export function channelGate(project) {
   }
   // 路线 B 允许没有图片模型：此时用 make_cards.mjs 出排版信息卡，
   // 不是写实首帧。若把图片模型列为必需，会在下游把这条保底路线锁死。
-  return { confirmed, route, channels, config, missing };
+  return {
+    confirmed,
+    route,
+    channels,
+    config,
+    missing,
+    route_selection: routeSelection,
+    model_selection: modelSelection,
+  };
+}
+
+const SELECTION_SOURCES = new Set(["user", "assumed"]);
+
+function normalizeSelection(value) {
+  if (!value || typeof value !== "object") return null;
+  const source = String(value.source || "").trim().toLowerCase();
+  if (!SELECTION_SOURCES.has(source)) return null;
+  return { ...value, source };
+}
+
+/**
+ * 路线选择来源。用户选过 A/B/C 才算数；脚本自己写一个 route 字段不算确认。
+ * 只有用户亲口说“你定”时，`--assume` 才会写 `assumed`。
+ */
+export function routeSelectionOf(config = {}) {
+  return normalizeSelection(config?.channels?.route_selection);
+}
+
+/** 模型选择来源。选路线不等于选模型，两者必须分开确认。 */
+export function modelSelectionOf(config = {}) {
+  return normalizeSelection(config?.channels?.model_selection);
 }
 
 /**
@@ -45,11 +82,21 @@ export function channelGate(project) {
  * `channel_status` 是对外唯一状态，`channels.status` 是早期项目留下的副本。
  * 两处任意一处为 confirmed 都算确认，否则 `new_project --brief` 只补顶层、
  * 老项目只写子字段时，同一项目会在不同脚本里得到相反结论。
+ *
+ * 但状态字符串本身不足以证明“用户选过”：早期版本只要带 `--route` 就会写
+ * `confirmed`，Agent 自选路线也能冒充用户确认。因此还要求
+ * `route_selection` / `model_selection` 有明确来源（user 或 assumed）。
+ * 没有来源的旧项目一律按未确认处理，必须重新走一次用户闸门。
  */
 export function channelConfirmed(config = {}) {
   const top = String(config?.channel_status || "").trim().toLowerCase();
   const nested = String(config?.channels?.status || "").trim().toLowerCase();
-  return top === "confirmed" || nested === "confirmed";
+  if (top !== "confirmed" && nested !== "confirmed") return false;
+  const route = String(config?.channels?.route || "").trim().toUpperCase();
+  if (!route) return false;
+  if (!routeSelectionOf(config)) return false;
+  if (route !== "C" && !modelSelectionOf(config)) return false;
+  return true;
 }
 
 /** 已确认渠道里的某个模型；未确认时一律返回 null，避免拿草稿模型去生成。 */
@@ -66,7 +113,8 @@ export function assertChannelConfirmed(project, { context = "生成", allowDraft
   throw new Error(
     `输出渠道未确认${detail}：${context}前必须先由用户选定路线与模型。\n` +
       `  node scripts/plan_channels.mjs --project "${project}"\n` +
-      "确认后再写入 channels；只做草稿校验请显式加 --draft。",
+      "先让用户选路线 A/B/C，再让用户选模型；写回时用 --from-user 记录来源，\n" +
+      "只有用户明确说“你定”才能用 --assume。只做草稿校验请显式加 --draft。",
   );
 }
 

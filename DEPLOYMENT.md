@@ -31,12 +31,15 @@ node $s/verify_deployment.mjs --report "$r/deployment.json" --live
 $s = "<技能目录>\scripts"
 $p = "<新环境>\outputs\片名"
 node $s/new_project.mjs --dir $p --title "片名"
-node $s/canvas_workflow.mjs --project $p
+node $s/canvas_workflow.mjs --project $p --check
+node $s/canvas_workflow.mjs --project $p --stage intake
 ```
 
 默认画布为 `ai-film-studio-canvas`，项目工作区为 `<项目>/toonflow/`。移动技能后无需改脚本；已有影片项目若显式绑定其他画布名，会保留该绑定，不自动覆盖。
 
 模型配置仅缓存在当前共享会话内，不写回可迁移项目。换环境、换供应商或新会话会重新读取真实模型清单；仍须在制作前由用户确认路线、模型和风格。
+
+迁移已有项目时必须同时保留 `00_producer/canvas-workflow.json` 及其中引用的项目文件。只复制成片或任务文件不能恢复阶段通过；缺失的执行/人工记录会在 `--check` 显示为待执行、失效或阻断，需按当前对象重新验收。
 
 ## 验收证据
 

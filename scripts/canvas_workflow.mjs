@@ -4,23 +4,53 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
+import { WORKFLOW_STAGES, WorkflowState, stageProblems, recordFrameApproval } from "./lib/workflow-state.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = parseArgs(process.argv.slice(2));
 if (args.help || !args.project) {
   console.log(`用法：
   node scripts/canvas_workflow.mjs --project <项目> --check
+  node scripts/canvas_workflow.mjs --project <项目> [--stage <阶段>]
+  node scripts/canvas_workflow.mjs --project <项目> --approve <阶段> --note "<人工依据>"
   node scripts/canvas_workflow.mjs --project <项目> --prepare [--allow-paid]
   node scripts/canvas_workflow.mjs --project <项目> --deliver
 
-复用原技能的创作、渠道、风格、分镜与验收闸门。所有 Toonflow 阶段共享一个
-MCP 会话，画布节点清单和模型配置只读一次；媒体只传工作区路径。
---allow-paid 只转发给已经确认预算的资产生成步骤，不会自动配音/生成视频。
-用户明确授权视频生成时，另加 --generate-video --budget-note "<说明>"。`);
+13 阶段：${WORKFLOW_STAGES.map((stage) => `${String(stage.order).padStart(2, "0")}-${stage.id}`).join(" → ")}
+未传 --stage 时只执行第一个尚未通过的阶段；前序未通过时拒绝越级。
+人工阶段执行后停在 awaiting_approval，确认后才开放下游。
+--approve frames 额外保存覆盖当前全部首帧的独立审批记录。
+--prepare 依次执行画布至首帧，--deliver 依次执行渲染至发布，不绕过依赖。`);
   process.exit(args.project ? 0 : 1);
 }
 
 const project = path.resolve(String(args.project));
+const workflow = new WorkflowState(project, null, { readOnly: Boolean(args.check) });
+const planned = args.stage ? [String(args.stage)]
+  : args.prepare ? ["canvas", "assets", "frames", ...(args["generate-video"] ? ["videos"] : [])]
+    : args.deliver ? ["render", "review", "publish"]
+      : [workflow.inspect().next].filter(Boolean);
+if (args.check) {
+  console.log(JSON.stringify({ project, ...workflow.inspect() }, null, 2));
+  process.exit(0);
+}
+if (args.approve) {
+  try {
+    const id = String(args.approve);
+    if (id === "frames") recordFrameApproval(project, args.note);
+    workflow.approve(id, args.note);
+    console.log(`${id} 人工确认已留痕。`);
+    process.exit(0);
+  } catch (error) { console.error(error.message); process.exit(error.code || 1); }
+}
+function selectedStages() {
+  return planned;
+}
+for (const id of selectedStages()) {
+  const stage = workflow.inspect().stages[id];
+  if (!stage) { console.error(`未知阶段 ${id}`); process.exit(1); }
+  if (stage.status === "blocked") { console.error(`${id} 不能执行：${stage.reason}`); process.exit(2); }
+}
 const runtime = new CanvasRuntime({ project, skillDir });
 await runtime.share();
 const descriptor = path.join(project, "00_producer/.canvas-runtime-descriptor.json");
@@ -32,8 +62,6 @@ runtime.on("stage", (event) => console.log(`[画布链路] ${event.stage || even
 runtime.on("log", (text) => process.stdout.write(text));
 
 const configFile = "00_producer/project.json";
-const boardFile = "04_storyboard/storyboard.json";
-const scriptFile = "02_script/script.json";
 const config = readJson(path.join(project, configFile), {});
 const paidArgs = args["allow-paid"] ? ["--allow-paid", "--budget-note", String(args["budget-note"] || "用户已确认本批生成")] : [];
 if (paidArgs.length && config.budget?.paid_allowed !== true) {
@@ -47,69 +75,109 @@ async function publishRuntimeNode() {
   const type = types.find((item) => item.label === "文本" || item.type.endsWith("textNode"))?.type;
   if (!type) throw new Error("当前画布缺少文本节点");
   const id = await runtime.ensureNode(type, "HUB · 全链路运行状态", { x: -2400, y: -400 }, target);
+  const current = workflow.inspect();
   const summary = {
-    version: 1,
+    version: 2,
     canvas: target.canvasId,
     project: path.basename(project),
-    stages: Object.fromEntries(Object.entries(runtime.state.stages).map(([key, value]) => [key, value.status])),
-    artifacts: ["01_story", "02_script", "03_direction", "04_storyboard", "05_assets", "05_audio", "06_video", "06_edit", "07_delivery"]
-      .filter((folder) => fs.existsSync(path.join(project, folder))),
+    stages: Object.fromEntries(Object.entries(current.stages).map(([key, value]) => [key, value.status])),
+    next: current.next,
     mediaTransport: "workspace-file-references",
     updatedAt: new Date().toISOString(),
   };
   await runtime.nodeTool(id, "node:setText", { text: JSON.stringify(summary, null, 2) }, target);
 }
 
-async function prepare() {
-  await runtime.openCanvas();
-  await runtime.stage("publish", {
-    inputs: ["01_story", boardFile, scriptFile],
-    outputs: ["04_storyboard/.canvas-sync.json"],
-    run: () => runtime.run("sync_canvas.mjs", ["--project", project, "--push"]),
-  });
-  if (["A", "B"].includes(config.channels?.route)) {
-    await runtime.run("gen_assets.mjs", ["--project", project, "--type", "master", ...paidArgs]);
-    await runtime.run("gen_assets.mjs", ["--project", project, "--type", "character,prop,sceneGrid", ...paidArgs]);
-    await runtime.run("asset_board.mjs", ["--project", project, "--push"]);
-    await runtime.run("audit_references.mjs", ["--project", project]);
-    await runtime.run("toonflow_bridge.mjs", ["--project", project, "--frames-only", ...paidArgs]);
-    await runtime.run("make_review_sheets.mjs", ["--input", path.join(project, "05_assets/frames"), "--out", path.join(project, "05_assets/review/ai")]);
+async function execute(id) {
+  workflow.start(id);
+  try {
+    if (["intake", "spec", "channels", "style", "script", "storyboard"].includes(id)) {
+      const problems = stageProblems(project, id);
+      const manual = WORKFLOW_STAGES.find((stage) => stage.id === id).manual;
+      workflow.finish(id, problems.length ? "failed" : manual ? "awaiting_approval" : "passed", { evidence: "当前领域确认与质量闸门", ...(problems.length ? { error: problems.join("\n") } : {}) });
+      return;
+    }
+    if (id === "canvas") {
+      await runtime.openCanvas();
+      await runtime.run("sync_canvas.mjs", ["--project", project, "--push"]);
+      workflow.finish(id, "passed", { evidence: "04_storyboard/.canvas-sync.json" });
+      await publishRuntimeNode();
+      return;
+    }
+    if (id === "assets") {
+      if (["A", "B"].includes(config.channels?.route)) {
+        await runtime.run("gen_assets.mjs", ["--project", project, "--type", "master", ...paidArgs]);
+        await runtime.run("gen_assets.mjs", ["--project", project, "--type", "character,prop,sceneGrid", ...paidArgs]);
+        await runtime.run("asset_board.mjs", ["--project", project, "--push"]);
+        await runtime.run("audit_references.mjs", ["--project", project]);
+      }
+      const problems = stageProblems(project, id);
+      workflow.finish(id, problems.length ? "failed" : "awaiting_approval", { evidence: "资产任务与参考审计", ...(problems.length ? { error: problems.join("\n") } : {}) });
+      return;
+    }
+    if (id === "frames") {
+      if (["A", "B"].includes(config.channels?.route)) {
+        await runtime.run("toonflow_bridge.mjs", ["--project", project, "--frames-only", ...paidArgs]);
+        await runtime.run("make_review_sheets.mjs", ["--input", path.join(project, "05_assets/frames"), "--out", path.join(project, "05_assets/review/ai")]);
+        await runtime.run("audit_must_hit.mjs", ["--project", project]);
+      }
+      workflow.finish(id, "awaiting_approval", { evidence: "04_storyboard/must-hit.json 与联系表；等待 frame-approval.json" });
+      return;
+    }
+    if (id === "review") {
+      try { await runtime.run("review_content.mjs", ["--project", project, "--init"]); }
+      catch (error) { if (error.code !== 2) throw error; }
+      workflow.finish(id, "awaiting_approval", { evidence: "七项独立内容验收，退出码 0 不代表已通过" });
+      return;
+    }
+    if (id === "videos") {
+      if (config.channels?.route === "A") {
+        if (!args["allow-paid"]) throw Object.assign(new Error("视频生成须单独授权：重跑本阶段并传 --allow-paid --budget-note。"), { code: 2 });
+        await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
+        await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...paidArgs]);
+      } else if (config.channels?.route === "B") {
+        await runtime.run("auto_film.mjs", ["--project", project, "--b-sample", "--no-derivatives"]);
+      } else await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
+      const problems = stageProblems(project, id);
+      workflow.finish(id, problems.length ? "failed" : "passed", { evidence: "06_video/video-tasks.json", ...(problems.length ? { error: problems.join("\n") } : {}) });
+      return;
+    }
+    if (id === "render") {
+      await runtime.run("auto_film.mjs", ["--project", project, "--no-derivatives", ...(args["allow-silent"] ? ["--allow-silent"] : [])]);
+      const problems = stageProblems(project, id);
+      workflow.finish(id, problems.length ? "failed" : "passed", { evidence: "当前 timeline、film 与 qc", ...(problems.length ? { error: problems.join("\n") } : {}) });
+      return;
+    }
+    if (id === "publish") {
+      await runtime.run("auto_film.mjs", ["--project", project, ...(args["allow-silent"] ? ["--allow-silent"] : [])]);
+      await runtime.run("canvas_hub.mjs", ["--project", project, "--sync-delivery"]);
+      const problems = stageProblems(project, id);
+      workflow.finish(id, problems.length ? "failed" : "passed", { evidence: "07_delivery/publish-kit.md 与单画布交付节点", ...(problems.length ? { error: problems.join("\n") } : {}) });
+      await publishRuntimeNode();
+    }
+  } catch (error) {
+    if (workflow.state.stages[id]?.status === "running") workflow.finish(id, "failed", { error: error.message });
+    throw error;
   }
-  if (args["generate-video"]) {
-    if (!args["allow-paid"]) throw new Error("--generate-video 必须同时显式传 --allow-paid。");
-    await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
-    await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...paidArgs]);
-  }
-  await publishRuntimeNode();
-}
-
-async function deliver() {
-  const extra = [];
-  if (args["allow-silent"]) extra.push("--allow-silent");
-  await runtime.stage("deliver", {
-    inputs: [configFile, boardFile, scriptFile],
-    outputs: [],
-    force: true,
-    run: () => runtime.run("auto_film.mjs", ["--project", project, ...extra]),
-  });
-  await runtime.run("canvas_hub.mjs", ["--project", project, "--sync-delivery"]);
-  await publishRuntimeNode();
-  console.log("主片已渲染，需完成内容验收后再生成发布包与衍生版本。");
 }
 
 try {
-  if (args.check) {
-    console.log(JSON.stringify({ project, canvas: runtime.state.canvas || null, stages: runtime.state.stages }, null, 2));
-  } else if (args.prepare) await prepare();
-  else if (args.deliver) await deliver();
-  else {
-    await runtime.openCanvas();
-    await publishRuntimeNode();
-    console.log("单画布与共享会话已就绪；请先完成创作与渠道确认，再运行 --prepare。");
+  for (const id of selectedStages()) {
+    const before = workflow.inspect().stages[id];
+    if (!before) throw Object.assign(new Error(`未知阶段 ${id}`), { code: 1 });
+    if (before.status === "blocked") throw Object.assign(new Error(`${id} 不能执行：${before.reason}`), { code: 2 });
+    await execute(id);
+    const after = workflow.inspect().stages[id];
+    if (after.status !== "passed") {
+      console.error(`${id} 尚未通过：${after.reason || after.error || "请完成当前人工验收。"}`);
+      process.exitCode = 2;
+      break;
+    }
   }
+  if (!process.exitCode) console.log(JSON.stringify(workflow.inspect(), null, 2));
 } catch (error) {
   console.error(error.message);
-  process.exit(error.code || 1);
+  process.exitCode = error.code || 1;
 } finally {
   await runtime.close();
 }

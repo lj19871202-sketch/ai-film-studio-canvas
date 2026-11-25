@@ -39,6 +39,8 @@ function makeProject({ shots, channels = {}, textStrategy = "post" }) {
           route: "A",
           image_model: "mochiDeep/gpt-image-2.5-flare-cdn",
           video_model: "yuyanAi/minimaxH3Reference",
+          route_selection: { route: "A", source: "user", decided_at: "2026-11-01T00:00:00.000Z" },
+          model_selection: { source: "user", decided_at: "2026-11-01T00:00:00.000Z" },
           ...channels,
         },
       },

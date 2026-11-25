@@ -6,6 +6,8 @@ import {
   channelConfirmed,
   channelGate,
   confirmedModelOf,
+  modelSelectionOf,
+  routeSelectionOf,
 } from "../lib/channel-gate.mjs";
 
 function makeProject(config) {
@@ -19,88 +21,173 @@ function makeProject(config) {
   return root;
 }
 
-const roots = [];
-try {
-  const topOnly = makeProject({
+const USER_ROUTE = { route: "A", source: "user", decided_at: "2026-11-01T00:00:00.000Z" };
+const USER_MODEL = { source: "user", decided_at: "2026-11-01T00:00:00.000Z" };
+function confirmedRouteA(extra = {}) {
+  return {
     channel_status: "confirmed",
     channels: {
       route: "A",
       image_model: "agnesAi/agnes-image-2.5-flash",
       video_model: "yuyanAi/minimaxH3",
+      route_selection: USER_ROUTE,
+      model_selection: USER_MODEL,
+      ...extra,
     },
-  });
-  roots.push(topOnly);
-  assert.equal(channelConfirmed({ channel_status: "confirmed" }), true);
-  assert.equal(channelGate(topOnly).confirmed, true);
+  };
+}
+
+const roots = [];
+try {
+  // 1. 带用户来源的完整确认才算确认。
+  const confirmed = makeProject(confirmedRouteA());
+  roots.push(confirmed);
+  assert.equal(channelGate(confirmed).confirmed, true);
+  assert.equal(channelGate(confirmed).missing.length, 0);
   assert.equal(
-    confirmedModelOf(
-      { channel_status: "confirmed", channels: { image_model: "a/b" } },
-      "image_model",
-    ),
-    "a/b",
+    confirmedModelOf(confirmedRouteA(), "image_model"),
+    "agnesAi/agnes-image-2.5-flash",
   );
 
-  const nestedOnly = makeProject({
+  // 2. 回归：老写法只写 channel_status=confirmed，没有用户来源 —— 旧版本
+  //    “带 --route 就写 confirmed”会在这里冒充用户确认，必须判成未确认。
+  const legacyTopOnly = {
+    channel_status: "confirmed",
+    channels: { route: "A", image_model: "a/b", video_model: "c/d" },
+  };
+  assert.equal(channelConfirmed(legacyTopOnly), false);
+  assert.equal(confirmedModelOf(legacyTopOnly, "image_model"), null);
+  const legacyRoot = makeProject(legacyTopOnly);
+  roots.push(legacyRoot);
+  assert.equal(channelGate(legacyRoot).confirmed, false);
+  assert.match(channelGate(legacyRoot).missing.join("、"), /route_selection/);
+
+  // 3. 老写法：channels.status=confirmed 但没有来源，同样不算确认。
+  const legacyNested = makeProject({
     channels: {
       status: "confirmed",
       route: "A",
-      image_model: "agnesAi/agnes-image-2.5-flash",
-      video_model: "yuyanAi/minimaxH3FirstLastFrame",
+      image_model: "a/b",
+      video_model: "c/d",
     },
   });
-  roots.push(nestedOnly);
-  assert.equal(channelGate(nestedOnly).confirmed, true);
-  assert.equal(
-    confirmedModelOf(
-      { channels: { status: "confirmed", video_model: "b/c" } },
-      "video_model",
-    ),
-    "b/c",
-  );
+  roots.push(legacyNested);
+  assert.equal(channelGate(legacyNested).confirmed, false);
 
-  const pending = makeProject({
-    channel_status: "pending",
-    channels: { status: "pending", route: "A", image_model: "a/b" },
+  // 4. 只选了路线、还没选模型：不能确认，且缺项指向模型确认。
+  const routeOnly = makeProject({
+    channel_status: "partial",
+    channels: {
+      status: "partial",
+      route: "A",
+      route_selection: USER_ROUTE,
+    },
   });
-  roots.push(pending);
-  assert.equal(channelGate(pending).confirmed, false);
-  assert.equal(confirmedModelOf({ channel_status: "pending", channels: { image_model: "a/b" } }, "image_model"), null);
+  roots.push(routeOnly);
+  const routeOnlyGate = channelGate(routeOnly);
+  assert.equal(routeOnlyGate.confirmed, false);
+  assert.equal(routeOnlyGate.route, "A");
+  assert.match(routeOnlyGate.missing.join("、"), /model_selection/);
 
-  const lowerRoute = makeProject({
+  // 5. 路线确认了、模型也填了，但模型缺来源 —— 仍然不算确认。
+  const modelWithoutSource = makeProject({
     channel_status: "confirmed",
-    channels: { route: "b", image_model: "a/b" },
+    channels: {
+      status: "confirmed",
+      route: "A",
+      image_model: "a/b",
+      video_model: "c/d",
+      route_selection: USER_ROUTE,
+    },
   });
-  roots.push(lowerRoute);
-  assert.equal(channelGate(lowerRoute).route, "B");
-  assert.equal(channelGate(lowerRoute).confirmed, true);
+  roots.push(modelWithoutSource);
+  assert.equal(channelGate(modelWithoutSource).confirmed, false);
 
-  const trimmedRoute = makeProject({
+  // 6. `--assume`（用户明确说“你定”）记的 assumed 来源也算确认。
+  const assumed = makeProject({
     channel_status: "confirmed",
-    channels: { route: " a ", image_model: "a/b", video_model: "c/d" },
+    channels: {
+      route: "B",
+      status: "confirmed",
+      image_model: "a/b",
+      route_selection: { route: "B", source: "assumed" },
+      model_selection: { source: "assumed" },
+    },
   });
-  roots.push(trimmedRoute);
-  assert.equal(channelGate(trimmedRoute).route, "A");
-  assert.deepEqual(channelGate(trimmedRoute).missing, []);
+  roots.push(assumed);
+  assert.equal(channelGate(assumed).confirmed, true);
 
-  // 路线 B 允许没有图片模型：此时用 make_cards 出信息卡，不能锁死保底路线。
-  const routeBWithoutImage = makeProject({
-    channel_status: "confirmed",
-    channels: { route: "B" },
-  });
-  roots.push(routeBWithoutImage);
-  const gateB = channelGate(routeBWithoutImage);
-  assert.equal(gateB.confirmed, true);
-  assert.deepEqual(gateB.missing, []);
-
-  // 路线 C 是实拍混剪，没有图片/视频模型档位，不能被误判缺模型。
+  // 7. 路线 C 是实拍混剪：只确认路线即可，不需要模型来源。
   const routeC = makeProject({
     channel_status: "confirmed",
-    channels: { route: "C" },
+    channels: {
+      status: "confirmed",
+      route: "C",
+      route_selection: { route: "C", source: "user" },
+    },
   });
   roots.push(routeC);
   const gateC = channelGate(routeC);
   assert.equal(gateC.confirmed, true);
   assert.deepEqual(gateC.missing, []);
+
+  // 8. 路线 C 缺路线来源时仍不算确认。
+  const routeCNoProof = makeProject({
+    channel_status: "confirmed",
+    channels: { status: "confirmed", route: "C" },
+  });
+  roots.push(routeCNoProof);
+  assert.equal(channelGate(routeCNoProof).confirmed, false);
+
+  // 9. 非法来源（写错值）不能当成确认。
+  const bogusSource = makeProject({
+    channel_status: "confirmed",
+    channels: {
+      route: "A",
+      status: "confirmed",
+      image_model: "a/b",
+      video_model: "c/d",
+      route_selection: { route: "A", source: "agent" },
+      model_selection: { source: "agent" },
+    },
+  });
+  roots.push(bogusSource);
+  assert.equal(routeSelectionOf({ channels: { route_selection: { source: "agent" } } }), null);
+  assert.equal(modelSelectionOf({ channels: { model_selection: { source: "agent" } } }), null);
+  assert.equal(channelGate(bogusSource).confirmed, false);
+
+  // 10. 小写/带空格的 route 与来源要能正常归一化。
+  const normalized = makeProject({
+    channel_status: "confirmed",
+    channels: {
+      route: " a ",
+      status: "confirmed",
+      image_model: "a/b",
+      video_model: "c/d",
+      route_selection: { source: "USER" },
+      model_selection: { source: "User" },
+    },
+  });
+  roots.push(normalized);
+  const normalizedGate = channelGate(normalized);
+  assert.equal(normalizedGate.route, "A");
+  assert.equal(normalizedGate.confirmed, true);
+  assert.deepEqual(normalizedGate.missing, []);
+
+  // 11. 路线 B 允许没有图片模型（信息卡保底），只要路线与模型来源齐全。
+  const routeBWithoutImage = makeProject({
+    channel_status: "confirmed",
+    channels: {
+      route: "B",
+      status: "confirmed",
+      route_selection: { route: "B", source: "user" },
+      model_selection: { source: "user" },
+    },
+  });
+  roots.push(routeBWithoutImage);
+  const gateB = channelGate(routeBWithoutImage);
+  assert.equal(gateB.confirmed, true);
+  assert.deepEqual(gateB.missing, []);
 
   console.log("channel-gate.test：全部通过");
 } finally {

@@ -31,7 +31,7 @@ Windows 上下载或导出的中文小说常是 GBK/GB18030。`plan_adaptation.m
 
 1. 读用户原始材料，逐项标注 `已知事实`、`用户偏好`、`缺失信息`。
 2. 运行 `new_project.mjs` 输出立项确认卡，把九项创作输入原样给用户。
-2b（阶段 0.5）. 规格确认后跑 `plan_channels.mjs`：从 Toonflow 读真实可用的图片/视频模型，把 `00_producer/channel-plan.md` 给用户选定路线 A/B/C 与模型，写回 `project.json` 的 `channels`。此步不发起生成、不计费；会在目标画布临时创建两个预检节点后删除，缺画布时会新建。Toonflow 不可用时，只有用户明确同意，才用 `--route B/C --force` 记录保底。详见 [00-channels](00-channels.md)。
+2b（阶段 0.5）. 规格确认后跑 `plan_channels.mjs`：从 Toonflow 读真实可用的图片/视频模型，把 `00_producer/channel-plan.md` 给用户选定路线 A/B/C 与模型。**分两步，各自确认**：先只让用户选路线（`--route A|B|C --from-user`，写 `channels.route_selection`，状态停在 `partial`），再让用户选模型（`--image-model` / `--video-model` 等，写 `channels.model_selection`，状态才升到 `confirmed`）。两步都必须带用户来源：用户选的用 `--from-user`，只有用户明确说“你定”才用 `--assume`；缺来源时脚本拒绝写回，防止 Agent 自选冒充用户确认。路线 C 只确认路线即可。此步不发起生成、不计费；会在目标画布临时创建两个预检节点后删除，缺画布时会新建。Toonflow 不可用时，只有用户明确同意，才用 `--route B/C --force` 记录保底。详见 [00-channels](00-channels.md)。
 2c（阶段 0.6）. 渠道后运行 `pick_style.mjs --project <项目>`，把 3 条导演风格候选（按剧本的题材/受众/画风匹配排序）交给用户。用户选定后写 `03_direction/style-choice.json`；未确认不能给分镜盖章或进入下游。**风格不能由 Agent 默认**：用户挑选或指定风格 ID 后加 `--from-user` 记录来源，只有用户明确说“你定”才用 `--assume`；缺 `--from-user` 时脚本会拒绝写确认记录。想换方向先 `--search <关键词>`，不自由编造风格 ID。
 3. 拿到答复后写 `--brief` 回填；用户说“你定”才用 `--assume`。不把“我猜的”写成“用户确认的”。
 4. `project.json` 的 `brief_status` 为 `pending` 时停在阶段 0，不进入故事、剧本、生图。

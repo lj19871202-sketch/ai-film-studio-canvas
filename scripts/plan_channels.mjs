@@ -43,6 +43,8 @@ if (args.help && !args.project) {
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段的长度，默认 3（与 toonflow_bridge 同参数）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
+  --from-user              证明路线/模型是用户选的；缺它（也没 --assume）时拒绝写确认记录
+  --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
   --provider <id>          只看某个供应商
   --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
   --json                   终端只输出 channel-plan.json`);
@@ -64,12 +66,15 @@ if (!args.project || !fs.existsSync(project)) {
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段的长度，默认 3（与 toonflow_bridge 同参数）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
+  --from-user              证明路线/模型是用户选的；缺它（也没 --assume）时拒绝写确认记录
+  --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
   --provider <id>          只看某个供应商
   --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
   --json                   终端只输出 channel-plan.json
 
-不带选择参数时只做预检并输出选择卡；带 --route/--image-model/--video-model 时写回
-project.json 的 channels 与 production_profile，后续剧本、分镜和生成脚本直接复用。`);
+不带选择参数时只做预检并输出选择卡；带 --route 只记录“用户已选路线”，
+带 --image-model/--video-model 再记录“用户已选模型”。两步都拿到用户来源后
+才写 channel_status=confirmed，后续剧本、分镜和生成脚本直接复用。`);
   process.exit(1);
 }
 
@@ -454,22 +459,26 @@ const selectedVideoRef2va = chooseModel(
   videoRef2vaArg,
   "--video-model-ref2va",
 );
-const previousImage = previousPlan?.image?.selected
+// 旧预检里的 selected / production_profile 只有在“渠道确已由用户确认”时
+// 才能沿用。未确认项目重跑预检时，它们是上一次 Agent 的提案，不能变成
+// 既有选择，否则下游会把提案当确认结果回填。
+const priorConfirmed = channelConfirmed(config);
+const previousImage = priorConfirmed && previousPlan?.image?.selected
   ? imageModels.find((item) => item.spec === previousPlan.image.selected)
   : null;
-const previousVideo = previousPlan?.video?.selected
+const previousVideo = priorConfirmed && previousPlan?.video?.selected
   ? videoModels.find((item) => item.spec === previousPlan.video.selected)
   : null;
-const previousVideoFl2va = previousPlan?.video?.selected_fl2va
+const previousVideoFl2va = priorConfirmed && previousPlan?.video?.selected_fl2va
   ? videoModels.find((item) => item.spec === previousPlan.video.selected_fl2va)
   : previousVideo;
-const previousVideoRef2va = previousPlan?.video?.selected_ref2va
+const previousVideoRef2va = priorConfirmed && previousPlan?.video?.selected_ref2va
   ? videoModels.find((item) => item.spec === previousPlan.video.selected_ref2va)
   : previousVideo;
-const configuredVideoFl2va = config.channels?.video_model_fl2va
+const configuredVideoFl2va = priorConfirmed && config.channels?.video_model_fl2va
   ? videoModels.find((item) => item.spec === config.channels.video_model_fl2va)
   : null;
-const configuredVideoRef2va = config.channels?.video_model_ref2va
+const configuredVideoRef2va = priorConfirmed && config.channels?.video_model_ref2va
   ? videoModels.find((item) => item.spec === config.channels.video_model_ref2va)
   : null;
 const effectiveVideoFl2va =
@@ -570,15 +579,47 @@ const resolutionArg =
     .filter(Boolean)
     .at(-1) ||
   config.resolution || config.channels?.resolution || null;
-const needsWrite = Boolean(
-  routeArg ||
-    selectedImage ||
-    selectedVideo ||
-    selectedVideoFl2va ||
-    selectedVideoRef2va ||
-    args["segment-link"],
+const selectsModels = Boolean(
+  selectedImage || selectedVideo || selectedVideoFl2va || selectedVideoRef2va,
 );
+const needsWrite = Boolean(routeArg || selectsModels || args["segment-link"]);
 const now = new Date().toISOString();
+
+// 路线与模型是两个独立的用户闸门：选路线不等于选模型。
+// 没有 --from-user / --assume 证明来源时拒绝写确认记录，避免 Agent
+// 自己挑一套渠道再标成“用户已确认”。旧项目只有 route 字段、没有来源时，
+// channelConfirmed() 会把它们判成未确认，必须重新走一次闸门。
+const proofSource =
+  args["from-user"] === true || args["user-chose"] === true
+    ? "user"
+    : args.assume === true
+      ? "assumed"
+      : null;
+function priorSource(value) {
+  const source = String(value?.source || "").trim().toLowerCase();
+  return source === "user" || source === "assumed" ? source : null;
+}
+const previousRouteSelection = config.channels?.route_selection || null;
+const previousModelSelection = config.channels?.model_selection || null;
+const routeSelectionSource = proofSource || priorSource(previousRouteSelection);
+const modelSelectionSource = proofSource || priorSource(previousModelSelection);
+if (needsWrite) {
+  const missingProof = [];
+  if ((routeArg || args["segment-link"]) && !routeSelectionSource) {
+    missingProof.push("路线选择来源");
+  }
+  if (selectsModels && !modelSelectionSource) {
+    missingProof.push("模型选择来源");
+  }
+  if (missingProof.length) {
+    console.error(
+      `拒绝写回渠道：缺少${missingProof.join("、")}。\n` +
+        "先让用户选路线与模型，再用 --from-user 写回；\n" +
+        "只有用户明确说“你定”才用 --assume。不带这两个参数时只做预检，不改项目。",
+    );
+    process.exit(1);
+  }
+}
 const productionProfile = effectiveRoute
   ? buildProductionProfile({
       route: effectiveRoute,
@@ -591,7 +632,9 @@ const productionProfile = effectiveRoute
       generatedAt: now,
       referenceVideoMaxSeconds: ref2vaTailSeconds,
     })
-  : previousPlan?.production_profile || config.production_profile || null;
+  : priorConfirmed
+    ? previousPlan?.production_profile || config.production_profile || null
+    : null;
 
 // 已确认渠道可能在 Toonflow 升级、供应商下线或插件重装后消失。
 // 只在本次没有重新选模型时检查，避免用旧配置干扰一次显式换模型。
@@ -765,7 +808,7 @@ if (connectionError && needsWrite && !args.force) {
   process.exit(1);
 }
 
-if (routeArg === "A") {
+if (routeArg === "A" && selectsModels) {
   const videoReadyForRoute = wantsMixed
     ? effectiveVideoFl2va?.selectable && effectiveVideoRef2va?.selectable
     : effectiveVideo?.selectable;
@@ -780,6 +823,12 @@ if (routeArg === "A") {
     process.exit(1);
   }
 }
+if (routeArg === "A" && !selectsModels) {
+  console.warn(
+    "已记录路线 A，但还没选模型：媒体生成前必须再让用户选定图片模型与视频模型，\n" +
+      "否则 channel_status 停在 partial，分镜脚本不会放行。",
+  );
+}
 if (routeArg === "B" && !effectiveImage && imageReady) {
   console.warn(
     "路线 B 未选图片模型：将退回 make_cards.mjs 信息卡，不是写实首帧。" +
@@ -791,35 +840,69 @@ if (routeArg === "B" && !imageReady) {
 }
 if (routeArg === "C") console.warn("路线 C 需要用户提供实拍素材；请在分镜/素材目录里落实后再渲染。");
 
-const onlySegmentLink =
-  Boolean(args["segment-link"]) &&
-  !routeArg &&
-  !selectedImage &&
-  !selectedVideo &&
-  !selectedVideoFl2va &&
-  !selectedVideoRef2va;
 // 只要本次不换模型、原渠道本次预检仍可用，就不能因为“没带 --route”把
 // 已确认状态降级；否则同一次预检会改坏 project.json，下游以为模型没选。
+// 这里只认“带用户来源”的确认：旧项目无来源时不会被当成已确认。
 const keepsConfirmed =
-  !routeArg &&
-  !selectedImage &&
-  !selectedVideo &&
-  !selectedVideoFl2va &&
-  !selectedVideoRef2va &&
-  channelConfirmed(config) &&
-  staleChannels.length === 0;
-const nextChannelStatus = routeArg || keepsConfirmed ? "confirmed" : "pending";
-let status = "pending";
-if (needsWrite) {
-  status = routeArg
+  !needsWrite && channelConfirmed(config) && staleChannels.length === 0;
+
+const routeSelection = routeArg
+  ? {
+      route: effectiveRoute,
+      source: routeSelectionSource || "unconfirmed",
+      decided_at: now,
+      ...(args.note ? { note: String(args.note) } : {}),
+    }
+  : previousRouteSelection;
+// effectiveVideo / effectiveVideoFl2va / effectiveVideoRef2va 已按衔接方式
+// 解析出真正要用的槽位：ref2va 只占 ref2va 槽，mixed 同时占两个槽。
+// 这里直接看解析结果，避免只传 --video-model-ref2va 时被判成“没选模型”。
+const modelsComplete =
+  effectiveRoute === "A"
+    ? Boolean(
+        effectiveImage &&
+          (wantsMixed
+            ? effectiveVideoFl2va && effectiveVideoRef2va
+            : effectiveVideo),
+      )
+    : effectiveRoute === "B" || effectiveRoute === "C";
+const modelSelection =
+  selectsModels && effectiveRoute && effectiveRoute !== "C"
+    ? {
+        source: modelSelectionSource || "unconfirmed",
+        decided_at: now,
+        image_model: selectedImage?.spec || confirmedImageSpec || null,
+        // ref2va 槽位是从 --video-model-ref2va 选进来的，selectedVideo 为空；
+        // 这里记 effectiveVideo（已按衔接方式解析）才是真正选中的模型。
+        video_model: wantsMixed ? null : effectiveVideo?.spec || null,
+        video_model_fl2va: wantsMixed
+          ? selectedVideoFl2va?.spec || confirmedVideoFl2vaSpec || null
+          : null,
+        video_model_ref2va: wantsMixed
+          ? selectedVideoRef2va?.spec || confirmedVideoRef2vaSpec || null
+          : null,
+        ...(args.note ? { note: String(args.note) } : {}),
+      }
+    : previousModelSelection;
+const routeGateReady =
+  Boolean(effectiveRoute) && Boolean(priorSource(routeSelection));
+const modelGateReady =
+  effectiveRoute === "C" ||
+  Boolean(modelsComplete && priorSource(modelSelection));
+const fullConfirmed =
+  routeGateReady && modelGateReady && staleChannels.length === 0;
+const nextChannelStatus =
+  keepsConfirmed || fullConfirmed
     ? "confirmed"
-    : onlySegmentLink
-      ? nextChannelStatus
-      : "partial";
-}
+    : routeGateReady || routeSelection
+      ? "partial"
+      : "pending";
+let status = "pending";
+if (needsWrite) status = nextChannelStatus === "confirmed" ? "confirmed" : "partial";
+if (!needsWrite && keepsConfirmed) status = "confirmed";
 // 显式重选模型时，旧的失效渠道不再阻止本轮写回；但预检本身的阻塞项
 // 仍保留在 blockers 里，避免把“已换模型”误报成“连接失败”。
-if (needsWrite && (selectedImage || selectedVideo)) {
+if (needsWrite && selectsModels) {
   const onlyStale = blockers.every((item) => item.startsWith("已确认渠道失效："));
   if (onlyStale) blockers.length = 0;
 } else if (staleChannels.length) {
@@ -840,6 +923,8 @@ const plan = {
   connection_error: connectionError,
   suggested_route: suggestedRoute,
   route: effectiveRoute,
+  route_selection: routeSelection,
+  model_selection: modelSelection,
   image: {
     selected: effectiveImage?.spec || confirmedImageSpec || null,
     models: imageModels,
@@ -1012,6 +1097,8 @@ const md = `# 输出渠道预检
     ? `FL2VA=${plan.video.selected_fl2va || "未选"}；Ref2VA=${plan.video.selected_ref2va || "未选"}`
     : plan.video.selected || "未选"
 }
+- 路线确认：${plan.route_selection ? `已确认（来源：${plan.route_selection.source}）` : "未确认"}
+- 模型确认：${plan.model_selection ? `已确认（来源：${plan.model_selection.source}）` : "未确认"}
 - 制作约束：${profileText(productionProfile)}
 
 ## 图片模型
@@ -1026,27 +1113,34 @@ ${blockers.length ? blockers.map((item) => `- ${item}`).join("\n") : "- 无"}
 
 ## 回填命令
 
+路线与模型要分两步，且每一步都必须带上用户来源（\`--from-user\`）。
+只有用户明确说“你定”时改用 \`--assume\`。
+只带 \`--route\` 只写“已选路线”，此时 \`channel_status=partial\`，还不能写分镜。
+
 \`\`\`powershell
-# 路线 A：图生视频
-node scripts/plan_channels.mjs --project "${project}" --route A \`
+# 第一步：只记录用户选定的路线
+node scripts/plan_channels.mjs --project "${project}" --route A --from-user
+
+# 第二步（路线 A）：用户选定图片模型与视频模型后再写回
+node scripts/plan_channels.mjs --project "${project}" --route A --from-user \`
   --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"
 
 # 路线 A · 独立 Ref2VA：各镜独立生成，上一镜尾段作为视频参考
-node scripts/plan_channels.mjs --project "${project}" --route A --segment-link ref2va \`
+node scripts/plan_channels.mjs --project "${project}" --route A --segment-link ref2va --from-user \`
   --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<Ref2VA 视频模型>"
 
 # 路线 A · FL2VA + Ref2VA 按镜头混排：两个视频槽位分别选定
-node scripts/plan_channels.mjs --project "${project}" --route A --segment-link mixed \`
+node scripts/plan_channels.mjs --project "${project}" --route A --segment-link mixed --from-user \`
   --image-model "<供应商>/<图片模型>" \`
   --video-model-fl2va "<供应商>/<FL2VA 视频模型>" \`
   --video-model-ref2va "<供应商>/<Ref2VA 视频模型>"
 
 # 路线 B：首帧 + 运镜（无视频模型也能出片）
-node scripts/plan_channels.mjs --project "${project}" --route B \`
+node scripts/plan_channels.mjs --project "${project}" --route B --from-user \`
   --image-model "<供应商>/<图片模型>"
 
-# 路线 C：实拍混剪
-node scripts/plan_channels.mjs --project "${project}" --route C --force
+# 路线 C：实拍混剪（只确认路线即可，不需要模型）
+node scripts/plan_channels.mjs --project "${project}" --route C --from-user --force
 \`\`\`
 `;
 ensureDir(path.dirname(planMdFile));
@@ -1066,6 +1160,8 @@ if (needsWrite) {
     canvas: canvasName,
     checked_at: now,
     connection_error: connectionError,
+    ...(routeSelection ? { route_selection: routeSelection } : {}),
+    ...(modelSelection ? { model_selection: modelSelection } : {}),
   };
   writeJson(projectFile, {
     ...config,
@@ -1103,16 +1199,19 @@ if (args.json) {
   console.log(`\n选择卡：${planMdFile}`);
   if (!needsWrite) {
     console.log(
-      `\n选定后回填：node scripts/plan_channels.mjs --project "${project}" ` +
-        '--route A --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"',
+      `\n第一步（选路线）：node scripts/plan_channels.mjs --project "${project}" --route A --from-user\n` +
+        "第二步（选模型）：再加 --image-model/--video-model 写回；两步都要用户来源。",
     );
-    console.log("路线 B 可省略 --video-model；Toonflow 不可用时加 --force 记录保底路线。");
+    console.log("路线 B 可省略 --video-model；路线 C 只确认路线。Toonflow 不可用时加 --force 记录保底路线。");
   } else {
     console.log(`\n已写回：${projectFile}`);
     if (connectionError) {
       console.log("已记录保底路线，但 Toonflow 未连接；恢复后请重跑预检补模型。");
-    } else if (!plan.image.selected && !plan.video.selected) {
-      console.log("已记录路线，但还没有选定模型；生成前请补预检。");
+    } else if (nextChannelStatus !== "confirmed") {
+      console.log(
+        "已记录用户来源，但路线或模型还没选全：channel_status 停在 partial，\n" +
+          "写分镜前必须补选模型（图片模型 + 视频模型），让状态变成 confirmed。",
+      );
     } else {
       console.log("后续生成可直接复用已确认的图片/视频模型。");
     }

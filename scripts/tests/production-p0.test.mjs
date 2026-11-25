@@ -33,6 +33,8 @@ function makeProject(route = "A") {
       route,
       image_model: "image/test",
       video_model: route === "A" ? "video/test" : null,
+      route_selection: { route, source: "user", decided_at: "2026-11-01T00:00:00.000Z" },
+      model_selection: { source: "user", decided_at: "2026-11-01T00:00:00.000Z" },
     },
   };
   write(root, "00_producer/project.json", config);

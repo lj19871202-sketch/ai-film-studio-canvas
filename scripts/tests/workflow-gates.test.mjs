@@ -147,7 +147,11 @@ try {
   const routeCConfig = {
     ...routeC.config,
     channel_status: "confirmed",
-    channels: { route: "C", status: "confirmed" },
+    channels: {
+      route: "C",
+      status: "confirmed",
+      route_selection: { route: "C", source: "user", decided_at: "2026-11-01T00:00:00.000Z" },
+    },
     production_profile: { route: "C", segment_link_mode: "parallel" },
   };
   write(routeC.root, "00_producer/project.json", routeCConfig);

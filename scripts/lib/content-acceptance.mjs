@@ -77,6 +77,8 @@ export function contentAcceptanceProblems(project, options) {
   for (const [id, label] of CONTENT_REVIEW_ITEMS) {
     if (checks[id]?.status !== "pass") {
       problems.push(`${label}：${checks[id]?.status || "pending"}`);
+    } else if (!String(checks[id]?.note || "").trim() || !checks[id]?.checked_at) {
+      problems.push(`${label}：缺少本次人工验收说明或确认时间。`);
     }
   }
   return problems;

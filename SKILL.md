@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在 Toonflow 单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。用户要求在 Toonflow 画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.2.3"
+  version: "1.3.0"
   displayName: AI 影视工作室（Toonflow 单画布全链路）
 ---
 
@@ -37,7 +37,11 @@ metadata:
 
 ## 与旧技能的差别
 
-`ai-film-studio` 的旧桥接每阶段建立独立连接并重复读取状态。本技能通过 `canvas_workflow.mjs` 启动本地共享会话，子进程复用同一个 MCP 客户端；`canvas-runtime.json` 只保存阶段指纹和画布绑定。模型清单只在当前进程内缓存，不跨机器、跨进程复用，未变化且产物齐全的阶段可跳过。
+`ai-film-studio` 的旧桥接每阶段建立独立连接并重复读取状态。本技能通过 `canvas_workflow.mjs` 启动本地共享会话，子进程复用同一个 MCP 客户端；`canvas-runtime.json` 只保存画布绑定与底层任务缓存。模型清单只在当前进程内缓存，不跨机器、跨进程复用。
+
+`00_producer/canvas-workflow.json` 是唯一的 13 阶段状态台账，依次为 `intake → spec → channels → style → script → storyboard → canvas → assets → frames → videos → render → review → publish`。每次只执行第一个未通过阶段；未通过前置时退出码 2，不能用 `--prepare`、`--deliver` 或 `--stage` 越级。`pending/running/failed/awaiting_approval/stale/passed/blocked` 分别表达未开始、执行中、失败、待人工、已失效、通过和被前置阻断。旧版 `canvas-runtime.json` 中的 `publish/deliver=passed` 不会升级为本流程通过。
+
+**文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；内容验收仍为 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
 
 同一画布的现有创作/生成节点由原技能的成熟脚本创建和维护；新增的 `canvas_hub.mjs --sync-delivery` 将配音与成片镜像到同一画布。它们共享连接，不是第二条独立工作流。
 
@@ -53,6 +57,8 @@ metadata:
 
 画幅与分辨率是两次独立选择：**先只选比例，再按已选比例选择 720P / 1080P / 2K**。平台只建议比例，不代替用户确认，也不自动决定分辨率。映射统一取长边 1280 / 1920 / 2560，例如 `9:16 + 1080P = 1080×1920`、`4:5 + 720P = 1024×1280`。已确认规格进入渠道封印，并约束分镜、首帧与视频提示词、模型节点、时间线和 QC。
 
+制作路线与模型同样是两次独立确认，且**必须在写分镜之前完成**：先让用户从 A 图生视频 / B 首帧运镜 / C 实拍混剪里选路线（`plan_channels.mjs --route <A|B|C> --from-user`，只写 `channels.route_selection`，状态停在 `partial`）；若用户选 A，脚本会读一遍 Toonflow 真实可用模型给出推荐，但也允许用户手动指定；用户确认图片/视频模型与衔接方式后，再用 `--from-user` 写 `channels.model_selection`，状态才升到 `confirmed`。没有用户来源（`--from-user` 或用户明确说“你定”后的 `--assume`）时脚本拒绝写回；旧项目里没有来源的 `channel_status: confirmed` 会被判为未确认，必须重走一次闸门。先写分镜再把模型标成 confirmed 一律视为跳过闸门。
+
 ```powershell
 $s = Join-Path $PSScriptRoot "scripts" # 或直接填写新环境中的 <技能目录>\scripts
 $p = Join-Path (Get-Location) "outputs\片名"
@@ -65,7 +71,11 @@ node $s/plan_output_spec.mjs --project $p --ratio 9:16 --ratio-only
 # 第二次单独选分辨率，完成规格确认。
 node $s/plan_output_spec.mjs --project $p --ratio 9:16 --resolution 1080P
 node $s/plan_channels.mjs --project $p
-# 用户选路线与模型后，用 plan_channels.mjs 的确认参数写回。
+# 第一步：只记录用户选定的路线（此时状态停在 partial）
+node $s/plan_channels.mjs --project $p --route A --from-user
+# 第二步：用户选定模型后再写回，状态才升到 confirmed
+node $s/plan_channels.mjs --project $p --route A --from-user `
+  --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"
 node $s/pick_style.mjs --project $p
 # 用户选风格后：pick_style.mjs --show <ID> --apply $p --from-user
 # 用户说“你定”才：pick_style.mjs --project $p --assume
@@ -80,10 +90,13 @@ node $s/plan_structure.mjs --project $p --require
 node $s/check_dialogue_fidelity.mjs --project $p
 node $s/plan_shot_prompts.mjs --project $p
 node $s/plan_continuity.mjs --project $p
-node $s/canvas_workflow.mjs --project $p
+# 每次只推进当前阶段；人工选择后明确留痕。
+node $s/canvas_workflow.mjs --project $p --stage intake
+node $s/canvas_workflow.mjs --project $p --approve intake --note "用户已确认九项、时长/集数及改编范围"
+node $s/canvas_workflow.mjs --project $p --check
 ```
 
-最后一条命令建立/复用单画布与运行状态节点，不生成媒体。`sync_canvas.mjs --push` 发布创作节点；画布改 `BOARD` 后先 `--pull`，重跑两道分镜审计与封印，再允许生成。
+规格、渠道、风格分别用 `--stage spec|channels|style` 检查，再以 `--approve <同名阶段> --note "<用户选择依据>"` 留痕；`script`、`storyboard` 必须通过当前报告校验后才进入画布。`--stage canvas` 建立/复用单画布并发布创作节点，不生成媒体。画布改 `BOARD` 后先 `--pull`，重跑两道分镜审计与封印，再允许生成。
 
 ### 2. 资产与首帧
 
@@ -95,6 +108,9 @@ node $s/canvas_workflow.mjs --project $p --prepare
 
 # 用户确认本批付费后执行
 node $s/canvas_workflow.mjs --project $p --prepare --allow-paid --budget-note "master、资产板与首帧，已获本批授权"
+# 资产与首帧分别看图、分别审批；没有 MUST-HIT 的镜头也不能免除整体首帧审批。
+node $s/canvas_workflow.mjs --project $p --approve assets --note "已核对当前角色、道具、场景与参考绑定"
+node $s/canvas_workflow.mjs --project $p --approve frames --note "已逐张核对当前全部首帧与分镜动作"
 ```
 
 使用 `make_review_sheets.mjs` 的联系表审查，`audit_must_hit.mjs` 记录结果；看图预算沿用 [references/visual-review-budget.md](references/visual-review-budget.md)。失败后先读 `asset-tasks.json` / `video-tasks.json`，只修复失败项。
@@ -109,8 +125,13 @@ node $s/toonflow_bridge.mjs --project $p --handle 1 --dry-run-config
 # 实际视频生成仅在用户明确授权后：
 node $s/canvas_workflow.mjs --project $p --prepare --generate-video --allow-paid --budget-note "视频生成批次与额度已确认"
 
-# 使用共享运行时渲染、QC，并把配音/成片发布到同画布。
-node $s/canvas_workflow.mjs --project $p --deliver
+# 视频、渲染、内容验收、发布逐阶段推进。
+node $s/canvas_workflow.mjs --project $p --stage videos --allow-paid --budget-note "视频生成批次与额度已确认"
+node $s/canvas_workflow.mjs --project $p --stage render
+node $s/canvas_workflow.mjs --project $p --stage review
+# review_content.mjs 逐项标记后，登记本阶段人工验收。
+node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看片，七项验收与接缝证据已逐项复核"
+node $s/canvas_workflow.mjs --project $p --stage publish
 ```
 
 渲染后继续接缝审计、联系表检查、冷观众四问、静音观看和物理/说话人复核。`auto_film.mjs` 在验收待完成时保留成片并停止发布步骤；按原技能记录验收结论后，重跑 `--deliver` 完成发布包。七项内容验收及接缝证据齐全前不生成发布包与衍生版本。90 秒亮点和预告只从主片已有时间线二次剪辑，不重新生成。
@@ -119,10 +140,12 @@ node $s/canvas_workflow.mjs --project $p --deliver
 
 | 命令 | 用途 | 副作用 |
 | --- | --- | --- |
-| `canvas_workflow.mjs --project <项目>` | 建立单画布、共享会话、状态节点 | 只创建/更新画布，不生成 |
-| `canvas_workflow.mjs --prepare` | 创作同步、资产、首帧及可选视频链 | 仅显式 `--allow-paid` 才生成 |
-| `canvas_workflow.mjs --deliver` | 时间线、配音、渲染、QC、交付上画布 | 本机处理，非付费生成 |
-| `canvas_workflow.mjs --check` | 查看画布绑定与阶段状态 | 只读 |
+| `canvas_workflow.mjs --project <项目>` | 只推进第一个未通过阶段 | 人工阶段会停下等待确认 |
+| `canvas_workflow.mjs --stage <阶段>` | 执行指定阶段，仍校验全部前置 | 重跑会使下游旧通过失效 |
+| `canvas_workflow.mjs --approve <阶段> --note <说明>` | 给已执行的人工阶段登记通过 | 空说明、未执行或对象已变化均拒绝 |
+| `canvas_workflow.mjs --prepare` | `canvas → assets → frames` 阶段别名 | 不绕过依赖；生成需 `--allow-paid` |
+| `canvas_workflow.mjs --deliver` | `render → review → publish` 阶段别名 | 待内容验收即停止，不自动发布 |
+| `canvas_workflow.mjs --check` | 查看 13 阶段、当前下一歩与失效原因 | 只读，不启动 Toonflow 会话 |
 | `canvas_hub.mjs --sync-delivery` | 把配音、成片建立为同画布节点 | 镜像媒体路径，不上传 Base64 |
 
 ## 运行边界

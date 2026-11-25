@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { WorkflowState, WORKFLOW_STAGES, stageProblems } from "../lib/workflow-state.mjs";
+import { digest } from "../lib/canvas-runtime.mjs";
+
+const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-state-"));
+const write = (relative, value) => {
+  const file = path.join(root, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
+};
+const run = (extra) => spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", root, ...extra], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
+
+assert.equal(WORKFLOW_STAGES.length, 13);
+assert.equal(new WorkflowState(root).inspect().next, "intake");
+assert.throws(() => new WorkflowState(root).assertReady("publish"), /前置阶段 intake 未通过/);
+const skipped = run(["--stage", "publish"]);
+assert.equal(skipped.status, 2, skipped.stderr);
+assert.equal(fs.existsSync(path.join(root, "00_producer/.canvas-runtime-descriptor.json")), false, "越级不能启动共享会话或写运行描述");
+
+write("00_producer/project.json", {
+  brief_status: "confirmed", field_sources: { genre: "user", duration: "user" },
+  input_mode: "auto", episodes: 1, episodes_source: "user", channels: { route: "C", status: "confirmed" },
+});
+const intake = new WorkflowState(root);
+intake.start("intake");
+intake.finish("intake", "awaiting_approval");
+assert.throws(() => intake.approve("intake", "  "), /必须填写 --note/);
+intake.approve("intake", "用户已在对话确认九项与单集时长");
+assert.equal(intake.inspect().stages.intake.status, "passed");
+assert.throws(() => intake.approve("publish", "越级"), /前置阶段|不是人工确认/);
+
+const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-legacy-"));
+fs.mkdirSync(path.join(legacyRoot, "00_producer"), { recursive: true });
+fs.writeFileSync(path.join(legacyRoot, "00_producer/canvas-workflow.json"), JSON.stringify({ version: 2, stages: { publish: { status: "passed" }, deliver: { status: "passed" } } }));
+const legacy = new WorkflowState(legacyRoot);
+assert.equal(legacy.inspect().next, "intake");
+assert.equal(legacy.inspect().stages.publish.status, "blocked");
+
+const ordered = new WorkflowState(root);
+for (const definition of WORKFLOW_STAGES) {
+  ordered.state.stages[definition.id] = { status: "passed", input_sha256: "old" };
+}
+ordered.save();
+const stale = ordered.inspect();
+assert.equal(stale.stages.intake.status, "stale");
+assert.equal(stale.stages.spec.status, "blocked");
+assert.equal(stale.stages.publish.status, "blocked");
+
+const chainRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-chain-"));
+const chain = new WorkflowState(chainRoot);
+for (const definition of WORKFLOW_STAGES) {
+  chain.start(definition.id);
+  chain.finish(definition.id, "passed", definition.manual ? { approval: { note: "已确认" } } : {});
+}
+assert.equal(chain.inspect().next, null);
+const previousFrames = chain.state.stages.frames;
+chain.start("frames");
+chain.finish("frames", "awaiting_approval");
+assert.equal(chain.inspect().stages.videos.status, "blocked");
+chain.state.stages.frames = previousFrames;
+chain.state.stages.frames.finished_at = new Date(Date.now() + 1000).toISOString();
+assert.equal(chain.inspect().stages.videos.status, "stale", "上游重新执行后，下游旧通过必须失效");
+
+write("00_producer/project.json", {
+  brief_status: "confirmed", field_sources: { genre: "user", duration: "user" },
+  input_mode: "auto", episodes: 1, episodes_source: "user", aspect: "9:16", resolution: "720P",
+  width: 720, height: 1280, output_spec_status: "confirmed", channels: { route: "A", status: "confirmed" },
+});
+write("02_script/script.json", { lines: [] });
+write("04_storyboard/storyboard.json", { shots: [{ shot_id: "S001" }, { shot_id: "S002", must_hit: ["动作完整"] }] });
+write("05_assets/frames/S001.png", "frame-one");
+write("05_assets/frames/S002.png", "frame-two");
+write("04_storyboard/must-hit.json", { shots: [
+  { shot_id: "S001", status: "no-checklist", visual_file: "05_assets/frames/S001.png", visual_sha256: digest("frame-one") },
+  { shot_id: "S002", status: "pass", visual_file: "05_assets/frames/S002.png", visual_sha256: digest("frame-two") },
+] });
+assert.ok(stageProblems(root, "frames", { approval: true }).some((item) => item.includes("人工通过记录")), "无 MUST-HIT 的镜头也不能免除整体首帧审批");
+const noExecution = run(["--approve", "frames", "--note", "两张首帧已逐张查看"]);
+assert.equal(noExecution.status, 2, noExecution.stderr);
+const frames = new WorkflowState(root);
+for (const id of ["intake", "spec", "channels", "style", "script", "storyboard", "canvas", "assets"]) {
+  frames.start(id);
+  frames.finish(id, "passed", { approval: { note: "测试前序确认" } });
+}
+frames.start("frames");
+frames.finish("frames", "awaiting_approval");
+frames.save();
+const approved = run(["--approve", "frames", "--note", "两张首帧已逐张查看，主体与动作符合分镜"]);
+assert.equal(approved.status, 0, approved.stderr);
+assert.equal(stageProblems(root, "frames", { approval: true }).length, 0);
+write("05_assets/frames/S001.png", "changed-frame");
+assert.ok(stageProblems(root, "frames", { approval: true }).some((item) => item.includes("S001")));
+assert.equal(new WorkflowState(root).inspect().stages.frames.status, "stale");
+
+write("00_producer/project.json", { channels: { route: "B" } });
+assert.ok(stageProblems(root, "videos").some((item) => item.includes("路线 B")), "路线 B 缺样张不能进入渲染");
+
+for (const relative of ["04_storyboard/storyboard.json", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json"]) write(relative, relative.endsWith(".mp4") ? "film-v1" : { shots: [{ shot_id: "S001" }] });
+write("07_delivery/content-acceptance.json", { checks: { cold_goal: { status: "pending" } } });
+assert.ok(stageProblems(root, "review").length > 0, "有文件不等于七项内容验收通过");
+write("07_delivery/film.mp4", "film-v2");
+assert.ok(stageProblems(root, "review").some((item) => item.includes("过期") || item.includes("不匹配")));
+console.log("canvas-workflow：顺序、执行留痕、独立人工审批、变更失效与旧状态隔离均通过");

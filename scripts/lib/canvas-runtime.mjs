@@ -7,7 +7,7 @@ import { createClient } from "./toonflow-mcp.mjs";
 import { startSharedCanvasServer } from "./canvas-session.mjs";
 
 export const digest = (value) => crypto.createHash("sha256")
-  .update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
+  .update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
 
 export function readJson(file, fallback = null) {
   try { return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); }

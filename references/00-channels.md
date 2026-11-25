@@ -30,20 +30,35 @@ $project = "outputs/20261112-片名"
 # 预检：列出图片/视频模型与可用状态
 node "$skill/scripts/plan_channels.mjs" --project $project
 
-# 路线 A：图生视频
-node "$skill/scripts/plan_channels.mjs" --project $project --route A `
+# 第一步：只记录用户选定的路线
+node "$skill/scripts/plan_channels.mjs" --project $project --route A --from-user
+
+# 第二步（路线 A）：用户选定图片模型与视频模型后再写回
+node "$skill/scripts/plan_channels.mjs" --project $project --route A --from-user `
   --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"
 
 # 路线 B：首帧 + 运镜
-node "$skill/scripts/plan_channels.mjs" --project $project --route B `
+node "$skill/scripts/plan_channels.mjs" --project $project --route B --from-user `
   --image-model "<供应商>/<图片模型>"
 
-# 路线 C：实拍混剪
-node "$skill/scripts/plan_channels.mjs" --project $project --route C --force
+# 路线 C：实拍混剪（只确认路线，不需要模型）
+node "$skill/scripts/plan_channels.mjs" --project $project --route C --from-user --force
 
 # 只看某个供应商
 node "$skill/scripts/plan_channels.mjs" --project $project --provider "<供应商ID>"
 ```
+
+## 路线与模型是两个用户闸门
+
+选路线不等于选模型。`plan_channels.mjs` 把两者拆成两步，并且都要求来源证明：
+
+- **第一步只允许选路线**：`--route A|B|C` 必须配 `--from-user`（用户选的）或 `--assume`（用户明确说“你定”）。只带 `--route` 时只写 `channels.route_selection`，`channel_status` 停在 `partial`，不能写分镜。
+- **第二步才选模型**：`--image-model` / `--video-model` / `--video-model-fl2va` / `--video-model-ref2va` 同样要带来源证明，写 `channels.model_selection` 后才把 `channel_status` 置为 `confirmed`。
+- **路线 C 例外**：实拍混剪没有模型档位，只确认路线即可置为 `confirmed`。
+
+缺少 `--from-user` / `--assume` 时脚本直接拒绝写回，避免 Agent 自己挑一套渠道再标成“用户已确认”。早期版本只要带 `--route` 就写 `confirmed`，这类没有 `route_selection` / `model_selection` 来源的旧项目一律按未确认处理，下游 `sync_canvas` / `gen_assets` / `prepare_video_tasks` / `toonflow_bridge` / `auto_film` 会照常拦下，必须重新走一次用户闸门。
+
+命令只做预检、不写回时，不带这两个来源参数是正常的；只有要改 `project.json` 才强制要求来源。
 
 ## 可用状态
 
@@ -194,6 +209,18 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
     "video_model": null,
     "video_model_fl2va": "<供应商>/<FL2VA 模型>",
     "video_model_ref2va": "<供应商>/<Ref2VA 模型>",
+    "route_selection": {
+      "route": "A",
+      "source": "user",
+      "decided_at": "2026-11-15T00:00:00.000Z"
+    },
+    "model_selection": {
+      "source": "user",
+      "decided_at": "2026-11-15T00:05:00.000Z",
+      "image_model": "<供应商>/<图片模型>",
+      "video_model_fl2va": "<供应商>/<FL2VA 模型>",
+      "video_model_ref2va": "<供应商>/<Ref2VA 模型>"
+    },
     "resolution": "720P",
     "plan_file": "00_producer/channel-plan.json",
     "workspace": "toonflow",
