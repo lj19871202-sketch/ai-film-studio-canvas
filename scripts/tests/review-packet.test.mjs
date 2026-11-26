@@ -16,6 +16,8 @@ try {
   roots.push(root);
   const frames = path.join(root, "05_assets", "frames");
   fs.mkdirSync(frames, { recursive: true });
+  const formats = ["yuvj444p", "yuvj420p", "yuvj444p", "yuvj420p", "yuvj444p"];
+  const colors = ["ff0000", "00ff00", "0000ff", "ffff00", "00ffff"];
   for (let index = 1; index <= 5; index += 1) {
     const result = spawnSync(
       findFfmpeg(),
@@ -27,10 +29,12 @@ try {
         "-f",
         "lavfi",
         "-i",
-        `color=c=0x${String(index).repeat(6)}:s=160x120:d=1`,
+        `color=c=0x${colors[index - 1]}:s=160x120:d=1`,
         "-frames:v",
         "1",
-        path.join(frames, `S00${index}.png`),
+        "-pix_fmt",
+        formats[index - 1],
+        path.join(frames, `S00${index}.jpg`),
       ],
       { encoding: "utf8", windowsHide: true },
     );
@@ -73,6 +77,15 @@ try {
     [2, 2, 1],
   );
   assert.ok(fs.existsSync(path.join(root, "05_assets/review/ai/index.md")));
+
+  const sheet = path.join(root, "05_assets/review/ai/sheet-01.jpg");
+  const pixels = spawnSync(
+    findFfmpeg(),
+    ["-v", "error", "-i", sheet, "-vf", "scale=96:96,format=gray", "-f", "rawvideo", "-"],
+    { encoding: "buffer", windowsHide: true },
+  );
+  assert.equal(pixels.status, 0, String(pixels.stderr));
+  assert.ok(Math.max(...pixels.stdout) - Math.min(...pixels.stdout) > 20, "混合像素格式的联系表不能输出全黑");
 
   console.log("review-packet.test：全部通过");
 } finally {

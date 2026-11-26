@@ -13,6 +13,7 @@ import { contentAcceptanceProblems } from "./content-acceptance.mjs";
 import { findFrameFile } from "./timeline.mjs";
 import { sampleGateProblems } from "./route-b-sample.mjs";
 import { deliveryPlanOf } from "./delivery-plan.mjs";
+import { rightsGateProblems } from "./rights-gate.mjs";
 
 export const WORKFLOW_VERSION = 1;
 export const WORKFLOW_STAGES = [
@@ -197,6 +198,7 @@ export function stageProblems(project, id, { approval = false } = {}) {
       ...creationGateProblems(project, config).problems,
       ...storyboardContractProblems(board, config, project),
       ...directingGateProblems(project, shots).problems,
+      ...rightsGateProblems(project),
     ];
   }
   if (id === "canvas") {
@@ -208,10 +210,12 @@ export function stageProblems(project, id, { approval = false } = {}) {
     } catch (error) { return [error.message]; }
   }
   if (id === "assets") {
+    const rights = rightsGateProblems(project);
     if (route === "C") {
-      if (!approval) return [];
+      if (!approval) return rights;
       const record = readJson(file(project, "00_producer/asset-approval.json"));
-      return record?.subject_sha256 === stageFingerprint(project, id) && String(record.note || "").trim() && record.confirmed_at ? [] : ["缺少用户实拍素材来源与授权的人工确认。"];
+      const problems = record?.subject_sha256 === stageFingerprint(project, id) && String(record.note || "").trim() && record.confirmed_at ? [] : ["缺少用户实拍素材来源与授权的人工确认。"];
+      return [...rights, ...problems];
     }
     if (!readJson(file(project, "05_assets/asset-tasks.json"))) return ["缺少本阶段资产任务执行记录。"];
     if (!readJson(file(project, "05_assets/asset-manifest.json"))) return ["缺少资产清单，不能以免检方式通过资产验收。"];
@@ -221,7 +225,7 @@ export function stageProblems(project, id, { approval = false } = {}) {
       const record = readJson(file(project, "00_producer/asset-approval.json"));
       if (record?.subject_sha256 !== stageFingerprint(project, id) || !String(record.note || "").trim() || !record.confirmed_at) problems.push("缺少绑定当前资产、带说明的人工通过记录。");
     }
-    return problems;
+    return [...rights, ...problems];
   }
   if (id === "frames") {
     if (route === "C") return [];
@@ -318,6 +322,7 @@ export class WorkflowState {
       if (status === "running" && this.interrupted.includes(definition.id)) { status = "failed"; reason = "上次执行中断，未完成本阶段；请重跑。"; }
       else if (blockedBy) { status = "blocked"; reason = `前置阶段 ${blockedBy} 未通过。`; }
       else if (status === "passed" && previous.input_sha256 !== fingerprint) { status = "stale"; reason = "本阶段输入或已验收对象发生变化。"; }
+      else if (status === "awaiting_approval" && previous.observed_input_sha256 && previous.observed_input_sha256 !== fingerprint) { status = "stale"; reason = "执行完成后、人工确认前输入或验收对象发生变化，须重跑本阶段。"; }
       else if (status === "passed" && (!previous.finished_at || (definition.manual && !previous.approval?.note))) { status = "stale"; reason = "缺少本阶段执行完成或独立人工通过留痕。"; }
       else if (["running", "failed", "awaiting_approval", "stale"].includes(status)) reason = previous.error || previous.reason || "本阶段尚未通过。";
       if (["stale", "failed", "awaiting_approval", "pending"].includes(status)) blockedBy = definition.id;
@@ -351,8 +356,9 @@ export class WorkflowState {
     const current = this.state.stages[id];
     if (current?.status !== "running") throw new Error(`${id} 没有本阶段执行记录，不能登记结果。`);
     const status = result === "passed" ? "passed" : result === "awaiting_approval" ? "awaiting_approval" : "failed";
-    const inputSha256 = status === "passed" ? compatibleInputFingerprint(this.project, id, current, this.state) : current.input_sha256;
-    this.state.stages[id] = { ...current, status, input_sha256: inputSha256, finished_at: new Date().toISOString(), ...details };
+    const observedInputSha256 = compatibleInputFingerprint(this.project, id, current, this.state);
+    const inputSha256 = status === "passed" ? observedInputSha256 : current.input_sha256;
+    this.state.stages[id] = { ...current, status, input_sha256: inputSha256, observed_input_sha256: observedInputSha256, finished_at: new Date().toISOString(), ...details };
     this.event(id, status, details);
     this.save();
   }

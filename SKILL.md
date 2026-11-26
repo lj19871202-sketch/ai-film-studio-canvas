@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在 Toonflow 单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。用户要求在 Toonflow 画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.4.1"
+  version: "1.4.2"
   displayName: AI 影视工作室（Toonflow 单画布全链路）
 ---
 
@@ -43,7 +43,7 @@ metadata:
 
 `00_producer/canvas-workflow.json` 是唯一的 13 阶段状态台账，依次为 `intake → spec → channels → style → script → storyboard → canvas → assets → frames → videos → render → review → publish`。每次只执行第一个未通过阶段；未通过前置时退出码 2，不能用 `--prepare`、`--deliver` 或 `--stage` 越级。`pending/running/failed/awaiting_approval/stale/passed/blocked` 分别表达未开始、执行中、失败、待人工、已失效、通过和被前置阻断。旧版 `canvas-runtime.json` 中的 `publish/deliver=passed` 不会升级为本流程通过。
 
-**文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；内容验收仍为 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
+**文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。待审批阶段在执行完成到人工确认之间若输入或验收对象变化，也会直接失效，不能继续用旧结果审批。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；内容验收仍为 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
 
 目录输入按递归文件 SHA 计算，目录内改图也会使审批失效。资产审批记录当前清单中的逐资产文件 SHA；首帧审批同时绑定分镜与全部首帧。只有全部校验通过后才写独立审批与阶段通过，不保留“文件已通过、阶段未通过”的半成品记录。纯本地前置阶段不启动 Toonflow；`--prepare` / `--deliver` 逐阶段推进，只校验当前阶段的真实前置。
 
@@ -104,6 +104,18 @@ node $s/canvas_workflow.mjs --project $p --check
 
 规格、渠道、风格分别用 `--stage spec|channels|style` 检查，再以 `--approve <同名阶段> --note "<用户选择依据>"` 留痕；`script`、`storyboard` 必须通过当前报告校验后才进入画布。`--stage canvas` 建立/复用单画布并发布创作节点，不生成媒体。画布改 `BOARD` 后先 `--pull`，重跑两道分镜审计与封印，再允许生成。
 
+道具连续性靠 `shot.props`，不是靠分镜文字里出现过。凡是画面里需要保持同一造型的手环、玩具、面具、战甲、斗篷，都必须写入对应镜头的 `props`；否则首帧与视频不会拿到道具参考。已绑定道具但视觉圣经还写着受版权保护角色名时，先做原创视觉改写，不要只改名不改造型。
+
+视觉版权闸门会扫描视觉圣经与分镜中会进入图像提示词的品牌/角色名，报告写到 `08_records/rights-audit.json`。有画面风险时 `storyboard` 与 `assets` 阶段会拒绝通过：
+
+```powershell
+node $s/audit_rights.mjs --project $p --json
+# 仅当用户明确决定保留某角色、并接受平台与相似性防护风险时：
+node $s/audit_rights.mjs --project $p --approve --note "<用户决定与发布范围>"
+```
+
+台词里提到英雄名可以单独记录为“提及”，不强制改写；若用户要求台词保真，优先保留台词、只把视觉造型改为原创致敬。模型因相似性防护拒绝生成时，不得靠反复重试或换措辞绕过，应修改造型或取得用户的新决定。
+
 ### 2. 资产与首帧
 
 首帧未验收不得批量生成视频。默认只配置、不计费；用户已明确付费额度/批量时才加 `--allow-paid --budget-note "<批次与授权>"`。
@@ -138,6 +150,8 @@ node $s/benchmark_assets.mjs --project $p --count 5 --allow-paid --budget-note "
 补充角色板/道具板失败、但定样图已齐备时，可用 `--stage assets --resume-assets` 只重跑免费看板与参考审计。它不会重试付费生成，未完成项写入 `00_producer/asset-recovery.json`，阶段仍停在人工验收，不能据此自动通过。
 
 使用 `make_review_sheets.mjs` 的联系表审查，`audit_must_hit.mjs` 记录结果；看图预算沿用 [references/visual-review-budget.md](references/visual-review-budget.md)。失败后先读 `asset-tasks.json` / `video-tasks.json`，只修复失败项。
+
+联系表出现全黑、大片空白或只有一格有图时，先重生成联系表再审查；这种表不能作为验收证据。混合像素格式必须统一为全范围 JPEG 后再拼接。
 
 需要看单张细节时，先生成 512px 缩略图，再用 `review_media.mjs` 登记；未登记的图片不得 `view_image`：
 
@@ -185,15 +199,21 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 | `canvas_workflow.mjs --job-resume [ID]` | 查原任务状态后恢复资产批次 | 仅重提确认失败的项 |
 | `benchmark_assets.mjs --count 5` | 记录 5 张图的提交/等待耗时 | 真实计费，必须显式 `--allow-paid` |
 | `make_review_thumbs.mjs --input <目录>` | 生成 512px 单图缩略图 | 不替代联系表；先登记后查看 |
+| `cleanup_canvas.mjs --project <项目>` | 预览撤镜节点、旧创作节点和预检探针 | 默认只读；`--apply` 才删除，活动批次拒绝清理 |
+| `cleanup_canvas.mjs --failed --include-board` | 预览失败/超时工位及失效资产看板 | 先查实时状态；成功输出未落盘核验的节点不自动删除 |
+| `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 | 只读；有风险时退出码 2 |
+| `audit_rights.mjs --approve --note <说明>` | 登记用户保留某角色的决定 | 写入 `00_producer/rights-decision.json`，风险词变化即失效 |
 | `canvas_hub.mjs --sync-delivery` | 把配音、成片建立为同画布节点 | 镜像媒体路径，不上传 Base64 |
 
 ## 运行边界
 
 - 首次部署和换环境后先执行 `node $s/preflight_environment.mjs --report <报告.json>`；再进行 `node $s/verify_deployment.mjs --report <报告.json> --live` 的隔离验收。迁移与依赖说明见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 - 需要 Toonflow 桌面端主窗口打开，且 MCP 可用；切换项目/画布后必须重新获取目标，不复用旧节点 ID。
+- Windows 锁屏或屏幕休眠时 Toonflow 渲染进程会被挂起，画布查询、同步和生成会一直等待；先解锁并保持会话唤醒，再重跑。技能会在锁屏时直接报错，不要用反复重试当作恢复。
 - 所有节点类型、模型、端口与函数名以实时 Toonflow 清单为准，不能猜参数。
 - `assets/toonflow-plugin/` 是可选的增强型中枢源码，不是默认运行依赖；未完成构建和安装验证前不得宣称已安装或可用。
 - 优化针对通信、重复读取和差量执行，不宣称模型生成速度提升，也不编造性能倍数。
+- 画布清理由 `cleanup_canvas.mjs` 统一预览和执行。只按技能固定标签、同步清单与任务台账识别，不按“看起来没用”删除；默认不改画布。执行前加 `--apply`，失败工位另加 `--failed`，失效看板另加 `--include-board`。清理记录写入 `08_records/canvas-cleanup.json`，不删除本地媒体或人工验收记录。
 
 ## 可选中枢插件
 

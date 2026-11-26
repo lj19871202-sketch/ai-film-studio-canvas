@@ -4,6 +4,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$Locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
 
 Add-Type -TypeDefinition @'
 using System;
@@ -54,6 +55,7 @@ if ($Restore -and (-not [ToonflowWindowProbe]::IsIconic($Handle))) {
 
 [pscustomobject]@{
   checked = $true
+  locked = $Locked
   found = $true
   pid = $Process.Id
   title = $Process.MainWindowTitle

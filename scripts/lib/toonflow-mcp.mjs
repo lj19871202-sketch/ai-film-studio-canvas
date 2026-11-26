@@ -240,11 +240,22 @@ export class ToonflowMcp {
       clientInfo: { name: "ai-film-studio-bridge", version: "1.0.0" },
     });
     const headers = { ...this.headers, "Mcp-Session-Id": this.sessionId };
-    await fetch(this.url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-    }).then((response) => response.text());
+    // 初始化通知是 fire-and-forget；Toonflow 窗口忙时这个 HTTP 请求可能长期
+    // 不返回，不能让它把整个画布流水线无限挂住。
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      await fetch(this.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+        signal: controller.signal,
+      }).then((response) => response.text());
+    } catch (error) {
+      if (error.name !== "AbortError") throw error;
+    } finally {
+      clearTimeout(timer);
+    }
     return this;
   }
 
@@ -548,6 +559,12 @@ export class ToonflowMcp {
     const result = inspectToonflowWindow(port, { restore: true });
     this.lastWindowState = result;
     this.windowReadyAt = Date.now();
+    if (result.locked) {
+      throw new Error(
+        "Windows 当前处于锁屏状态，Toonflow 的渲染进程会被系统挂起，画布与媒体生成会一直等待。" +
+          "请解锁屏幕并保持会话唤醒后重试。",
+      );
+    }
     if (result.found && result.minimizedAfter) {
       throw new Error(
         "检测到 Toonflow 主窗口仍处于最小化，且自动恢复失败。请手动恢复 Toonflow 窗口后重试；" +

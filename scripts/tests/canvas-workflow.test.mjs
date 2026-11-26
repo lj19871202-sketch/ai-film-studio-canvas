@@ -40,6 +40,23 @@ assert.equal(intake.inspect().stages.intake.status, "passed");
 assert.ok(intake.state.stages.intake.approval.decision_snapshot, "人工决定保留独立快照，不受后续进度回写影响");
 assert.throws(() => intake.approve("publish", "越级"), /前置阶段|不是人工确认/);
 
+const pendingRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-pending-change-"));
+fs.mkdirSync(path.join(pendingRoot, "00_producer"), { recursive: true });
+fs.writeFileSync(path.join(pendingRoot, "00_producer/project.json"), JSON.stringify({
+  brief_status: "confirmed", field_sources: { genre: "user", duration: "user" },
+  input_mode: "auto", episodes: 1, episodes_source: "user", genre: "儿童奇幻",
+  channels: { route: "C", status: "confirmed" },
+}));
+const pending = new WorkflowState(pendingRoot);
+pending.start("intake");
+pending.finish("intake", "awaiting_approval");
+const pendingConfig = JSON.parse(fs.readFileSync(path.join(pendingRoot, "00_producer/project.json"), "utf8"));
+pendingConfig.genre = "改为科幻";
+fs.writeFileSync(path.join(pendingRoot, "00_producer/project.json"), JSON.stringify(pendingConfig));
+const pendingView = pending.inspect();
+assert.equal(pendingView.stages.intake.status, "stale", "待审批阶段输入变化必须失效，不能继续用旧结果审批");
+assert.throws(() => pending.approve("intake", "按旧内容确认"), /尚未执行/);
+
 const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-legacy-"));
 fs.mkdirSync(path.join(legacyRoot, "00_producer"), { recursive: true });
 fs.writeFileSync(path.join(legacyRoot, "00_producer/canvas-workflow.json"), JSON.stringify({ version: 2, stages: { publish: { status: "passed" }, deliver: { status: "passed" } } }));
