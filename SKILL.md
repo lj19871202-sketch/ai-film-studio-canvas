@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在 Toonflow 单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。用户要求在 Toonflow 画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.4.2"
+  version: "1.4.3"
   displayName: AI 影视工作室（Toonflow 单画布全链路）
 ---
 
@@ -36,6 +36,7 @@ metadata:
 7. 不为提速取消闸门、跳过首帧审查、合并未授权生成或把“已开始”写成“已完成”。
 8. 付费批量生成一次只启动一个阶段；用 `--detach` 后结束 turn，后续只读 `--job-status` 摘要，不在对话里高频轮询。
 9. 看图先走联系表或 512px 缩略图，并用 `review_media.mjs` 登记；原图只用于已定位失败镜头，每轮最多 1 张。
+10. 在 Codex 对话里，`canvas/assets/frames/videos/render/review/publish` 不得前台等待。超过约 60 秒没有流事件会出现 `stream disconnected before completion: idle timeout waiting for SSE`；这不是上下文超限。必须 `--detach` 后用 `--job-status` 轮询，只有真实终端排障才加 `--foreground`。
 
 ## 与旧技能的差别
 
@@ -102,7 +103,14 @@ node $s/canvas_workflow.mjs --project $p --approve intake --note "用户已确�
 node $s/canvas_workflow.mjs --project $p --check
 ```
 
-规格、渠道、风格分别用 `--stage spec|channels|style` 检查，再以 `--approve <同名阶段> --note "<用户选择依据>"` 留痕；`script`、`storyboard` 必须通过当前报告校验后才进入画布。`--stage canvas` 建立/复用单画布并发布创作节点，不生成媒体。画布改 `BOARD` 后先 `--pull`，重跑两道分镜审计与封印，再允许生成。
+规格、渠道、风格分别用 `--stage spec|channels|style` 检查，再以 `--approve <同名阶段> --note "<用户选择依据>"` 留痕；`script`、`storyboard` 必须通过当前报告校验后才进入画布。`--stage canvas` 建立/复用单画布并发布创作节点，不生成媒体；在对话里必须后台执行：
+
+```powershell
+node $s/canvas_workflow.mjs --project $p --stage canvas --detach
+node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
+```
+
+画布改 `BOARD` 后先 `--pull`，重跑两道分镜审计与封印，再允许生成。
 
 道具连续性靠 `shot.props`，不是靠分镜文字里出现过。凡是画面里需要保持同一造型的手环、玩具、面具、战甲、斗篷，都必须写入对应镜头的 `props`；否则首帧与视频不会拿到道具参考。已绑定道具但视觉圣经还写着受版权保护角色名时，先做原创视觉改写，不要只改名不改造型。
 
@@ -121,17 +129,19 @@ node $s/audit_rights.mjs --project $p --approve --note "<用户决定与发布�
 首帧未验收不得批量生成视频。默认只配置、不计费；用户已明确付费额度/批量时才加 `--allow-paid --budget-note "<批次与授权>"`。
 
 ```powershell
-# 干跑：建立资产、参考与首帧配置，不付费
-node $s/canvas_workflow.mjs --project $p --prepare
+# 干跑也按阶段后台执行，不在对话里同步等待
+node $s/canvas_workflow.mjs --project $p --stage canvas --detach
+node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
+node $s/canvas_workflow.mjs --project $p --stage assets --detach
 
 # 用户确认本批付费后执行
-node $s/canvas_workflow.mjs --project $p --prepare --allow-paid --budget-note "master、资产板与首帧，已获本批授权"
+node $s/canvas_workflow.mjs --project $p --stage assets --detach --allow-paid --budget-note "资产板已获本批授权"
 # 资产与首帧分别看图、分别审批；没有 MUST-HIT 的镜头也不能免除整体首帧审批。
 node $s/canvas_workflow.mjs --project $p --approve assets --note "已核对当前角色、道具、场景与参考绑定"
 node $s/canvas_workflow.mjs --project $p --approve frames --note "已逐张核对当前全部首帧与分镜动作"
 ```
 
-付费批量或首帧数量较多时，不要用 `--prepare` 在对话里同步等完。一次只启动一个阶段：
+`--prepare` 和 `--deliver` 只用于真实终端手动串阶段，不在 Codex 对话中使用。一次只启动一个阶段：
 
 ```powershell
 node $s/canvas_workflow.mjs --project $p --stage assets --detach --allow-paid --budget-note "本批资产已授权"
@@ -191,8 +201,8 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 | `canvas_workflow.mjs --project <项目>` | 只推进第一个未通过阶段 | 人工阶段会停下等待确认 |
 | `canvas_workflow.mjs --stage <阶段>` | 执行指定阶段，仍校验全部前置 | 重跑会使下游旧通过失效 |
 | `canvas_workflow.mjs --approve <阶段> --note <说明>` | 给已执行的人工阶段登记通过 | 空说明、未执行或对象已变化均拒绝 |
-| `canvas_workflow.mjs --prepare` | `canvas → assets → frames` 阶段别名 | 不绕过依赖；生成需 `--allow-paid` |
-| `canvas_workflow.mjs --deliver` | `render → review → publish` 阶段别名 | 待内容验收即停止，不自动发布 |
+| `canvas_workflow.mjs --prepare` | `canvas → assets → frames` 阶段别名 | 仅真实终端手动排障，不在 Codex 对话等待 |
+| `canvas_workflow.mjs --deliver` | `render → review → publish` 阶段别名 | 仅真实终端手动排障，待验收即停止 |
 | `canvas_workflow.mjs --check` | 查看 13 阶段、当前下一歩与失效原因 | 只读，不启动 Toonflow 会话 |
 | `canvas_workflow.mjs --stage <阶段> --detach` | 后台执行单个阶段并立即返回批次 | 写 `00_producer/jobs/` 台账与日志 |
 | `canvas_workflow.mjs --job-status [ID]` | 只读批次进度与异常摘要 | 无 |
@@ -210,6 +220,7 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 - 首次部署和换环境后先执行 `node $s/preflight_environment.mjs --report <报告.json>`；再进行 `node $s/verify_deployment.mjs --report <报告.json> --live` 的隔离验收。迁移与依赖说明见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 - 需要 Toonflow 桌面端主窗口打开，且 MCP 可用；切换项目/画布后必须重新获取目标，不复用旧节点 ID。
 - Windows 锁屏或屏幕休眠时 Toonflow 渲染进程会被挂起，画布查询、同步和生成会一直等待；先解锁并保持会话唤醒，再重跑。技能会在锁屏时直接报错，不要用反复重试当作恢复。
+- 出现 `stream disconnected before completion` 时先查后台任务、`--job-status`、日志和文件 mtime；不要立刻重跑同一条长命令。上下文窗口未超限也会出现这种错误，根因是事件流长时间无输出。
 - 所有节点类型、模型、端口与函数名以实时 Toonflow 清单为准，不能猜参数。
 - `assets/toonflow-plugin/` 是可选的增强型中枢源码，不是默认运行依赖；未完成构建和安装验证前不得宣称已安装或可用。
 - 优化针对通信、重复读取和差量执行，不宣称模型生成速度提升，也不编造性能倍数。

@@ -44,6 +44,7 @@ if (args.help) {
   --no-focus      push 后不自动移动视图
   --workspace <目录>   Toonflow 工作区
   --canvas <名称>      画布名
+  --timeout <秒>       单次 MCP 调用超时，默认 60 秒
   --json          只输出结构化结果
 
 push 成功后默认回收已撤镜的首帧、视频和参考节点；只删画布节点，
@@ -67,6 +68,7 @@ if (!args.project || !fs.existsSync(project)) {
   --no-focus      push 后不自动把视图移到创作区
   --workspace <目录>   Toonflow 工作区，默认 <项目>/toonflow
   --canvas <名称>      画布名，默认读 project.json 的 toonflow.canvas
+  --timeout <秒>       单次 MCP 调用超时，默认 60 秒
   --json          只输出结构化结果
 
 分镜节点按集发布：STORY · 故事与设定 / SCRIPT · E01 · 剧本 /
@@ -156,6 +158,18 @@ try {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const callTimeoutMs = args.timeout
+  ? Number(args.timeout) * 1000
+  : Number(process.env.TOONFLOW_MCP_TIMEOUT_MS || 60000);
+if (!Number.isFinite(callTimeoutMs) || callTimeoutMs < 5000) {
+  console.error("--timeout 必须是大于等于 5 的秒数。");
+  process.exit(1);
+}
+const progress = (message) => {
+  const line = `[画布] ${message}`;
+  if (args.json) console.error(line);
+  else console.log(line);
+};
 const cell = (value) =>
   String(value ?? "")
     .replace(/\|/g, "\\|")
@@ -456,6 +470,9 @@ if (args["dry-run"] && mode === "push") {
 }
 
 const client = createClient();
+const rawCall = client.call.bind(client);
+client.call = (name, callArgs, target, timeout) =>
+  rawCall(name, callArgs, target, timeout || callTimeoutMs);
 if (!readOnly && !fs.existsSync(workspace)) ensureDir(workspace);
 
 async function listAllNodes(canvasTarget) {
@@ -481,6 +498,8 @@ async function listAllNodes(canvasTarget) {
   };
   const nodes = [];
   let cursor;
+  const seenCursors = new Set();
+  progress("读取画布节点清单");
   for (let page = 0; page < 50; page += 1) {
     const result = await client.call(
       "findCanvasNodes",
@@ -489,8 +508,16 @@ async function listAllNodes(canvasTarget) {
     );
     nodes.push(...(result.nodes || []));
     if (!result.hasMore || !result.nextCursor) break;
+    if (seenCursors.has(result.nextCursor)) {
+      throw new Error(
+        `findCanvasNodes 分页游标重复（第 ${page + 1} 页），已停止同步，避免无限等待。` +
+          "请把 Toonflow 主窗口保持可见后重试。",
+      );
+    }
+    seenCursors.add(result.nextCursor);
     cursor = result.nextCursor;
   }
+  progress(`画布节点 ${nodes.length} 个`);
   if (nodes.length > 0) {
     const normalized = mergeLabels(nodes, fromDisk());
     // findCanvasNodes 本身就不返回 label：只要每个节点都能从画布文件补到标签，
@@ -499,6 +526,7 @@ async function listAllNodes(canvasTarget) {
     try {
       const detailed = [];
       for (let index = 0; index < nodes.length; index += 20) {
+        progress(`补读节点标签 ${index + 1}-${Math.min(index + 20, nodes.length)}/${nodes.length}`);
         const batch = nodes.slice(index, index + 20);
         const result = await client.call(
           "getCanvasNodes",
@@ -534,6 +562,7 @@ async function setText(canvasTarget, nodeId, text, label) {
         { nodeId, name: "node:setText", args: { text } },
         canvasTarget,
       );
+      progress(`已写入 ${label}（${text.length} 字）`);
       return;
     } catch (error) {
       if (!/尚未加载|未就绪|not loaded|not ready/i.test(error.message)) throw error;
@@ -570,7 +599,9 @@ function printRetiredNodes(removable) {
 }
 
 async function connect() {
+  progress("检查 Toonflow 工作区与画布");
   const target = await client.ensureProject(workspace);
+  progress("Toonflow 工作区已就绪");
   const canvases =
     (await client.call("getCanvas", { include: ["canvases"], limit: 100 }, target))
       .canvases || [];
@@ -581,6 +612,7 @@ async function connect() {
     console.log(`新建画布：${canvasName}`);
   } else {
     await client.call("switchCanvas", { canvasId }, target);
+    progress(`已切换到画布 ${canvasName}`);
   }
   const canvasTarget = {
     connectionId: target.connectionId,
@@ -619,6 +651,7 @@ if (mode === "prune") {
 }
 
 if (mode === "push") {
+  progress(`开始发布 ${entries.length} 个创作节点`);
   const canvasTarget = await connect();
   const nodeTypes =
     (await client.call(
@@ -680,6 +713,7 @@ if (mode === "push") {
       canvasTarget,
     );
   }
+  if (moved.length) progress(`${moved.length} 个已有节点已定位`);
 
   let updated = 0;
   let unchanged = 0;
@@ -699,6 +733,7 @@ if (mode === "push") {
     await setText(canvasTarget, entry.nodeId, entry.text, entry.label);
     updated += 1;
   }
+  progress(`创作节点写入完成：更新 ${updated}，未变 ${unchanged}，新建 ${created}`);
 
   const manifestFile = syncFileOf(project);
   const relativeWorkspace = path.relative(project, workspace).replaceAll("\\", "/");

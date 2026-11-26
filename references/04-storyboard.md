@@ -25,6 +25,8 @@ node $s/sync_canvas.mjs --project $project --status
 node $s/sync_canvas.mjs --project $project --pull
 ```
 
+在 Codex 对话里，正式上画布优先用 `canvas_workflow.mjs --project $project --stage canvas --detach`，再用 `--job-status <批次ID>` 查结果；直接前台 `sync_canvas.mjs --push` 只用于小画布的短同步。卡住时不要重复重跑，先看 `[画布]` 阶段日志和 `--timeout` 报错，并确认 Toonflow 窗口可见。
+
 回写规则：
 
 - 只解析 `BOARD` 节点里**最后一个** ```` ```json ```` 代码块；表格只是给人看的，不参与回写。

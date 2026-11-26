@@ -554,6 +554,13 @@ export class ToonflowMcp {
     if (this.windowReadyAt && Date.now() - this.windowReadyAt < 5000) {
       return this.lastWindowState;
     }
+    // 自定义 MCP 端点可能是远程服务或离线 mock，不存在本机 Toonflow 窗口，
+    // 不能拿本机锁屏状态去阻断它。
+    if (this.url !== DEFAULT_URL) {
+      this.lastWindowState = { checked: false, found: false, skipped: true };
+      this.windowReadyAt = Date.now();
+      return this.lastWindowState;
+    }
     const endpoint = new URL(this.url);
     const port = Number(endpoint.port || (endpoint.protocol === "https:" ? 443 : 80));
     const result = inspectToonflowWindow(port, { restore: true });

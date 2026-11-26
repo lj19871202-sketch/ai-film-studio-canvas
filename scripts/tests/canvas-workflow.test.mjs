@@ -189,6 +189,10 @@ for (const id of ["intake", "spec", "channels", "style", "script", "storyboard"]
 const aliasRun = spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", aliasRoot, "--prepare"], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
 assert.doesNotMatch(aliasRun.stderr, /assets 不能执行：前置阶段 canvas 未通过/, "别名不能把自己的后续阶段误判为越级");
 
+const longForeground = spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", chainRoot, "--stage", "canvas"], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
+assert.equal(longForeground.status, 2, "长阶段不能在前台阻塞 Codex 流");
+assert.match(longForeground.stderr, /--detach/, "必须提示改用后台批次");
+
 const interrupted = new WorkflowState(aliasRoot, null, { readOnly: true });
 interrupted.state.stages.intake.status = "running";
 interrupted.save();

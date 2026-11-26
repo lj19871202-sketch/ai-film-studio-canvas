@@ -28,6 +28,7 @@ if (args.help || !args.project) {
   node scripts/canvas_workflow.mjs --project <项目> [--stage <阶段>]
   node scripts/canvas_workflow.mjs --project <项目> --approve <阶段> --note "<人工依据>"
   node scripts/canvas_workflow.mjs --project <项目> --stage <阶段> --detach [--allow-paid]
+  node scripts/canvas_workflow.mjs --project <项目> --stage <阶段> --foreground
   node scripts/canvas_workflow.mjs --project <项目> --job-status [批次ID]
   node scripts/canvas_workflow.mjs --project <项目> --job-resume [批次ID]
   node scripts/canvas_workflow.mjs --project <项目> --prepare [--allow-paid]
@@ -37,6 +38,8 @@ if (args.help || !args.project) {
 未传 --stage 时只执行第一个尚未通过的阶段；前序未通过时拒绝越级。
 人工阶段执行后停在 awaiting_approval，确认后才开放下游。
 --detach 一次只启动一个阶段并在后台执行，立即返回批次 ID。
+canvas/assets/frames/videos/render/review/publish 在 Codex 对话中必须用 --detach；
+前台等待超过 SSE 空闲阈值会断开，只有真实终端排障才加 --foreground。
 --job-status 只读批次摘要；--job-resume 先查未完成任务，再决定是否重提。
 --prepare 依次执行画布至首帧，--deliver 依次执行渲染至发布，不绕过依赖。`);
   process.exit(args.project ? 0 : 1);
@@ -177,6 +180,7 @@ if (args["job-resume"]) {
 
 const workflow = new WorkflowState(project, null, { readOnly: Boolean(args.check) });
 const activeJob = args["run-job"] ? loadJob(project, String(args["run-job"])) : null;
+const LONG_STAGES = new Set(["canvas", "assets", "frames", "videos", "render", "review", "publish"]);
 if (args["run-job"] && !activeJob) {
   console.error(`找不到批次 ${args["run-job"]}。`);
   process.exit(1);
@@ -211,6 +215,17 @@ const firstStage = selectedStages()[0];
 if (firstStage) {
   const stage = workflow.inspect().stages[firstStage];
   if (stage.status === "blocked") { console.error(`${firstStage} 不能执行：${stage.reason}`); process.exit(2); }
+}
+if (!activeJob && !args.detach && !args.foreground && !args.prepare && !args.deliver) {
+  const longStage = selectedStages().find((id) => LONG_STAGES.has(id));
+  if (longStage) {
+    console.error(
+      `阶段 ${longStage} 可能长时间占用 Toonflow 渲染进程，前台等待会触发 ` +
+        `"stream disconnected before completion: idle timeout waiting for SSE"。\n` +
+        `请改用 --detach，并用 --job-status <批次ID> 轮询；只有真实终端排障才加 --foreground。`,
+    );
+    process.exit(2);
+  }
 }
 const localOnly = selectedStages().every((id) => ["intake", "spec", "channels", "style", "script", "storyboard"].includes(id));
 const runtime = localOnly ? null : new CanvasRuntime({ project, skillDir });
@@ -373,7 +388,10 @@ async function execute(id) {
     if (id === "canvas") {
       jobPhase("canvas:sync");
       await runtime.openCanvas();
-      await runtime.run("sync_canvas.mjs", ["--project", project, "--push"]);
+      await runtime.run("sync_canvas.mjs", [
+        "--project", project, "--push",
+        ...(args.timeout ? ["--timeout", String(args.timeout)] : []),
+      ]);
       workflow.finish(id, "passed", { evidence: "04_storyboard/.canvas-sync.json" });
       await publishRuntimeNode();
       return;
