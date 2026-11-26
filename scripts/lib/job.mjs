@@ -1,0 +1,188 @@
+import fs from "node:fs";
+import path from "node:path";
+
+const JOB_VERSION = 1;
+const SUMMARY_MAX_BYTES = 2048;
+const ANOMALY_LIMIT = 20;
+
+export function jobsDir(project) {
+  return path.join(path.resolve(project), "00_producer/jobs");
+}
+
+export function newBatchId(stage) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
+  return `${String(stage || "job").toUpperCase()}-${stamp}`;
+}
+
+export function jobFile(project, id) {
+  return path.join(jobsDir(project), `${id}.json`);
+}
+
+export function jobLog(project, id) {
+  return path.join(jobsDir(project), `${id}.log`);
+}
+
+export function summaryFile(project, id) {
+  return path.join(jobsDir(project), `${id}.summary.json`);
+}
+
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  try {
+    fs.renameSync(temp, file);
+  } catch {
+    fs.rmSync(file, { force: true });
+    fs.renameSync(temp, file);
+  }
+}
+
+function readJson(file, fallback = null) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    return fallback;
+  }
+}
+
+export function createJob(project, { stage, batchId = null, total = 0, args = {}, maxRuntimeMs = 30 * 60 * 1000 } = {}) {
+  const id = batchId || newBatchId(stage);
+  const now = new Date().toISOString();
+  const job = {
+    version: JOB_VERSION,
+    batch_id: id,
+    stage,
+    project: path.resolve(project),
+    status: "queued",
+    pid: null,
+    created_at: now,
+    started_at: null,
+    heartbeat_at: null,
+    finished_at: null,
+    total,
+    done: 0,
+    failed: 0,
+    timeout: 0,
+    skipped: 0,
+    phase: null,
+    anomalies: [],
+    args,
+    log_path: path.relative(project, jobLog(project, id)).replaceAll("\\", "/"),
+    summary_path: path.relative(project, summaryFile(project, id)).replaceAll("\\", "/"),
+    max_runtime_ms: maxRuntimeMs,
+  };
+  writeJson(jobFile(project, id), job);
+  return job;
+}
+
+export function loadJob(project, id) {
+  if (!id) return null;
+  return readJson(jobFile(project, id));
+}
+
+export function updateJob(project, id, patch = {}) {
+  const current = loadJob(project, id);
+  if (!current) throw new Error(`找不到批次 ${id}`);
+  const next = {
+    ...current,
+    ...patch,
+    anomalies: patch.anomalies ? patch.anomalies.slice(0, ANOMALY_LIMIT) : current.anomalies,
+    heartbeat_at: new Date().toISOString(),
+  };
+  if (["queued", "running"].includes(next.status)) {
+    next.finished_at = null;
+    delete next.error;
+  }
+  if (["passed", "failed", "timeout", "interrupted", "awaiting_approval"].includes(next.status) && !patch.heartbeat_at) {
+    next.finished_at ||= new Date().toISOString();
+  }
+  writeJson(jobFile(project, id), next);
+  return next;
+}
+
+export function listJobs(project, { limit = 20 } = {}) {
+  const dir = jobsDir(project);
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir)
+    .filter((name) => name.endsWith(".json") && !name.endsWith(".summary.json"))
+    .map((name) => readJson(path.join(dir, name)))
+    .filter(Boolean)
+    .sort((left, right) => String(right.created_at).localeCompare(String(left.created_at)))
+    .slice(0, limit);
+}
+
+export function latestJob(project, stage = null, { unfinished = false } = {}) {
+  return listJobs(project, { limit: 100 }).find((job) => {
+    if (stage && job.stage !== stage) return false;
+    if (unfinished && !["queued", "running"].includes(job.status)) return false;
+    return true;
+  }) || null;
+}
+
+export function isProcessAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+export function scanUnfinished(project, { markInterrupted = true } = {}) {
+  const unfinished = listJobs(project, { limit: 100 }).filter((job) => ["queued", "running"].includes(job.status));
+  if (!markInterrupted) return unfinished;
+  return unfinished.map((job) => {
+    if (isProcessAlive(job.pid)) return job;
+    return updateJob(project, job.batch_id, {
+      status: "interrupted",
+      error: "后台进程已退出，阶段未完成；请用 --job-resume 继续。",
+    });
+  });
+}
+
+function compactAnomalies(anomalies = []) {
+  return anomalies.slice(0, ANOMALY_LIMIT).map((item) => ({
+    id: String(item.id || "unknown"),
+    kind: String(item.kind || "failed"),
+    message: String(item.message || "").replace(/\s+/g, " ").slice(0, 240),
+  }));
+}
+
+export function writeSummary(project, id, summary = {}) {
+  const current = loadJob(project, id) || {};
+  const payload = {
+    batch_id: id,
+    stage: summary.stage || current.stage,
+    status: summary.status || current.status,
+    total: Number(summary.total ?? current.total ?? 0),
+    generated: Number(summary.generated ?? 0),
+    skipped: Number(summary.skipped ?? current.skipped ?? 0),
+    failed: Number(summary.failed ?? current.failed ?? 0),
+    timeout: Number(summary.timeout ?? current.timeout ?? 0),
+    pending: Number(summary.pending ?? 0),
+    anomalies: compactAnomalies(summary.anomalies || current.anomalies),
+    next: summary.next || null,
+    report_path: summary.report_path || null,
+    updated_at: new Date().toISOString(),
+  };
+  let text = `${JSON.stringify(payload, null, 2)}\n`;
+  if (Buffer.byteLength(text, "utf8") > SUMMARY_MAX_BYTES) {
+    payload.anomalies = payload.anomalies.slice(0, 5);
+    payload.anomalies.forEach((item) => { item.message = item.message.slice(0, 120); });
+    text = `${JSON.stringify(payload, null, 2)}\n`;
+  }
+  fs.mkdirSync(path.dirname(summaryFile(project, id)), { recursive: true });
+  fs.writeFileSync(summaryFile(project, id), text, "utf8");
+  if (current.batch_id) updateJob(project, id, { summary_path: path.relative(project, summaryFile(project, id)).replaceAll("\\", "/") });
+  return payload;
+}
+
+export function readSummary(project, id) {
+  return readJson(summaryFile(project, id));
+}
+
+export function relativeJobPath(project, id) {
+  return path.relative(project, jobFile(project, id)).replaceAll("\\", "/");
+}

@@ -1,10 +1,24 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./lib/workflow-state.mjs";
+import { writeHandoff } from "./lib/handoff.mjs";
+import {
+  createJob,
+  isProcessAlive,
+  jobLog,
+  latestJob,
+  loadJob,
+  newBatchId,
+  readSummary,
+  scanUnfinished,
+  updateJob,
+  writeSummary,
+} from "./lib/job.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = parseArgs(process.argv.slice(2));
@@ -13,23 +27,170 @@ if (args.help || !args.project) {
   node scripts/canvas_workflow.mjs --project <项目> --check
   node scripts/canvas_workflow.mjs --project <项目> [--stage <阶段>]
   node scripts/canvas_workflow.mjs --project <项目> --approve <阶段> --note "<人工依据>"
+  node scripts/canvas_workflow.mjs --project <项目> --stage <阶段> --detach [--allow-paid]
+  node scripts/canvas_workflow.mjs --project <项目> --job-status [批次ID]
+  node scripts/canvas_workflow.mjs --project <项目> --job-resume [批次ID]
   node scripts/canvas_workflow.mjs --project <项目> --prepare [--allow-paid]
   node scripts/canvas_workflow.mjs --project <项目> --deliver
 
 13 阶段：${WORKFLOW_STAGES.map((stage) => `${String(stage.order).padStart(2, "0")}-${stage.id}`).join(" → ")}
 未传 --stage 时只执行第一个尚未通过的阶段；前序未通过时拒绝越级。
 人工阶段执行后停在 awaiting_approval，确认后才开放下游。
---approve frames 额外保存覆盖当前全部首帧的独立审批记录。
+--detach 一次只启动一个阶段并在后台执行，立即返回批次 ID。
+--job-status 只读批次摘要；--job-resume 先查未完成任务，再决定是否重提。
 --prepare 依次执行画布至首帧，--deliver 依次执行渲染至发布，不绕过依赖。`);
   process.exit(args.project ? 0 : 1);
 }
 
 const project = path.resolve(String(args.project));
+const tasksFile = path.join(project, "05_assets/asset-tasks.json");
+
+function printJobStatus(projectPath, reference) {
+  scanUnfinished(projectPath);
+  const job = reference === true
+    ? latestJob(projectPath)
+    : loadJob(projectPath, String(reference));
+  if (!job) {
+    console.error(`找不到批次 ${reference === true ? "记录" : reference}。`);
+    process.exit(1);
+  }
+  const summary = readSummary(projectPath, job.batch_id) || {};
+  if (args.json) {
+    console.log(JSON.stringify({ job, summary }, null, 2));
+    return;
+  }
+  const elapsed = job.started_at ? Math.max(0, Math.round((Date.now() - Date.parse(job.started_at)) / 60000)) : 0;
+  const counts = summary.total ? summary : job;
+  const anomalies = (summary.anomalies || job.anomalies || []).slice(0, 8);
+  console.log(`批次：${job.batch_id}（${job.stage}）`);
+  console.log(`状态：${job.status}${job.started_at ? `，已运行 ${elapsed} 分钟` : ""}`);
+  console.log(`进度：${counts.generated ?? counts.done ?? 0}/${counts.total ?? job.total ?? 0} 完成，失败 ${counts.failed ?? 0}，超时 ${counts.timeout ?? 0}，跳过 ${counts.skipped ?? 0}`);
+  console.log(`异常：${anomalies.length ? anomalies.map((item) => `${item.id}(${item.kind})`).join(", ") : "无"}`);
+  console.log(`摘要：${job.summary_path || "-"}`);
+  if (summary.next) console.log(`下一步：${summary.next}`);
+}
+
+if (args["job-status"] !== undefined && args["job-status"] !== false) {
+  printJobStatus(project, args["job-status"]);
+  process.exit(0);
+}
+
+function totalForStage(stage) {
+  if (stage !== "assets") return 0;
+  const tasks = readJson(tasksFile, {}).tasks;
+  return Array.isArray(tasks) ? tasks.length : 0;
+}
+
+function launchJob(id, stage, { resume = false } = {}) {
+  const source = loadJob(project, id) || {};
+  const logFile = jobLog(project, id);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  const fd = fs.openSync(logFile, "a");
+  const childArgs = ["--project", project, "--stage", stage, "--run-job", id];
+  if (args["allow-paid"] || source.args?.["allow-paid"]) {
+    childArgs.push("--allow-paid", "--budget-note", String(args["budget-note"] || source.args?.["budget-note"] || "用户已确认本批生成"));
+  }
+  if (args["allow-silent"] || source.args?.["allow-silent"]) childArgs.push("--allow-silent");
+  if (resume) childArgs.push("--resume");
+  if (args.resume) childArgs.push("--resume");
+  if (stage === "assets" && args["resume-assets"]) childArgs.push("--resume-assets");
+  if (args["max-assets"]) childArgs.push("--max-assets", String(args["max-assets"]));
+  if (args.timeout) childArgs.push("--timeout", String(args.timeout));
+  if (args["image-model"]) childArgs.push("--image-model", String(args["image-model"]));
+  const child = spawn(process.execPath, [process.argv[1], ...childArgs], {
+    cwd: project,
+    detached: true,
+    windowsHide: true,
+    stdio: ["ignore", fd, fd],
+    env: { ...process.env, AI_FILM_JOB_ID: id },
+  });
+  child.unref();
+  fs.closeSync(fd);
+  updateJob(project, id, {
+    status: "running",
+    pid: child.pid,
+    started_at: new Date().toISOString(),
+    phase: "starting",
+  });
+  return child.pid;
+}
+
+if (args.detach) {
+  if (args.approve || args.check || args.prepare || args.deliver) {
+    console.error("--detach 一次只执行一个阶段；请改用 --stage <阶段>，不要与 --prepare/--deliver/--approve/--check 同用。");
+    process.exit(1);
+  }
+  const probe = new WorkflowState(project, null, { readOnly: true });
+  const stage = args.stage ? String(args.stage) : probe.inspect().next;
+  if (!stage || !WORKFLOW_STAGES.some((item) => item.id === stage)) {
+    console.error(`未知阶段 ${stage || "(空)"}。`);
+    process.exit(1);
+  }
+  if (args["allow-paid"]) {
+    const config = readJson(path.join(project, "00_producer/project.json"), {});
+    if (config.budget?.paid_allowed !== true) {
+      console.error("当前项目未授权付费；请先通过 new_project.mjs --brief 确认 budget。");
+      process.exit(2);
+    }
+  }
+  const batchId = newBatchId(stage);
+  const total = totalForStage(stage);
+  const job = createJob(project, { stage, batchId, total, args: { ...args, detach: undefined } });
+  launchJob(batchId, stage);
+  console.log(`后台批次已启动：${batchId}`);
+  console.log(`阶段：${stage}；总数：${total}`);
+  console.log(`查看状态：node scripts/canvas_workflow.mjs --project "${project}" --job-status ${batchId}`);
+  console.log(`日志：${job.log_path}`);
+  process.exit(0);
+}
+
+if (args["job-resume"]) {
+  const reference = args["job-resume"];
+  const job = reference === true
+    ? latestJob(project)
+    : loadJob(project, String(reference));
+  if (!job) {
+    console.error(`找不到可恢复的批次 ${reference === true ? "" : reference}。`);
+    process.exit(1);
+  }
+  if (!["queued", "running", "interrupted", "failed", "timeout"].includes(job.status)) {
+    console.error(`批次 ${job.batch_id} 当前是 ${job.status}，不在可恢复状态。`);
+    process.exit(2);
+  }
+  if (isProcessAlive(job.pid)) {
+    console.error(`批次 ${job.batch_id} 的后台进程仍在运行；先查 --job-status，不要重复提交。`);
+    process.exit(2);
+  }
+  if (["passed", "awaiting_approval"].includes(job.status)) {
+    console.error(`批次 ${job.batch_id} 已到 ${job.status}，无需恢复；请直接处理验收或下一阶段。`);
+    process.exit(2);
+  }
+  if (job.stage !== "assets") {
+    console.error("--job-resume 当前只支持 assets；首帧与视频将在下一阶段接入。");
+    process.exit(2);
+  }
+  launchJob(job.batch_id, job.stage, { resume: true });
+  console.log(`批次 ${job.batch_id} 已恢复。`);
+  console.log(`查看状态：node scripts/canvas_workflow.mjs --project "${project}" --job-status ${job.batch_id}`);
+  process.exit(0);
+}
+
 const workflow = new WorkflowState(project, null, { readOnly: Boolean(args.check) });
-const planned = args.stage ? [String(args.stage)]
-  : args.prepare ? ["canvas", "assets", "frames", ...(args["generate-video"] ? ["videos"] : [])]
-    : args.deliver ? ["render", "review", "publish"]
-      : [workflow.inspect().next].filter(Boolean);
+const activeJob = args["run-job"] ? loadJob(project, String(args["run-job"])) : null;
+if (args["run-job"] && !activeJob) {
+  console.error(`找不到批次 ${args["run-job"]}。`);
+  process.exit(1);
+}
+if (activeJob && args.stage && String(args.stage) !== activeJob.stage) {
+  console.error(`批次 ${activeJob.batch_id} 属于 ${activeJob.stage}，与 --stage ${args.stage} 不一致。`);
+  process.exit(1);
+}
+
+const planned = activeJob ? [activeJob.stage]
+  : args.stage ? [String(args.stage)]
+    : args.prepare ? ["canvas", "assets", "frames", ...(args["generate-video"] ? ["videos"] : [])]
+      : args.deliver ? ["render", "review", "publish"]
+        : [workflow.inspect().next].filter(Boolean);
 if (args.check) {
   console.log(JSON.stringify({ project, ...workflow.inspect() }, null, 2));
   process.exit(0);
@@ -72,6 +233,113 @@ if (paidArgs.length && config.budget?.paid_allowed !== true) {
   process.exit(2);
 }
 
+let jobTimer = null;
+let currentPhase = activeJob?.phase || null;
+if (activeJob) process.env.AI_FILM_JOB_ID = activeJob.batch_id;
+
+function jobPhase(phase, extra = {}) {
+  currentPhase = phase;
+  if (!activeJob) return;
+  try { updateJob(project, activeJob.batch_id, { phase, ...extra }); } catch {}
+}
+
+function startHeartbeat() {
+  if (!activeJob || jobTimer) return;
+  updateJob(project, activeJob.batch_id, {
+    status: "running",
+    pid: process.pid,
+    started_at: activeJob.started_at || new Date().toISOString(),
+    phase: currentPhase || "starting",
+  });
+  jobTimer = setInterval(() => {
+    try { updateJob(project, activeJob.batch_id, { phase: currentPhase || "running" }); } catch {}
+  }, 30000);
+  jobTimer.unref?.();
+}
+
+function assetCounts() {
+  const tasks = readJson(tasksFile, {}).tasks;
+  if (!Array.isArray(tasks)) return null;
+  const count = (status) => tasks.filter((task) => task.status === status).length;
+  const anomalies = tasks
+    .filter((task) => ["failed", "timeout"].includes(task.status))
+    .slice(0, 20)
+    .map((task) => ({ id: task.id, kind: task.status, message: task.error || "" }));
+  return {
+    total: tasks.length,
+    generated: count("generated") + count("exists"),
+    skipped: count("skipped"),
+    failed: count("failed"),
+    timeout: count("timeout"),
+    pending: count("pending") + count("generating") + count("dry-run"),
+    anomalies,
+  };
+}
+
+function buildSummary(stageId, stageState, error) {
+  const counts = stageId === "assets" ? assetCounts() : null;
+  const status = error ? "failed"
+    : stageState?.status === "passed" ? "passed"
+      : stageState?.status === "awaiting_approval" ? "awaiting_approval"
+        : "failed";
+  const anomalies = counts?.anomalies || [];
+  if (error) anomalies.unshift({ id: "stage", kind: "error", message: error.message });
+  if (!error && stageState?.status === "failed" && (stageState.error || stageState.reason)) {
+    anomalies.unshift({ id: "stage", kind: "failed", message: stageState.error || stageState.reason });
+  }
+  const next = status === "passed"
+    ? `下一阶段：${workflow.inspect().next || "完成"}`
+    : status === "awaiting_approval"
+      ? `人工确认：node scripts/canvas_workflow.mjs --project <项目> --approve ${stageId} --note "<依据>"`
+      : stageId === "assets"
+        ? `继续：node scripts/canvas_workflow.mjs --project <项目> --job-resume ${activeJob?.batch_id || "<批次ID>"}`
+        : `重跑：node scripts/canvas_workflow.mjs --project <项目> --stage ${stageId}`;
+  return {
+    stage: stageId,
+    status,
+    total: counts?.total ?? 0,
+    generated: counts?.generated ?? 0,
+    skipped: counts?.skipped ?? 0,
+    failed: counts?.failed ?? 0,
+    timeout: counts?.timeout ?? 0,
+    pending: counts?.pending ?? 0,
+    anomalies,
+    next,
+    report_path: stageId === "assets" ? "05_assets/asset-tasks.json" : null,
+  };
+}
+
+async function finalizeJob(error = null) {
+  if (!activeJob) return;
+  const state = workflow.inspect();
+  const stageState = state.stages[activeJob.stage];
+  try {
+    const summary = buildSummary(activeJob.stage, stageState, error);
+    writeSummary(project, activeJob.batch_id, summary);
+    updateJob(project, activeJob.batch_id, {
+      status: summary.status,
+      total: summary.total,
+      done: summary.generated + summary.skipped,
+      failed: summary.failed,
+      timeout: summary.timeout,
+      anomalies: summary.anomalies,
+      next: summary.next,
+      ...(error ? { error: error.message } : {}),
+    });
+    writeHandoff(project, {
+      stage: activeJob.stage,
+      status: summary.status,
+      summary,
+      batchId: activeJob.batch_id,
+      error,
+    });
+  } catch (writeError) {
+    console.error(`批次摘要写入失败：${writeError.message}`);
+  } finally {
+    if (jobTimer) clearInterval(jobTimer);
+  }
+}
+
 async function publishRuntimeNode() {
   const target = await runtime.openCanvas();
   const types = (await runtime.client.call("getCanvas", { include: ["nodeTypes"], limit: 100 }, target)).availableNodeTypes || [];
@@ -96,12 +364,14 @@ async function execute(id) {
   workflow.start(id);
   try {
     if (["intake", "spec", "channels", "style", "script", "storyboard"].includes(id)) {
+      jobPhase(`${id}:check`);
       const problems = stageProblems(project, id);
       const manual = WORKFLOW_STAGES.find((stage) => stage.id === id).manual;
       workflow.finish(id, problems.length ? "failed" : manual ? "awaiting_approval" : "passed", { evidence: "当前领域确认与质量闸门", ...(problems.length ? { error: problems.join("\n") } : {}) });
       return;
     }
     if (id === "canvas") {
+      jobPhase("canvas:sync");
       await runtime.openCanvas();
       await runtime.run("sync_canvas.mjs", ["--project", project, "--push"]);
       workflow.finish(id, "passed", { evidence: "04_storyboard/.canvas-sync.json" });
@@ -110,15 +380,26 @@ async function execute(id) {
     }
     if (id === "assets") {
       if (["A", "B"].includes(config.channels?.route)) {
-        const tasks = readJson(path.join(project, "05_assets/asset-tasks.json"), {});
+        const tasks = readJson(tasksFile, {});
         const unfinished = (tasks.tasks || []).filter((task) => !["exists", "generated", "skipped"].includes(task.status)).map((task) => ({ id: task.id, type: task.asset_type, status: task.status, output: task.output || task.file || null }));
         const recovery = args["resume-assets"] && unfinished.length && unfinished.every((task) => task.type !== "master");
-        if (args["resume-assets"] && !recovery) throw Object.assign(new Error("--resume-assets 只能恢复补充资产板生成失败的阶段；请先执行 assets 并保留失败原因。"), { code: 2 });
-        if (!recovery) {
-          await runtime.run("gen_assets.mjs", ["--project", project, "--type", "master", ...paidArgs]);
-          await runtime.run("gen_assets.mjs", ["--project", project, "--type", "character,prop,sceneGrid", ...paidArgs]);
+        if (args["resume-assets"] && unfinished.length && !recovery) throw Object.assign(new Error("--resume-assets 只能恢复补充资产板生成失败的阶段；请先执行 assets 并保留失败原因。"), { code: 2 });
+        if (!recovery && !args["resume-assets"]) {
+          jobPhase("assets:master");
+          const assetArgs = [
+            "--concurrency", "3",
+            ...(args.resume ? ["--resume"] : []),
+            ...(args["max-assets"] ? ["--max-assets", String(args["max-assets"])] : []),
+            ...(args.timeout ? ["--timeout", String(args.timeout)] : []),
+            ...(args["image-model"] ? ["--image-model", String(args["image-model"])] : []),
+          ];
+          await runtime.run("gen_assets.mjs", ["--project", project, "--type", "master", ...assetArgs, ...paidArgs]);
+          jobPhase("assets:sheets");
+          await runtime.run("gen_assets.mjs", ["--project", project, "--type", "character,prop,sceneGrid", ...assetArgs, ...paidArgs]);
         }
+        jobPhase("assets:board");
         await runtime.run("asset_board.mjs", ["--project", project, "--push"]);
+        jobPhase("assets:audit");
         await runtime.run("audit_references.mjs", ["--project", project]);
         if (recovery) {
           const record = { version: 1, recovered_at: new Date().toISOString(), previous_started_at: previous.started_at, previous_error: previous.error, unfinished, note: "只恢复流程，不重试付费任务；补充板未完成，资产仍须人工看图验收。" };
@@ -131,14 +412,18 @@ async function execute(id) {
     }
     if (id === "frames") {
       if (["A", "B"].includes(config.channels?.route)) {
+        jobPhase("frames:generate");
         await runtime.run("toonflow_bridge.mjs", ["--project", project, "--frames-only", ...paidArgs]);
+        jobPhase("frames:sheets");
         await runtime.run("make_review_sheets.mjs", ["--input", path.join(project, "05_assets/frames"), "--out", path.join(project, "05_assets/review/ai")]);
+        jobPhase("frames:audit");
         await runtime.run("audit_must_hit.mjs", ["--project", project]);
       }
       workflow.finish(id, "awaiting_approval", { evidence: "04_storyboard/must-hit.json 与联系表；等待 frame-approval.json" });
       return;
     }
     if (id === "review") {
+      jobPhase("review:init");
       for (const unit of deliveryUnits(project)) {
         try { await runtime.run("review_content.mjs", ["--project", project, "--film", unit.film, "--timeline", unit.timeline, "--qc", unit.qc, "--init"]); }
         catch (error) { if (error.code !== 2) throw error; }
@@ -149,7 +434,9 @@ async function execute(id) {
     if (id === "videos") {
       if (config.channels?.route === "A") {
         if (!args["allow-paid"]) throw Object.assign(new Error("视频生成须单独授权：重跑本阶段并传 --allow-paid --budget-note。"), { code: 2 });
+        jobPhase("videos:tasks");
         await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
+        jobPhase("videos:generate");
         await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...paidArgs]);
       } else if (config.channels?.route === "B") {
         if (stageProblems(project, id).length) await runtime.run("auto_film.mjs", ["--project", project, "--b-sample", "--no-derivatives"]);
@@ -159,12 +446,14 @@ async function execute(id) {
       return;
     }
     if (id === "render") {
+      jobPhase("render:film");
       await runtime.run("auto_film.mjs", ["--project", project, "--no-derivatives", ...(args["allow-silent"] ? ["--allow-silent"] : [])]);
       const problems = stageProblems(project, id);
       workflow.finish(id, problems.length ? "failed" : "passed", { evidence: "当前 timeline、film 与 qc", ...(problems.length ? { error: problems.join("\n") } : {}) });
       return;
     }
     if (id === "publish") {
+      jobPhase("publish:kit");
       await runtime.run("auto_film.mjs", ["--project", project, ...(args["allow-silent"] ? ["--allow-silent"] : [])]);
       await runtime.run("canvas_hub.mjs", ["--project", project, "--sync-delivery"]);
       const problems = stageProblems(project, id);
@@ -178,17 +467,45 @@ async function execute(id) {
 }
 
 try {
+  startHeartbeat();
   for (const id of selectedStages()) {
     await execute(id);
     const after = workflow.inspect().stages[id];
+    if (!activeJob) {
+      writeHandoff(project, {
+        stage: id,
+        status: after.status,
+        summary: buildSummary(id, after, null),
+      });
+    }
     if (after.status !== "passed") {
       console.error(`${id} 尚未通过：${after.reason || after.error || "请完成当前人工验收。"}`);
       process.exitCode = 2;
       break;
     }
   }
-  if (!process.exitCode) console.log(JSON.stringify(workflow.inspect(), null, 2));
+  if (!process.exitCode) {
+    if (args.json) console.log(JSON.stringify(workflow.inspect(), null, 2));
+    else {
+      const current = workflow.inspect();
+      const passed = Object.values(current.stages).filter((stage) => stage.status === "passed").length;
+      console.log(`工作流：${passed}/13 阶段通过；下一阶段：${current.next || "完成"}`);
+    }
+  }
+  await finalizeJob();
 } catch (error) {
   console.error(error.message);
   process.exitCode = error.code || 1;
-} finally { await runtime?.close(); }
+  await finalizeJob(error);
+  if (!activeJob && firstStage) {
+    writeHandoff(project, {
+      stage: firstStage,
+      status: "failed",
+      summary: buildSummary(firstStage, workflow.inspect().stages[firstStage], error),
+      error,
+    });
+  }
+} finally {
+  if (jobTimer) clearInterval(jobTimer);
+  await runtime?.close();
+}

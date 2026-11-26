@@ -213,7 +213,7 @@ export class CanvasRuntime extends EventEmitter {
       child.on("close", (code) => {
         this.emit("stage", { script, args, status: code === 0 ? "passed" : "failed", code });
         if (code === 0) resolve({ code, output });
-        else reject(Object.assign(new Error(`${script} 失败（退出码 ${code}）：\n${output.slice(-6000)}`), { code }));
+        else reject(Object.assign(new Error(`${script} 失败（退出码 ${code}）：\n${output.slice(-1500)}`), { code }));
       });
     });
   }

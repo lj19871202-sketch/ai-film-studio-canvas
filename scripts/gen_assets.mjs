@@ -29,9 +29,13 @@ import { supportsMultiReference } from "./lib/video-modes.mjs";
 import { resolveDeclaredModel } from "./lib/model-selection.mjs";
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { ratioSupportProblem } from "./lib/output-spec.mjs";
+import { updateJob } from "./lib/job.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const project = path.resolve(String(args.project || ""));
+const quiet = Boolean(args.quiet || process.env.AI_FILM_JOB_ID);
+const benchmarkEnabled = Boolean(args.benchmark);
+const benchRecords = [];
 if (args.help) {
   console.log(`用法：node scripts/gen_assets.mjs --project <项目目录> [选项]
 
@@ -74,6 +78,9 @@ if (!args.project || !fs.existsSync(project)) {
   --max-assets <N>       本次最多生成 N 张，默认取 budget.max_assets_per_run，再退回 1
   --concurrency <N>      同时等待生成的张数，默认 1；仅并行“已配置完成”的任务
   --timeout <秒>         单张等待上限，默认 300
+  --resume               只继续失败、超时或生成中的任务；先查原任务，不重复成功图
+  --quiet                只输出批次汇总，逐项日志留在调用方或批次日志
+  --benchmark            记录逐张提交/等待耗时到 08_records/benchmark-assets.json
   --force                已有产物也重新生成
   --workspace <目录>     Toonflow 工作区，默认 <项目>/toonflow
   --canvas <名称>        画布名；默认读 project.json 的 toonflow.canvas，再退回 ai-film-studio-canvas`);
@@ -718,6 +725,9 @@ for (const task of tasks) {
   const abs = path.resolve(project, task.output);
   task.exists = fs.existsSync(abs);
   task.status = task.exists && !force ? "exists" : "pending";
+  task.generation_version = Number(task.generation_version || 1);
+  task.attempt = Number(task.attempt || 0);
+  if (process.env.AI_FILM_JOB_ID) task.batch_id = process.env.AI_FILM_JOB_ID;
 }
 
 /**
@@ -761,15 +771,32 @@ function writeTaskFile() {
     if (currentKeys.has(key)) return false;
     return !replaceTypes.has(task.asset_type);
   });
+  const priorByKey = new Map(priorTasks.map((task) => [`${task.asset_type}|${task.id}`, task]));
+  const carryFields = ["batch_id", "generation_version", "attempt", "timeout_at", "last_checked_at", "error"];
   const decorated = tasks.map((task) => {
+    const prior = priorByKey.get(`${task.asset_type}|${task.id}`);
+    const carried = {};
+    if (prior) {
+      for (const key of carryFields) if (prior[key] !== undefined) carried[key] = prior[key];
+    }
+    const keepStatus = args.resume && task.status === "pending" && !task.exists && ["failed", "timeout", "generating"].includes(prior?.status)
+      ? prior.status
+      : null;
     const masters = task.masters || (task.master ? [{ id: task.id, rel: task.master }] : []);
-    if (!useReference || masters.length === 0) return task;
-    const missing = missingMasters(task);
-    return {
+    const missing = useReference && masters.length ? missingMasters(task) : [];
+    const merged = {
       ...task,
-      reference_state: missing.length ? "unanchored" : "anchored",
-      ...(missing.length ? { missing_masters: missing.map((item) => item.rel) } : {}),
+      ...carried,
+      ...(keepStatus ? { status: keepStatus } : {}),
+      ...(useReference && masters.length
+        ? {
+            reference_state: missing.length ? "unanchored" : "anchored",
+            ...(missing.length ? { missing_masters: missing.map((item) => item.rel) } : {}),
+          }
+        : {}),
     };
+    Object.assign(task, merged);
+    return merged;
   });
   const typeOrder = { master: 0, character: 1, prop: 2, sceneGrid: 3, poster: 4 };
   const merged = [...preserved, ...decorated].sort(
@@ -779,6 +806,8 @@ function writeTaskFile() {
   );
   const payload = {
     generated_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    batch_id: process.env.AI_FILM_JOB_ID || null,
     workspace,
     canvas: canvasName,
     style_ref: libraryStyle.id,
@@ -801,6 +830,7 @@ function writeTaskFile() {
       dry_run: merged.filter((task) => task.status === "dry-run").length,
       skipped: merged.filter((task) => task.status === "skipped").length,
       failed: merged.filter((task) => task.status === "failed").length,
+      timeout: merged.filter((task) => task.status === "timeout").length,
       generating: merged.filter((task) => task.status === "generating").length,
       pending: merged.filter((task) => task.status === "pending").length,
     },
@@ -825,7 +855,8 @@ if (listOnly) {
   process.exit(0);
 }
 
-const pendingAll = tasks.filter((task) => task.status === "pending");
+const resumeStatuses = new Set(["failed", "timeout", "generating"]);
+const pendingAll = tasks.filter((task) => task.status === "pending" || (args.resume && !task.exists && resumeStatuses.has(task.status)));
 const pending = pendingAll.slice(0, maxAssets);
 const deferred = pendingAll.slice(maxAssets);
 
@@ -852,8 +883,10 @@ if (deferred.length) {
       "需要更多请显式加 --max-assets <N>。",
   );
 }
-for (const task of tasks) {
-  console.log(`- ${task.id} ${task.asset_type} ${task.ratio} ${task.exists ? "已存在" : "待生成"} → ${task.output}`);
+if (!quiet || listOnly) {
+  for (const task of tasks) {
+    console.log(`- ${task.id} ${task.asset_type} ${task.ratio} ${task.exists ? "已存在" : "待生成"} → ${task.output}`);
+  }
 }
 
 if (pending.length === 0) {
@@ -1099,12 +1132,48 @@ let modelChoice = null;
 let okCount = 0;
 let skipCount = 0;
 let failCount = 0;
+let timeoutCount = 0;
 // 并发收集时多个任务会同时落台账/清单；串行化写入，避免读-改-写互相覆盖。
 let writeChain = Promise.resolve();
 function serializeWrite(fn) {
   const next = writeChain.then(fn, fn);
   writeChain = next.catch(() => {});
   return next;
+}
+
+function reportJob() {
+  const id = process.env.AI_FILM_JOB_ID;
+  if (!id) return;
+  try {
+    const all = readJson(tasksFile, {}).tasks;
+    const current = Array.isArray(all) ? all : tasks;
+    const count = (status) => current.filter((task) => task.status === status).length;
+    updateJob(project, id, {
+      total: current.length,
+      done: count("generated") + count("exists") + count("skipped"),
+      failed: count("failed"),
+      timeout: count("timeout"),
+      anomalies: current
+        .filter((task) => ["failed", "timeout"].includes(task.status))
+        .slice(0, 20)
+        .map((task) => ({ id: task.id, kind: task.status, message: task.error || "" })),
+    });
+  } catch {}
+}
+
+function writeBenchmark() {
+  if (!benchmarkEnabled) return;
+  const out = path.join(project, "08_records/benchmark-assets.json");
+  ensureDir(path.dirname(out));
+  const payload = {
+    generated_at: new Date().toISOString(),
+    batch_id: process.env.AI_FILM_JOB_ID || null,
+    count: benchRecords.length,
+    summary: { ok: okCount, skipped: skipCount, failed: failCount, timeout: timeoutCount },
+    tasks: benchRecords,
+  };
+  fs.writeFileSync(out, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  console.log(`基准记录：${path.relative(project, out)}`);
 }
 
 /**
@@ -1139,9 +1208,15 @@ async function collectGenerated(task, nodeId, modelChoice) {
 
   if (!done.ok) {
     const reason = done.status ? done.status.error || "未知错误" : `等待 ${timeoutSec}s 未完成`;
-    console.warn(
-      `${task.id}: ${done.status ? `失败 ${reason}` : reason}`,
-    );
+    if (!done.status) {
+      task.status = "timeout";
+      task.error = reason;
+      task.timeout_at = new Date().toISOString();
+      timeoutCount += 1;
+      console.warn(`${task.id}: ${reason}，标记 timeout；先查原任务再重提。`);
+      return { ok: false, reason, timeout: true };
+    }
+    console.warn(`${task.id}: 失败 ${reason}`);
     const propMaster = task.asset_type === "prop" && task.master && fs.existsSync(path.resolve(project, task.master));
     if (propMaster && !BUSY_PATTERN.test(reason)) {
       // 道具板是补充视角；master 已落地时，供应商拦截不应拖垮整批资产。
@@ -1185,12 +1260,14 @@ async function collectGenerated(task, nodeId, modelChoice) {
   fs.copyFileSync(copied, outAbs);
   task.status = "generated";
   delete task.error;
+  delete task.timeout_at;
   task.file = task.output;
   task.provider = modelChoice.providerId;
   task.model_id = modelChoice.modelId;
   task.generated_at = new Date().toISOString();
+  task.last_checked_at = task.generated_at;
   okCount += 1;
-  console.log(`${task.id}: 已保存 → ${task.output}`);
+  if (!quiet) console.log(`${task.id}: 已保存 → ${task.output}`);
 
   if (task.asset_type === "sceneGrid" && Array.isArray(task.masters) && task.masters.length) {
     try {
@@ -1201,7 +1278,7 @@ async function collectGenerated(task, nodeId, modelChoice) {
         rows: GRID_PRESETS[task.grid].rows,
       });
       task.cropped_cells = cells;
-      console.log(`场景宫格已裁成 ${cells.length} 张单格参考：${cells.map((c) => c.id).join("、")}`);
+      if (!quiet) console.log(`场景宫格已裁成 ${cells.length} 张单格参考：${cells.map((c) => c.id).join("、")}`);
     } catch (error) {
       console.warn(`场景宫格裁切失败：${error.message}`);
     }
@@ -1257,7 +1334,7 @@ for (const [index, task] of pending.entries()) {
       console.error(`${modelChoice.modelId} 不支持文生图或参考图，无法生成资产定样图。`);
       process.exit(1);
     }
-    console.log(`图片模型：${modelChoice.providerId} · ${modelChoice.modelId}`);
+    if (!quiet) console.log(`图片模型：${modelChoice.providerId} · ${modelChoice.modelId}`);
   }
 
   // 生成节点会把通道绑定在节点内部：复用节点时只改 config，请求仍可能走旧模型
@@ -1392,25 +1469,69 @@ for (const [index, task] of pending.entries()) {
     continue;
   }
 
-  console.log(`${task.id}: 生成 ${task.asset_type}（${task.ratio}）…`);
+  if (!quiet) console.log(`${task.id}: 生成 ${task.asset_type}（${task.ratio}）…`);
   jobs.push({ task, nodeId, modelChoice });
 }
 
 await runWithConcurrency(jobs, concurrency, async ({ task, nodeId, modelChoice }) => {
+  const bench = benchmarkEnabled
+    ? { id: task.id, type: task.asset_type, status: null, submit_ms: 0, wait_ms: 0, total_ms: 0, bytes: null }
+    : null;
+  if (args.resume) {
+    const current = await client
+      .call("nodeTools", { nodeId, name: "node:getGenerationStatus", args: {} }, canvasTarget)
+      .catch(() => null);
+    if (current && ["succeeded", "running", "generating"].includes(current.status)) {
+      const started = Date.now();
+      const result = await collectGenerated(task, nodeId, modelChoice);
+      if (bench) {
+        bench.status = task.status;
+        bench.wait_ms = Date.now() - started;
+        bench.total_ms = bench.wait_ms;
+      }
+      await serializeWrite(() => { writeTaskFile(); reportJob(); });
+      if (result.ok || result.timeout) {
+        if (bench && task.file && fs.existsSync(path.resolve(project, task.file))) bench.bytes = fs.statSync(path.resolve(project, task.file)).size;
+        if (bench) benchRecords.push(bench);
+        return;
+      }
+      // 原任务已成功但本地文件缺失时，先把问题留在台账里；不要用重新生成掩盖拷贝失败。
+      if (current.status === "succeeded") {
+        failCount += 1;
+        await serializeWrite(() => { writeTaskFile(); reportJob(); });
+        if (bench) benchRecords.push(bench);
+        return;
+      }
+    }
+  }
   // 节点仍在上一次生成时，Toonflow 会瞬时拒绝“切换/刷新节点”。
   // 这类错误不扣费也不产生结果，等节点空闲后重发即可。
   for (let attempt = 0; ; attempt += 1) {
-    console.log(`${task.id}: 发起生成 ${task.asset_type}（${task.ratio}）${attempt ? `（第 ${attempt + 1} 次）` : ""}…`);
+    const submittedAt = Date.now();
+    if (!quiet) console.log(`${task.id}: 发起生成 ${task.asset_type}（${task.ratio}）${attempt ? `（第 ${attempt + 1} 次）` : ""}…`);
     await client.call("nodeTools", { nodeId, name: "node:generateImage", args: {} }, canvasTarget);
+    const acceptedAt = Date.now();
     task.status = "generating";
+    task.attempt = Number(task.attempt || 0) + 1;
+    task.last_checked_at = new Date().toISOString();
     await serializeWrite(writeTaskFile);
     const result = await collectGenerated(task, nodeId, modelChoice);
-    if (result.ok) return;
-    if (attempt >= 2 || !BUSY_PATTERN.test(result.reason || "")) {
-      failCount += 1;
+    const finishedAt = Date.now();
+    if (bench) {
+      bench.status = task.status;
+      bench.submit_ms = acceptedAt - submittedAt;
+      bench.wait_ms = finishedAt - acceptedAt;
+      bench.total_ms = finishedAt - submittedAt;
+      if (task.file && fs.existsSync(path.resolve(project, task.file))) bench.bytes = fs.statSync(path.resolve(project, task.file)).size;
+    }
+    const finalFailure = !result.ok && !result.timeout && (attempt >= 2 || !BUSY_PATTERN.test(result.reason || ""));
+    if (finalFailure) failCount += 1;
+    await serializeWrite(() => { writeTaskFile(); reportJob(); });
+    if (result.ok || result.timeout || finalFailure) {
+      if (bench) benchRecords.push(bench);
       return;
     }
-    console.log(`${task.id}: 节点忙，等待 ${attempt + 1}/2 次重试…`);
+    if (!quiet) console.log(`${task.id}: 节点忙，等待 ${attempt + 1}/2 次重试…`);
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
 });
@@ -1418,15 +1539,17 @@ await runWithConcurrency(jobs, concurrency, async ({ task, nodeId, modelChoice }
 if (dryRun) {
   console.log("\ndry-run 完成：节点与提示词已配置，未调用生成 API。");
 } else {
-  console.log(`\n生成完成：成功 ${okCount}，跳过 ${skipCount}，失败 ${failCount}。`);
+  console.log(`\n生成完成：成功 ${okCount}，跳过 ${skipCount}，失败 ${failCount}，超时 ${timeoutCount}。`);
 }
 
 writeTaskFile();
+reportJob();
+writeBenchmark();
 
 // 失败不能以 0 退出：调用方会误以为资产已就绪，继续首帧或视频阶段。
 // dry-run 里的参考连接失败同样算失败，否则“配置通过”是假象。
-if (failCount > 0) {
-  console.error(`资产生成有 ${failCount} 项失败，见 05_assets/asset-tasks.json 的 status 字段。`);
+if (failCount > 0 || timeoutCount > 0) {
+  console.error(`资产生成有 ${failCount} 项失败、${timeoutCount} 项超时，见 05_assets/asset-tasks.json 的 status 字段。`);
   process.exitCode = 3;
 }
 
@@ -1512,5 +1635,5 @@ function syncManifest() {
   }
   ensureDir(path.dirname(manifestFile));
   fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-  console.log(`资产清单已更新：${path.relative(project, manifestFile)}`);
+  if (!quiet) console.log(`资产清单已更新：${path.relative(project, manifestFile)}`);
 }

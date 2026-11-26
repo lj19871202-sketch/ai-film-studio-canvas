@@ -47,6 +47,21 @@ QC 默认输出：
 
 `index.md` 列出每张联系表的镜头映射。按批次打开，看完立即把结论写进 QC / MUST-HIT / `content-acceptance.json`，不要只留在聊天里。
 
+## 单图缩略图
+
+联系表定位到具体镜头后，需要看单张细节时，先生成 512px 缩略图，再用 `review_media.mjs` 登记。未登记的图片不得直接 `view_image`。
+
+```powershell
+node .codex/skills/ai-film-studio-canvas/scripts/make_review_thumbs.mjs --project "outputs/项目" `
+  --input "05_assets/props"
+
+node .codex/skills/ai-film-studio-canvas/scripts/review_media.mjs --project "outputs/项目" `
+  --session "<验收会话ID>" --task "P02" `
+  --file "05_assets/review/thumbs/001-P02_master_v01.jpg" --note "核对道具文字"
+```
+
+输出目录默认 `05_assets/review/thumbs/`，清单为 `thumbnails.json`。缩略图只用于单镜头细节，不替代联系表批次验收；批量生成阶段不自动调用，避免为整批资产增加额外耗时。原图仍只允许在已定位失败镜头时打开，每轮最多 1 张。
+
 ## 审查顺序
 
 1. 先读 `index.md` 与 `review-packet.json`，确认本批联系表、镜头范围和字节数。

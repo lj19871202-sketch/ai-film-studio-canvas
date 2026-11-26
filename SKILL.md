@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在 Toonflow 单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。用户要求在 Toonflow 画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.3.1"
+  version: "1.4.1"
   displayName: AI 影视工作室（Toonflow 单画布全链路）
 ---
 
@@ -34,6 +34,8 @@ metadata:
 5. 复用已有同名节点，按镜头/资产 ID 返工；批量连线合并到一次 `connectNodes`（单次不超过 64 条）。失败先查原任务状态，不能用重新触发生成代替查询。
 6. 本地仅保留必要的项目快照、台账、联系表与交付件。这是可靠性与验收需要，不是反复搬运媒体。
 7. 不为提速取消闸门、跳过首帧审查、合并未授权生成或把“已开始”写成“已完成”。
+8. 付费批量生成一次只启动一个阶段；用 `--detach` 后结束 turn，后续只读 `--job-status` 摘要，不在对话里高频轮询。
+9. 看图先走联系表或 512px 缩略图，并用 `review_media.mjs` 登记；原图只用于已定位失败镜头，每轮最多 1 张。
 
 ## 与旧技能的差别
 
@@ -117,9 +119,35 @@ node $s/canvas_workflow.mjs --project $p --approve assets --note "已核对当�
 node $s/canvas_workflow.mjs --project $p --approve frames --note "已逐张核对当前全部首帧与分镜动作"
 ```
 
+付费批量或首帧数量较多时，不要用 `--prepare` 在对话里同步等完。一次只启动一个阶段：
+
+```powershell
+node $s/canvas_workflow.mjs --project $p --stage assets --detach --allow-paid --budget-note "本批资产已授权"
+node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
+node $s/canvas_workflow.mjs --project $p --job-resume <批次ID>
+```
+
+`--detach` 立即返回 `batch_id`，主 turn 可以结束；后台进程继续生成。`--job-status` 只读 `00_producer/jobs/*.summary.json`，不给模型返回完整任务清单。`--job-resume` 先查未完成任务的原节点状态，`timeout` 不等于失败，确认没有有效输出才重提。首帧与视频阶段暂未接入后台恢复，仍按单阶段人工推进。
+
+先用 5 张图测一次耗时，再决定并发与批次大小：
+
+```powershell
+node $s/benchmark_assets.mjs --project $p --count 5 --allow-paid --budget-note "基准测试 5 张"
+```
+
 补充角色板/道具板失败、但定样图已齐备时，可用 `--stage assets --resume-assets` 只重跑免费看板与参考审计。它不会重试付费生成，未完成项写入 `00_producer/asset-recovery.json`，阶段仍停在人工验收，不能据此自动通过。
 
 使用 `make_review_sheets.mjs` 的联系表审查，`audit_must_hit.mjs` 记录结果；看图预算沿用 [references/visual-review-budget.md](references/visual-review-budget.md)。失败后先读 `asset-tasks.json` / `video-tasks.json`，只修复失败项。
+
+需要看单张细节时，先生成 512px 缩略图，再用 `review_media.mjs` 登记；未登记的图片不得 `view_image`：
+
+```powershell
+node $s/make_review_thumbs.mjs --project $p --input "05_assets/props"
+node $s/review_media.mjs --project $p --session "<验收会话ID>" --task P02 `
+  --file "05_assets/review/thumbs/001-P02_master_v01.jpg" --note "核对道具文字"
+```
+
+缩略图默认输出到 `05_assets/review/thumbs/`，清单为 `thumbnails.json`；批量阶段不会自动生成，避免为整批资产额外增加耗时。
 
 ### 3. 配音、视频、剪辑与质检
 
@@ -152,6 +180,11 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 | `canvas_workflow.mjs --prepare` | `canvas → assets → frames` 阶段别名 | 不绕过依赖；生成需 `--allow-paid` |
 | `canvas_workflow.mjs --deliver` | `render → review → publish` 阶段别名 | 待内容验收即停止，不自动发布 |
 | `canvas_workflow.mjs --check` | 查看 13 阶段、当前下一歩与失效原因 | 只读，不启动 Toonflow 会话 |
+| `canvas_workflow.mjs --stage <阶段> --detach` | 后台执行单个阶段并立即返回批次 | 写 `00_producer/jobs/` 台账与日志 |
+| `canvas_workflow.mjs --job-status [ID]` | 只读批次进度与异常摘要 | 无 |
+| `canvas_workflow.mjs --job-resume [ID]` | 查原任务状态后恢复资产批次 | 仅重提确认失败的项 |
+| `benchmark_assets.mjs --count 5` | 记录 5 张图的提交/等待耗时 | 真实计费，必须显式 `--allow-paid` |
+| `make_review_thumbs.mjs --input <目录>` | 生成 512px 单图缩略图 | 不替代联系表；先登记后查看 |
 | `canvas_hub.mjs --sync-delivery` | 把配音、成片建立为同画布节点 | 镜像媒体路径，不上传 Base64 |
 
 ## 运行边界
