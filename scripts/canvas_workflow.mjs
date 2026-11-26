@@ -92,6 +92,7 @@ async function publishRuntimeNode() {
 }
 
 async function execute(id) {
+  const previous = workflow.inspect().stages[id];
   workflow.start(id);
   try {
     if (["intake", "spec", "channels", "style", "script", "storyboard"].includes(id)) {
@@ -109,13 +110,23 @@ async function execute(id) {
     }
     if (id === "assets") {
       if (["A", "B"].includes(config.channels?.route)) {
-        await runtime.run("gen_assets.mjs", ["--project", project, "--type", "master", ...paidArgs]);
-        await runtime.run("gen_assets.mjs", ["--project", project, "--type", "character,prop,sceneGrid", ...paidArgs]);
+        const tasks = readJson(path.join(project, "05_assets/asset-tasks.json"), {});
+        const unfinished = (tasks.tasks || []).filter((task) => !["exists", "generated", "skipped"].includes(task.status)).map((task) => ({ id: task.id, type: task.asset_type, status: task.status, output: task.output || task.file || null }));
+        const recovery = args["resume-assets"] && unfinished.length && unfinished.every((task) => task.type !== "master");
+        if (args["resume-assets"] && !recovery) throw Object.assign(new Error("--resume-assets 只能恢复补充资产板生成失败的阶段；请先执行 assets 并保留失败原因。"), { code: 2 });
+        if (!recovery) {
+          await runtime.run("gen_assets.mjs", ["--project", project, "--type", "master", ...paidArgs]);
+          await runtime.run("gen_assets.mjs", ["--project", project, "--type", "character,prop,sceneGrid", ...paidArgs]);
+        }
         await runtime.run("asset_board.mjs", ["--project", project, "--push"]);
         await runtime.run("audit_references.mjs", ["--project", project]);
+        if (recovery) {
+          const record = { version: 1, recovered_at: new Date().toISOString(), previous_started_at: previous.started_at, previous_error: previous.error, unfinished, note: "只恢复流程，不重试付费任务；补充板未完成，资产仍须人工看图验收。" };
+          fs.writeFileSync(path.join(project, "00_producer/asset-recovery.json"), `${JSON.stringify(record, null, 2)}\n`);
+        }
       }
       const problems = stageProblems(project, id);
-      workflow.finish(id, problems.length ? "failed" : "awaiting_approval", { evidence: "资产任务与参考审计", ...(problems.length ? { error: problems.join("\n") } : {}) });
+      workflow.finish(id, problems.length ? "failed" : "awaiting_approval", { evidence: "资产任务与参考审计", ...(args["resume-assets"] ? { recovery: "00_producer/asset-recovery.json" } : {}), ...(problems.length ? { error: problems.join("\n") } : {}) });
       return;
     }
     if (id === "frames") {

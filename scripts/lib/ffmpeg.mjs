@@ -25,6 +25,12 @@ export function toonflowDataRoots(env = process.env) {
     for (const root of [localAppData, appData].filter(Boolean)) {
       roots.push(path.join(root, "toonflow"), path.join(root, "Toonflow"));
     }
+    // Toonflow 可以装在任何盘；环境变量丢失时仍要能找到异盘安装。
+    for (let code = 65; code <= 90; code += 1) {
+      const drive = String.fromCharCode(code) + ":\\";
+      if (!fs.existsSync(drive)) continue;
+      roots.push(path.join(drive, "toonflow"), path.join(drive, "Toonflow"));
+    }
   } else {
     roots.push(path.join(os.homedir(), ".toonflow"));
   }

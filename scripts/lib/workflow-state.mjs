@@ -54,6 +54,29 @@ const hashFile = (project, relative) => {
   walk(absolute);
   return digest(files.sort().map((item) => [path.relative(absolute, item).replaceAll("\\", "/"), digest(fs.readFileSync(item))]));
 };
+const decisionConfigOf = (project) => {
+  const config = structuredClone(configOf(project));
+  delete config.updated_at;
+  delete config.auto_profile?.detected_at;
+  delete config.budget?.used;
+  delete config.budget?.note;
+  delete config.channels?.checked_at;
+  delete config.channels?.connection_error;
+  delete config.channels?.workspace;
+  delete config.channels?.canvas;
+  delete config.channels?.plan_file;
+  delete config.channels?.route_selection?.decided_at;
+  delete config.channels?.model_selection?.decided_at;
+  delete config.production_profile?.generatedAt;
+  return config;
+};
+const decisionHash = (project) => digest(decisionConfigOf(project));
+const decisionSnapshotOf = (project) => {
+  const config = structuredClone(configOf(project));
+  delete config.budget?.used;
+  delete config.budget?.note;
+  return config;
+};
 const clipFile = (project, shotId) => ["mp4", "mov", "webm", "mkv"].map((ext) => `06_video/clips/${shotId}.${ext}`).find((relative) => fs.existsSync(file(project, relative))) || null;
 const assetEvidence = (project) => {
   const manifest = readJson(file(project, "05_assets/asset-manifest.json"), {});
@@ -111,7 +134,25 @@ export function stageInputs(project, id) {
 
 export function stageFingerprint(project, id) {
   const approvalFile = { assets: "00_producer/asset-approval.json", frames: "04_storyboard/frame-approval.json", review: "07_delivery/content-acceptance.json" }[id];
-  return digest(stageInputs(project, id).filter((relative) => relative !== approvalFile).map((relative) => [relative, hashFile(project, relative)]));
+  const inputs = stageInputs(project, id).filter((relative) => relative !== approvalFile && relative !== "00_producer/channel-plan.json");
+  return digest(inputs.map((relative) => [relative, relative === "00_producer/project.json" ? decisionHash(project) : hashFile(project, relative)]));
+}
+
+function compatibleInputFingerprint(project, id, previous, state) {
+  const current = digest([stageFingerprint(project, id), dependencyFingerprint(project, id, state)]);
+  if (previous?.input_sha256 === current) return current;
+  const priorApproval = previous?.approval;
+  const priorFingerprint = ["intake", "spec", "channels", "style"].includes(id) && priorApproval?.note
+    ? digest(stageInputs(project, id).filter((relative) => relative !== "00_producer/channel-plan.json").map((relative) => [relative, relative === "00_producer/project.json" ? priorApproval.decision_sha256 || decisionHash(project) : hashFile(project, relative)]))
+    : null;
+  const previousIndex = ids.indexOf(id) - 1;
+  const previousStage = previousIndex >= 0 ? state.stages[ids[previousIndex]] : null;
+  const previousApproval = previousStage?.approval;
+  const previousId = ids[previousIndex];
+  const dependency = previousStage?.status === "passed" && previousApproval?.subject_sha256 && ["intake", "spec", "channels", "style"].includes(previousId)
+    ? digest([previousApproval.subject_sha256, previousStage.finished_at || null, previousApproval.confirmed_at || null])
+    : dependencyFingerprint(project, id, state);
+  return digest([priorFingerprint || stageFingerprint(project, id), dependency]);
 }
 
 function dependencyFingerprint(project, id, state = null) {
@@ -271,7 +312,7 @@ export class WorkflowState {
     const stages = {};
     for (const definition of WORKFLOW_STAGES) {
       const previous = this.state.stages[definition.id];
-      const fingerprint = digest([stageFingerprint(this.project, definition.id), dependencyFingerprint(this.project, definition.id, this.state)]);
+      const fingerprint = compatibleInputFingerprint(this.project, definition.id, previous, this.state);
       let status = previous?.status || "pending";
       let reason = null;
       if (status === "running" && this.interrupted.includes(definition.id)) { status = "failed"; reason = "上次执行中断，未完成本阶段；请重跑。"; }
@@ -299,7 +340,8 @@ export class WorkflowState {
 
   start(id) {
     const current = this.assertReady(id);
-    this.state.stages[id] = { status: "running", input_sha256: current.current_input_sha256, started_at: new Date().toISOString() };
+    const previousError = current.status === "failed" ? current.error : null;
+    this.state.stages[id] = { status: "running", input_sha256: current.current_input_sha256, started_input_sha256: current.current_input_sha256, started_at: new Date().toISOString(), ...(previousError ? { previous_error: previousError } : {}) };
     this.event(id, "started");
     this.save();
     return true;
@@ -309,7 +351,8 @@ export class WorkflowState {
     const current = this.state.stages[id];
     if (current?.status !== "running") throw new Error(`${id} 没有本阶段执行记录，不能登记结果。`);
     const status = result === "passed" ? "passed" : result === "awaiting_approval" ? "awaiting_approval" : "failed";
-    this.state.stages[id] = { ...current, status, finished_at: new Date().toISOString(), ...details };
+    const inputSha256 = status === "passed" ? compatibleInputFingerprint(this.project, id, current, this.state) : current.input_sha256;
+    this.state.stages[id] = { ...current, status, input_sha256: inputSha256, finished_at: new Date().toISOString(), ...details };
     this.event(id, status, details);
     this.save();
   }
@@ -329,7 +372,7 @@ export class WorkflowState {
       fs.writeFileSync(file(this.project, relative), `${JSON.stringify(approval, null, 2)}\n`);
     }
     this.state.stages[id].status = "running";
-    const evidence = { result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: stageFingerprint(this.project, id) };
+    const evidence = { result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: stageFingerprint(this.project, id), ...(WORKFLOW_STAGES.find((stage) => stage.id === id && ["intake", "spec", "channels", "style"].includes(id)) ? { decision_sha256: decisionHash(this.project), decision_snapshot: decisionSnapshotOf(this.project) } : {}) };
     this.finish(id, "passed", { approval: evidence });
     return evidence;
   }

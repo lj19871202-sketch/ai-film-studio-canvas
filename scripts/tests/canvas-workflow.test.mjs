@@ -37,6 +37,7 @@ intake.finish("intake", "awaiting_approval");
 assert.throws(() => intake.approve("intake", "  "), /必须填写 --note/);
 intake.approve("intake", "用户已在对话确认九项与单集时长");
 assert.equal(intake.inspect().stages.intake.status, "passed");
+assert.ok(intake.state.stages.intake.approval.decision_snapshot, "人工决定保留独立快照，不受后续进度回写影响");
 assert.throws(() => intake.approve("publish", "越级"), /前置阶段|不是人工确认/);
 
 const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-legacy-"));
@@ -70,6 +71,19 @@ assert.equal(chain.inspect().stages.videos.status, "blocked");
 chain.state.stages.frames = previousFrames;
 chain.state.stages.frames.finished_at = new Date(Date.now() + 1000).toISOString();
 assert.equal(chain.inspect().stages.videos.status, "stale", "上游重新执行后，下游旧通过必须失效");
+
+const outputRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-output-"));
+const outputState = new WorkflowState(outputRoot);
+for (const id of ["intake", "spec", "channels", "style", "script", "storyboard"]) {
+  outputState.start(id);
+  outputState.finish(id, "passed", { approval: { note: "已确认" } });
+}
+outputState.start("canvas");
+fs.mkdirSync(path.join(outputRoot, "04_storyboard"), { recursive: true });
+fs.writeFileSync(path.join(outputRoot, "04_storyboard/.canvas-sync.json"), JSON.stringify({ synchronized_at: "2026-11-26T01:18:24.000Z" }));
+outputState.finish("canvas", "passed");
+assert.equal(outputState.inspect().stages.canvas.status, "passed", "阶段输出在完成时写入后，不得让本阶段立即失效");
+assert.notEqual(outputState.state.stages.canvas.started_input_sha256, outputState.state.stages.canvas.input_sha256, "执行开始与完成的输入证据分别留痕");
 
 write("00_producer/project.json", {
   brief_status: "confirmed", field_sources: { genre: "user", duration: "user" },
@@ -110,6 +124,23 @@ fs.writeFileSync(path.join(directoryRoot, "05_assets/master/a.png"), "one");
 const directoryBefore = stageFingerprint(directoryRoot, "assets");
 fs.writeFileSync(path.join(directoryRoot, "05_assets/master/a.png"), "two");
 assert.notEqual(stageFingerprint(directoryRoot, "assets"), directoryBefore, "目录中媒体变化必须使指纹变化");
+const progressConfig = JSON.parse(fs.readFileSync(path.join(directoryRoot, "00_producer/project.json"), "utf8"));
+progressConfig.budget = { paid_allowed: true, amount_limit: null, used: 0, note: "第一次资产授权" };
+fs.writeFileSync(path.join(directoryRoot, "00_producer/project.json"), JSON.stringify(progressConfig));
+const beforeProgress = stageFingerprint(directoryRoot, "intake");
+progressConfig.updated_at = "2026-11-26T00:00:00.000Z";
+progressConfig.budget.used = 12;
+progressConfig.budget.note = "本次仅重试失败资产";
+progressConfig.channels.checked_at = "2026-11-26T00:00:00.000Z";
+progressConfig.channels.connection_error = null;
+fs.writeFileSync(path.join(directoryRoot, "00_producer/project.json"), JSON.stringify(progressConfig));
+assert.equal(stageFingerprint(directoryRoot, "intake"), beforeProgress, "生成进度回写不能把项目退回立项");
+progressConfig.budget.amount_limit = 100;
+fs.writeFileSync(path.join(directoryRoot, "00_producer/project.json"), JSON.stringify(progressConfig));
+assert.notEqual(stageFingerprint(directoryRoot, "intake"), beforeProgress, "预算上限变化必须重新确认");
+progressConfig.budget.max_assets_per_run = 40;
+fs.writeFileSync(path.join(directoryRoot, "00_producer/project.json"), JSON.stringify(progressConfig));
+assert.notEqual(stageFingerprint(directoryRoot, "assets"), directoryBefore, "下游资产阶段仍需感知批次上限");
 
 const seriesRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-series-"));
 fs.mkdirSync(path.join(seriesRoot, "00_producer"), { recursive: true });

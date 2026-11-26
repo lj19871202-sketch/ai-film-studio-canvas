@@ -239,6 +239,7 @@ if (!args["image-model"] && imageModelSpec) {
 }
 const timeoutSec = Number(args.timeout || 300);
 const pollMs = 2500;
+const BUSY_PATTERN = /图片处理中|请完成后再切换|刷新节点|正在生成|busy/i;
 
 /**
  * 用户参考图：这是唯一“不靠模型想象造型”的输入。
@@ -798,6 +799,7 @@ function writeTaskFile() {
       generated: merged.filter((task) => task.status === "generated").length,
       exists: merged.filter((task) => task.status === "exists").length,
       dry_run: merged.filter((task) => task.status === "dry-run").length,
+      skipped: merged.filter((task) => task.status === "skipped").length,
       failed: merged.filter((task) => task.status === "failed").length,
       generating: merged.filter((task) => task.status === "generating").length,
       pending: merged.filter((task) => task.status === "pending").length,
@@ -1095,6 +1097,7 @@ function cropSceneGrid({ gridFile, locations, cols, rows }) {
 
 let modelChoice = null;
 let okCount = 0;
+let skipCount = 0;
 let failCount = 0;
 // 并发收集时多个任务会同时落台账/清单；串行化写入，避免读-改-写互相覆盖。
 let writeChain = Promise.resolve();
@@ -1135,12 +1138,22 @@ async function collectGenerated(task, nodeId, modelChoice) {
   const done = await waitGeneration(nodeId);
 
   if (!done.ok) {
+    const reason = done.status ? done.status.error || "未知错误" : `等待 ${timeoutSec}s 未完成`;
     console.warn(
-      `${task.id}: ${done.status ? `失败 ${done.status.error || "未知错误"}` : `等待 ${timeoutSec}s 未完成`}`,
+      `${task.id}: ${done.status ? `失败 ${reason}` : reason}`,
     );
+    const propMaster = task.asset_type === "prop" && task.master && fs.existsSync(path.resolve(project, task.master));
+    if (propMaster && !BUSY_PATTERN.test(reason)) {
+      // 道具板是补充视角；master 已落地时，供应商拦截不应拖垮整批资产。
+      task.status = "skipped";
+      task.error = reason;
+      skipCount += 1;
+      console.warn(`${task.id}: 已有道具 master，跳过补充板（${reason}）`);
+      return { ok: true, skipped: true };
+    }
     task.status = "failed";
-    failCount += 1;
-    return;
+    task.error = reason;
+    return { ok: false, reason };
   }
 
   const url = done.status.outputs?.image?.value?.url;
@@ -1163,14 +1176,15 @@ async function collectGenerated(task, nodeId, modelChoice) {
   if (!copied) {
     console.warn(`${task.id}: 生成成功但找不到图片文件。`);
     task.status = "failed";
-    failCount += 1;
-    return;
+    task.error = "生成成功但找不到图片文件";
+    return { ok: false, reason: task.error };
   }
 
   const outAbs = path.resolve(project, task.output);
   ensureDir(path.dirname(outAbs));
   fs.copyFileSync(copied, outAbs);
   task.status = "generated";
+  delete task.error;
   task.file = task.output;
   task.provider = modelChoice.providerId;
   task.model_id = modelChoice.modelId;
@@ -1206,6 +1220,7 @@ async function collectGenerated(task, nodeId, modelChoice) {
     writeTaskFile();
     syncManifest();
   });
+  return { ok: true };
 }
 
 const jobs = [];
@@ -1382,17 +1397,28 @@ for (const [index, task] of pending.entries()) {
 }
 
 await runWithConcurrency(jobs, concurrency, async ({ task, nodeId, modelChoice }) => {
-  console.log(`${task.id}: 发起生成 ${task.asset_type}（${task.ratio}）…`);
-  await client.call("nodeTools", { nodeId, name: "node:generateImage", args: {} }, canvasTarget);
-  task.status = "generating";
-  await serializeWrite(writeTaskFile);
-  await collectGenerated(task, nodeId, modelChoice);
+  // 节点仍在上一次生成时，Toonflow 会瞬时拒绝“切换/刷新节点”。
+  // 这类错误不扣费也不产生结果，等节点空闲后重发即可。
+  for (let attempt = 0; ; attempt += 1) {
+    console.log(`${task.id}: 发起生成 ${task.asset_type}（${task.ratio}）${attempt ? `（第 ${attempt + 1} 次）` : ""}…`);
+    await client.call("nodeTools", { nodeId, name: "node:generateImage", args: {} }, canvasTarget);
+    task.status = "generating";
+    await serializeWrite(writeTaskFile);
+    const result = await collectGenerated(task, nodeId, modelChoice);
+    if (result.ok) return;
+    if (attempt >= 2 || !BUSY_PATTERN.test(result.reason || "")) {
+      failCount += 1;
+      return;
+    }
+    console.log(`${task.id}: 节点忙，等待 ${attempt + 1}/2 次重试…`);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
 });
 
 if (dryRun) {
   console.log("\ndry-run 完成：节点与提示词已配置，未调用生成 API。");
 } else {
-  console.log(`\n生成完成：成功 ${okCount}，失败 ${failCount}。`);
+  console.log(`\n生成完成：成功 ${okCount}，跳过 ${skipCount}，失败 ${failCount}。`);
 }
 
 writeTaskFile();

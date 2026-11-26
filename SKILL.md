@@ -117,6 +117,8 @@ node $s/canvas_workflow.mjs --project $p --approve assets --note "已核对当�
 node $s/canvas_workflow.mjs --project $p --approve frames --note "已逐张核对当前全部首帧与分镜动作"
 ```
 
+补充角色板/道具板失败、但定样图已齐备时，可用 `--stage assets --resume-assets` 只重跑免费看板与参考审计。它不会重试付费生成，未完成项写入 `00_producer/asset-recovery.json`，阶段仍停在人工验收，不能据此自动通过。
+
 使用 `make_review_sheets.mjs` 的联系表审查，`audit_must_hit.mjs` 记录结果；看图预算沿用 [references/visual-review-budget.md](references/visual-review-budget.md)。失败后先读 `asset-tasks.json` / `video-tasks.json`，只修复失败项。
 
 ### 3. 配音、视频、剪辑与质检
