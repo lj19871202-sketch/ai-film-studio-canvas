@@ -30,6 +30,7 @@ import { resolveDeclaredModel } from "./lib/model-selection.mjs";
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { ratioSupportProblem } from "./lib/output-spec.mjs";
 import { updateJob } from "./lib/job.mjs";
+import { cancelInterruptedTask } from "./lib/generation-task.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const project = path.resolve(String(args.project || ""));
@@ -631,6 +632,23 @@ function buildTasks() {
         only.has(item.name),
     );
     if (!locations.length) return tasks;
+    if (only && locations.length === 1 && fs.existsSync(path.resolve(project, `05_assets/locations/${identityOf(locations[0], "location")}_master_v01.png`))) {
+      const location = locations[0];
+      const id = identityOf(location, "location");
+      return [{
+        asset_type: "sceneGrid",
+        id: `SCENE_${id}`,
+        name: `${location.name || id} · 单场景参考`,
+        ratio: "16:9",
+        grid: "single",
+        cells: 1,
+        output: `05_assets/locations/${id}_v01.png`,
+        masters: [{ id, name: location.name || id, rel: `05_assets/locations/${id}_master_v01.png` }],
+        reuse_master: true,
+        prompt: "",
+        negative: "",
+      }];
+    }
     const groups = [];
     if (explicitGridKey) {
       groups.push({ gridKey: explicitGridKey, locations });
@@ -1106,6 +1124,11 @@ function cropSceneGrid({ gridFile, locations, cols, rows }) {
   const outDir = path.join(project, "05_assets/locations");
   ensureDir(outDir);
   const cells = [];
+  if (locations.length === 1) {
+    const out = path.join(outDir, `${locations[0].id}_v01.png`);
+    fs.copyFileSync(gridFile, out);
+    return [{ id: locations[0].id, name: locations[0].name, file: `05_assets/locations/${locations[0].id}_v01.png` }];
+  }
   for (const [index, location] of locations.entries()) {
     if (index >= cols * rows) break;
     const col = index % cols;
@@ -1347,8 +1370,8 @@ for (const [index, task] of pending.entries()) {
   const bound = nodeConfig?.config || {};
   if (
     modelOverride ||
-    bound.providerId !== modelChoice.providerId ||
-    bound.modelId !== modelChoice.modelId
+    (bound.providerId && bound.providerId !== modelChoice.providerId) ||
+    (bound.modelId && bound.modelId !== modelChoice.modelId)
   ) {
     await client.call("deleteNodes", { nodeIds: [nodeId] }, canvasTarget);
     const created = await client.call(
@@ -1509,6 +1532,7 @@ await runWithConcurrency(jobs, concurrency, async ({ task, nodeId, modelChoice }
   for (let attempt = 0; ; attempt += 1) {
     const submittedAt = Date.now();
     if (!quiet) console.log(`${task.id}: 发起生成 ${task.asset_type}（${task.ratio}）${attempt ? `（第 ${attempt + 1} 次）` : ""}…`);
+    await cancelInterruptedTask(client, canvasTarget, nodeId, task.id);
     await client.call("nodeTools", { nodeId, name: "node:generateImage", args: {} }, canvasTarget);
     const acceptedAt = Date.now();
     task.status = "generating";

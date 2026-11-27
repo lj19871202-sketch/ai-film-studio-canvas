@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   createJob,
+  guardActiveJob,
   listJobs,
   loadJob,
   readSummary,
@@ -50,6 +51,16 @@ test("job lifecycle keeps a compact summary and recovers dead workers", () => {
     updateJob(project, "ASSETS-DEAD", { status: "running", pid: 999999 });
     const recovered = scanUnfinished(project);
     assert.equal(recovered.find((job) => job.batch_id === "ASSETS-DEAD").status, "interrupted");
+
+    const otherProject = path.join(root, "other-project");
+    fs.mkdirSync(otherProject, { recursive: true });
+    createJob(otherProject, { stage: "canvas", batchId: "CANVAS-LIVE" });
+    updateJob(otherProject, "CANVAS-LIVE", { status: "running", pid: process.pid });
+    assert.throws(() => guardActiveJob(otherProject), /CANVAS-LIVE/);
+    assert.throws(() => guardActiveJob(otherProject, "canvas"), /CANVAS-LIVE/);
+    assert.doesNotThrow(() => guardActiveJob(otherProject, "assets"));
+    updateJob(otherProject, "CANVAS-LIVE", { status: "passed" });
+    assert.doesNotThrow(() => guardActiveJob(otherProject));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

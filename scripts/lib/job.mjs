@@ -94,7 +94,7 @@ export function updateJob(project, id, patch = {}) {
     next.finished_at = null;
     delete next.error;
   }
-  if (["passed", "failed", "timeout", "interrupted", "awaiting_approval"].includes(next.status) && !patch.heartbeat_at) {
+  if (["passed", "failed", "timeout", "interrupted", "awaiting_approval", "configured"].includes(next.status) && !patch.heartbeat_at) {
     next.finished_at ||= new Date().toISOString();
   }
   writeJson(jobFile(project, id), next);
@@ -128,6 +128,19 @@ export function isProcessAlive(pid) {
   } catch (error) {
     return error.code === "EPERM";
   }
+}
+
+export function activeJobConflict(project, { stage = null } = {}) {
+  const active = scanUnfinished(project).find((job) =>
+    ["queued", "running"].includes(job.status) && isProcessAlive(job.pid) && (!stage || job.stage === stage)
+  );
+  return active || null;
+}
+
+export function guardActiveJob(project, stage) {
+  const conflict = activeJobConflict(project, { stage });
+  if (!conflict) return;
+  throw Object.assign(new Error(`已有活动批次 ${conflict.batch_id}（${conflict.stage}，PID ${conflict.pid}）。先用 --job-status ${conflict.batch_id} 查看，避免并行占用同一画布。`), { code: 2 });
 }
 
 export function scanUnfinished(project, { markInterrupted = true } = {}) {

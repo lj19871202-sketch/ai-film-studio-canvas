@@ -200,10 +200,11 @@ export function resolveFrameReferences({
   };
 
   if (explicit) {
-    // 显式绑定 = 完整白名单：顺序就是上传顺序，不再自动补角色/道具/场景。
+    // 显式绑定控制角色与场景；shot.props 是独立的道具契约，必须一并接入。
     const unbound = [];
     const missing = [];
     const used = new Set();
+    const found = new Set(seen);
     for (const item of explicit) {
       const raw = typeof item === "string" ? { id: item } : item || {};
       const id = String(raw.id || "").trim();
@@ -235,12 +236,22 @@ export function resolveFrameReferences({
     }
     for (const [kind, ids] of [
       ["character", shot?.characters],
-      ["prop", shot?.props],
-      ["location", shot?.scene_id ? [shot.scene_id] : []],
     ]) {
       for (const id of ids || []) {
         if (!used.has(`${kind}:${id}`)) unbound.push({ kind, id });
       }
+    }
+    if (shot?.scene_id && !used.has(`location:${shot.scene_id}`)) {
+      const reference = locationReference({ project, id: shot.scene_id, assetManifest, bible });
+      if (!reference) missing.push({ kind: "location", id: shot.scene_id });
+      if (reference) found.add(`location:${shot.scene_id}`);
+      add(reference);
+    }
+    for (const id of shot?.props || []) {
+      const reference = propReference({ project, id, assetManifest, bible });
+      if (!reference && !found.has(`prop:${id}`)) missing.push({ kind: "prop", id });
+      if (reference) found.add(`prop:${id}`);
+      add(reference);
     }
     const limit = Number.isFinite(maxRefs) ? Math.max(0, Math.floor(maxRefs)) : 8;
     return {

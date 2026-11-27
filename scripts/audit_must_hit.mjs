@@ -58,6 +58,11 @@ const previous = readJson(outFile, { shots: [] });
 const previousById = new Map(
   (previous.shots || []).map((item) => [String(item.shot_id), item]),
 );
+const frameTasks = new Map(
+  (readJson(path.join(project, "05_assets/frame-tasks.json"), { tasks: [] }).tasks || [])
+    .filter((task) => task?.shot_id)
+    .map((task) => [String(task.shot_id), task]),
+);
 
 const marks = new Map();
 if (typeof args.mark === "string") {
@@ -77,6 +82,12 @@ const rows = shots.map((shot, index) => {
   const items = normalizeMustHit(shot);
   const frame = findFrameFile(project, shotId)?.relative || null;
   const clipRel = `06_video/clips/${shotId}.mp4`;
+  const clip = fs.existsSync(path.resolve(project, clipRel)) ? clipRel : null;
+  const frameTask = frameTasks.get(shotId);
+  // 文件还在不代表当前提示词/参考版本已生成成功。--force-frames 未付费
+  // 或生成失败时会保留旧图作历史证据，此时 frame-tasks 才是就绪依据。
+  const frameReady = Boolean(frame) && (frameTask ? frameTask.frame_ready === true : true);
+  const visualReady = Boolean(clip) || frameReady;
   const old = previousById.get(shotId);
   const visual = reviewedVisualOf(project, shotId);
   let status = old?.status || "pending";
@@ -87,15 +98,20 @@ const rows = shots.map((shot, index) => {
   if (old && (old.visual_file !== visual.file || old.visual_sha256 !== visual.sha256)) {
     status = "pending";
   }
+  if (items.length > 0 && !visualReady) status = "pending";
   if (items.length === 0) status = "no-checklist";
-  if (marks.has(shotId)) status = marks.get(shotId);
+  if (marks.has(shotId)) {
+    const requested = marks.get(shotId);
+    status = requested === "pass" && !visualReady ? "pending" : requested;
+  }
   const note = marks.has(shotId) && typeof args.note === "string" ? args.note : old?.note || "";
   return {
     shot_id: shotId,
     must_hit: items,
-    frame,
-    frame_ready: Boolean(frame),
-    clip: fs.existsSync(path.resolve(project, clipRel)) ? clipRel : null,
+    frame: frameReady ? frame : null,
+    frame_ready: frameReady,
+    stale_frame: frame && !frameReady ? frame : null,
+    clip,
     visual_file: visual.file,
     visual_sha256: visual.sha256,
     status,
@@ -146,6 +162,7 @@ ${rows
 ${row.must_hit.map((item) => `- [${row.status === "pass" ? "x" : " "}] ${item}`).join("\n")}
 
 - 首帧：${row.frame || "未生成"}
+- 旧图（未计入当前版本）：${row.stale_frame || "无"}
 - 片段：${row.clip || "未生成"}
 ${row.note ? `- 备注：${row.note}` : ""}`,
   )

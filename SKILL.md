@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在 Toonflow 单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。用户要求在 Toonflow 画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.4.3"
+  version: "1.4.7"
   displayName: AI 影视工作室（Toonflow 单画布全链路）
 ---
 
@@ -41,6 +41,8 @@ metadata:
 ## 与旧技能的差别
 
 `ai-film-studio` 的旧桥接每阶段建立独立连接并重复读取状态。本技能通过 `canvas_workflow.mjs` 启动本地共享会话，子进程复用同一个 MCP 客户端；`canvas-runtime.json` 只保存画布绑定与底层任务缓存。模型清单只在当前进程内缓存，不跨机器、跨进程复用。
+
+首帧免费干跑只配置节点与参考，不写空联系表。配置结果写入 `05_assets/frame-tasks.json`，缺图时阶段停在 `00_producer/frame-config.json` 并列出待生成镜头；必须另行取得首帧付费授权，实际出图并完成联系表与逐镜验收后才可审批。
 
 `00_producer/canvas-workflow.json` 是唯一的 13 阶段状态台账，依次为 `intake → spec → channels → style → script → storyboard → canvas → assets → frames → videos → render → review → publish`。每次只执行第一个未通过阶段；未通过前置时退出码 2，不能用 `--prepare`、`--deliver` 或 `--stage` 越级。`pending/running/failed/awaiting_approval/stale/passed/blocked` 分别表达未开始、执行中、失败、待人工、已失效、通过和被前置阻断。旧版 `canvas-runtime.json` 中的 `publish/deliver=passed` 不会升级为本流程通过。
 
@@ -113,6 +115,10 @@ node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
 画布改 `BOARD` 后先 `--pull`，重跑两道分镜审计与封印，再允许生成。
 
 道具连续性靠 `shot.props`，不是靠分镜文字里出现过。凡是画面里需要保持同一造型的手环、玩具、面具、战甲、斗篷，都必须写入对应镜头的 `props`；否则首帧与视频不会拿到道具参考。已绑定道具但视觉圣经还写着受版权保护角色名时，先做原创视觉改写，不要只改名不改造型。
+
+分镜的 `references` 显式控制角色与场景时，`shot.props` 和 `scene_id` 仍会补齐参考；同一角色、道具或场景只连接一次。单场景定向返工直接复用该场景主图，不生成单格宫格。
+
+首帧提示词按 MUST-HIT 选择关键帧落点：硬约束命中结束态或中段态时，直接生成该完成瞬间，不能同时要求起始悬空态；纯白/纯黑满屏转场必须生成无主体纯色帧。试片失败先改命中镜头的提示词，不批量放大未验证批次。`--force-frames` 未付费时只重配节点与参考；旧图即使仍在磁盘上也必须标记为未就绪，不能进入联系表或 MUST-HIT 通过。生成失败同样保留旧图作历史证据，但就绪状态以 `05_assets/frame-tasks.json` 的 `frame_ready` 为准，不能只看文件存在。`--max-shots` 按“已提交请求”计数：HTTP 4xx/5xx 或等待失败也可能已接单/计费，不能把额度退回；因此一批 20 次请求可能只有不到 20 张成图。批次摘要必须分别报告 ready 与 failed，不能用 `failed: 0` 掩盖失败请求。
 
 视觉版权闸门会扫描视觉圣经与分镜中会进入图像提示词的品牌/角色名，报告写到 `08_records/rights-audit.json`。有画面风险时 `storyboard` 与 `assets` 阶段会拒绝通过：
 
@@ -220,6 +226,8 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 - 首次部署和换环境后先执行 `node $s/preflight_environment.mjs --report <报告.json>`；再进行 `node $s/verify_deployment.mjs --report <报告.json> --live` 的隔离验收。迁移与依赖说明见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 - 需要 Toonflow 桌面端主窗口打开，且 MCP 可用；切换项目/画布后必须重新获取目标，不复用旧节点 ID。
 - Windows 锁屏或屏幕休眠时 Toonflow 渲染进程会被挂起，画布查询、同步和生成会一直等待；先解锁并保持会话唤醒，再重跑。技能会在锁屏时直接报错，不要用反复重试当作恢复。
+- 生成节点若残留 `mediaTask.state=interrupted`，直接重发会复用旧任务，表现为主图已改提示词却反复返回同一条错误。`gen_assets.mjs` 现在会在每次 `node:generateImage` 前调用 `node:cancelGeneration` 放弃旧任务；排障时先看节点状态，不要只换措辞重试。
+- 同一项目的后台批次互斥：启动新批次前必须先用 `--job-status` 检查；恢复当前 `--run-job` 不会被自己的批次锁误拦截。
 - 出现 `stream disconnected before completion` 时先查后台任务、`--job-status`、日志和文件 mtime；不要立刻重跑同一条长命令。上下文窗口未超限也会出现这种错误，根因是事件流长时间无输出。
 - 所有节点类型、模型、端口与函数名以实时 Toonflow 清单为准，不能猜参数。
 - `assets/toonflow-plugin/` 是可选的增强型中枢源码，不是默认运行依赖；未完成构建和安装验证前不得宣称已安装或可用。

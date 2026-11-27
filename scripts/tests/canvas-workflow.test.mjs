@@ -17,6 +17,21 @@ const write = (relative, value) => {
 const run = (extra) => spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", root, ...extra], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
 
 assert.equal(WORKFLOW_STAGES.length, 13);
+const workflowSource = fs.readFileSync(path.join(scripts, "canvas_workflow.mjs"), "utf8");
+assert.match(workflowSource, /runtime\.run\("make_review_sheets\.mjs", \["--project", project, "--input", "05_assets\/frames", "--out", "05_assets\/review\/ai"\]\)/, "首帧联系表必须收到项目目录与项目相对路径");
+assert.match(workflowSource, /if \(pendingFrames\.length\)[\s\S]*?configuration_pending: true/, "缺首帧时必须停在配置记录，不能制作空联系表或登记待验收");
+assert.match(workflowSource, /const status = frameConfig \? "configured"/, "配置完成但尚未付费不是生成失败");
+assert.match(workflowSource, /function frameCounts\(\)[\s\S]*?status === "frame-missing"/, "首帧请求失败必须进入批次摘要的 failed/anomalies");
+assert.match(workflowSource, /args\.shots \? \["--shots", String\(args\.shots\)\]/, "首帧试片必须把指定镜头传入桥接");
+assert.match(workflowSource, /args\["max-shots"\] \? \["--max-shots", String\(args\["max-shots"\]\)\]/, "首帧试片必须把张数上限传入桥接");
+assert.match(workflowSource, /args\["force-frames"\] \? \["--force-frames"\]/, "失败首帧重试必须允许定向覆盖");
+const bridgeSource = fs.readFileSync(path.join(scripts, "toonflow_bridge.mjs"), "utf8");
+assert.doesNotMatch(
+  bridgeSource,
+  /if \(done\.generated\)[\s\S]{0,300}else if \(allowPaid\) \{\s*generated -= 1;/,
+  "已提交但失败的首帧请求不能退回 --max-shots 额度",
+);
+assert.match(bridgeSource, /done\.error \? \{ error: done\.error \}/, "首帧失败原因必须写入台账");
 assert.equal(new WorkflowState(root).inspect().next, "intake");
 assert.throws(() => new WorkflowState(root).assertReady("publish"), /前置阶段 intake 未通过/);
 const skipped = run(["--stage", "publish"]);

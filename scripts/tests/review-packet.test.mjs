@@ -87,6 +87,49 @@ try {
   assert.equal(pixels.status, 0, String(pixels.stderr));
   assert.ok(Math.max(...pixels.stdout) - Math.min(...pixels.stdout) > 20, "混合像素格式的联系表不能输出全黑");
 
+  const exactFrame = path.join(frames, "S006.jpg");
+  const exact = spawnSync(
+    findFfmpeg(),
+    [
+      "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=0x336699:s=160x90:d=1",
+      "-frames:v",
+      "1",
+      "-pix_fmt",
+      "yuvj420p",
+      exactFrame,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(exact.status, 0, exact.stderr);
+  const exactRun = spawnSync(
+    process.execPath,
+    [
+      script,
+      "--project",
+      root,
+      "--input",
+      "05_assets/frames/S006.jpg",
+      "--out",
+      "05_assets/review/exact",
+      "--max-per-sheet",
+      "1",
+      "--cell-width",
+      "720",
+      "--cell-height",
+      "405",
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(exactRun.status, 0, exactRun.stderr);
+  assert.ok(fs.existsSync(path.join(root, "05_assets/review/exact/sheet-01.jpg")));
+
   console.log("review-packet.test：全部通过");
 } finally {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });

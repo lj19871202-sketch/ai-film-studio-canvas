@@ -9,6 +9,7 @@ import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./
 import { writeHandoff } from "./lib/handoff.mjs";
 import {
   createJob,
+  guardActiveJob,
   isProcessAlive,
   jobLog,
   latestJob,
@@ -98,6 +99,9 @@ function launchJob(id, stage, { resume = false } = {}) {
   if (args.resume) childArgs.push("--resume");
   if (stage === "assets" && args["resume-assets"]) childArgs.push("--resume-assets");
   if (args["max-assets"]) childArgs.push("--max-assets", String(args["max-assets"]));
+  if (args.shots) childArgs.push("--shots", String(args.shots));
+  if (args["max-shots"]) childArgs.push("--max-shots", String(args["max-shots"]));
+  if (args["force-frames"]) childArgs.push("--force-frames");
   if (args.timeout) childArgs.push("--timeout", String(args.timeout));
   if (args["image-model"]) childArgs.push("--image-model", String(args["image-model"]));
   const child = spawn(process.execPath, [process.argv[1], ...childArgs], {
@@ -136,6 +140,7 @@ if (args.detach) {
       process.exit(2);
     }
   }
+  guardActiveJob(project);
   const batchId = newBatchId(stage);
   const total = totalForStage(stage);
   const job = createJob(project, { stage, batchId, total, args: { ...args, detach: undefined } });
@@ -180,6 +185,7 @@ if (args["job-resume"]) {
 
 const workflow = new WorkflowState(project, null, { readOnly: Boolean(args.check) });
 const activeJob = args["run-job"] ? loadJob(project, String(args["run-job"])) : null;
+if (activeJob && activeJob.batch_id !== process.env.AI_FILM_JOB_ID) guardActiveJob(project, activeJob.stage);
 const LONG_STAGES = new Set(["canvas", "assets", "frames", "videos", "render", "review", "publish"]);
 if (args["run-job"] && !activeJob) {
   console.error(`找不到批次 ${args["run-job"]}。`);
@@ -291,19 +297,46 @@ function assetCounts() {
   };
 }
 
+function frameCounts() {
+  const tasks = readJson(path.join(project, "05_assets/frame-tasks.json"), {}).tasks;
+  if (!Array.isArray(tasks) || tasks.length === 0) return null;
+  const ready = tasks.filter((task) => task.frame_ready === true);
+  const failed = tasks.filter((task) => task.status === "frame-missing");
+  const blocked = tasks.filter((task) => task.status === "blocked");
+  return {
+    total: tasks.length,
+    generated: ready.length,
+    skipped: 0,
+    failed: failed.length,
+    timeout: 0,
+    pending: tasks.length - ready.length - failed.length,
+    anomalies: [...failed, ...blocked].slice(0, 20).map((task) => ({
+      id: task.shot_id,
+      kind: task.status === "blocked" ? "blocked" : "frame-missing",
+      message: task.error || task.reason || "首帧未生成",
+    })),
+  };
+}
+
 function buildSummary(stageId, stageState, error) {
   const counts = stageId === "assets" ? assetCounts() : null;
-  const status = error ? "failed"
+  const frames = stageId === "frames" ? frameCounts() : null;
+  const frameConfig = stageId === "frames" && stageState?.configuration_pending
+    ? readJson(path.join(project, "00_producer/frame-config.json"), {})
+    : null;
+  const status = frameConfig ? "configured" : error ? "failed"
     : stageState?.status === "passed" ? "passed"
       : stageState?.status === "awaiting_approval" ? "awaiting_approval"
         : "failed";
-  const anomalies = counts?.anomalies || [];
+  const anomalies = counts?.anomalies || frames?.anomalies || [];
   if (error) anomalies.unshift({ id: "stage", kind: "error", message: error.message });
-  if (!error && stageState?.status === "failed" && (stageState.error || stageState.reason)) {
+  if (!frameConfig && !error && stageState?.status === "failed" && (stageState.error || stageState.reason)) {
     anomalies.unshift({ id: "stage", kind: "failed", message: stageState.error || stageState.reason });
   }
   const next = status === "passed"
     ? `下一阶段：${workflow.inspect().next || "完成"}`
+    : stageState?.configuration_pending
+      ? `首帧配置已完成；取得明确付费授权后重跑：node scripts/canvas_workflow.mjs --project <项目> --stage ${stageId} --detach --allow-paid --budget-note "<首帧批次与额度>"`
     : status === "awaiting_approval"
       ? `人工确认：node scripts/canvas_workflow.mjs --project <项目> --approve ${stageId} --note "<依据>"`
       : stageId === "assets"
@@ -312,15 +345,15 @@ function buildSummary(stageId, stageState, error) {
   return {
     stage: stageId,
     status,
-    total: counts?.total ?? 0,
-    generated: counts?.generated ?? 0,
-    skipped: counts?.skipped ?? 0,
-    failed: counts?.failed ?? 0,
-    timeout: counts?.timeout ?? 0,
-    pending: counts?.pending ?? 0,
+    total: counts?.total ?? frames?.total ?? frameConfig?.total ?? 0,
+    generated: counts?.generated ?? frames?.generated ?? frameConfig?.ready ?? 0,
+    skipped: counts?.skipped ?? frames?.skipped ?? 0,
+    failed: counts?.failed ?? frames?.failed ?? 0,
+    timeout: counts?.timeout ?? frames?.timeout ?? 0,
+    pending: counts?.pending ?? frames?.pending ?? frameConfig?.pending?.length ?? 0,
     anomalies,
     next,
-    report_path: stageId === "assets" ? "05_assets/asset-tasks.json" : null,
+    report_path: stageId === "assets" ? "05_assets/asset-tasks.json" : stageState?.configuration_pending ? "00_producer/frame-config.json" : null,
   };
 }
 
@@ -431,9 +464,34 @@ async function execute(id) {
     if (id === "frames") {
       if (["A", "B"].includes(config.channels?.route)) {
         jobPhase("frames:generate");
-        await runtime.run("toonflow_bridge.mjs", ["--project", project, "--frames-only", ...paidArgs]);
+        await runtime.run("toonflow_bridge.mjs", [
+          "--project", project,
+          "--frames-only",
+          ...(args.shots ? ["--shots", String(args.shots)] : []),
+          ...(args["max-shots"] ? ["--max-shots", String(args["max-shots"])] : []),
+          ...(args["force-frames"] ? ["--force-frames"] : []),
+          ...paidArgs,
+        ]);
+        const frameTasks = readJson(path.join(project, "05_assets/frame-tasks.json"), {}).tasks || [];
+        const pendingFrames = frameTasks.filter((task) => !task.frame_ready).map((task) => task.shot_id);
+        if (pendingFrames.length) {
+          const record = {
+            version: 1,
+            configured_at: new Date().toISOString(),
+            paid: Boolean(args["allow-paid"]),
+            total: frameTasks.length,
+            configured: frameTasks.filter((task) => task.frame_configured).length,
+            ready: frameTasks.length - pendingFrames.length,
+            pending: pendingFrames,
+            note: "首帧节点与参考已配置；缺图镜头须明确付费授权后生成，不能进入联系表或人工验收。",
+          };
+          fs.writeFileSync(path.join(project, "00_producer/frame-config.json"), `${JSON.stringify(record, null, 2)}\n`);
+          jobPhase("frames:configuration-ready", { total: record.total, pending: pendingFrames.length });
+          workflow.finish(id, "failed", { evidence: "00_producer/frame-config.json", configuration_pending: true, error: `首帧配置完成，待生成 ${pendingFrames.length} 张；尚未生成联系表，不能验收。` });
+          return;
+        }
         jobPhase("frames:sheets");
-        await runtime.run("make_review_sheets.mjs", ["--input", path.join(project, "05_assets/frames"), "--out", path.join(project, "05_assets/review/ai")]);
+        await runtime.run("make_review_sheets.mjs", ["--project", project, "--input", "05_assets/frames", "--out", "05_assets/review/ai"]);
         jobPhase("frames:audit");
         await runtime.run("audit_must_hit.mjs", ["--project", project]);
       }

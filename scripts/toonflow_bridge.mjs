@@ -70,6 +70,7 @@ import {
 import { directingFrameLines, directingPromptLines } from "./lib/directing-fields.mjs";
 import { textStrategyOf, textStrategyPromptLine } from "./lib/text-strategy.mjs";
 import { continuousShotPromptLine, mustHitPromptLine } from "./lib/shot-contract.mjs";
+import { frameMomentPrompt } from "./lib/frame-moment.mjs";
 import { archiveTake } from "./lib/takes.mjs";
 import {
   collectVideoReferenceCandidates,
@@ -761,7 +762,7 @@ function buildFramePrompt(shot, references = []) {
     (shot.props || []).length
       ? `道具：${(shot.props || []).map(propOf).filter(Boolean).join("；")}`
       : "",
-    `画面内容：${shot.start_state || shot.action || "人物处于动作开始前的稳定状态"}`,
+    frameMomentPrompt(shot).prompt,
     shot.shot_size ? `景别：${shot.shot_size}` : "",
     shot.camera_move ? `机位：${shot.camera_move === "固定" ? "固定机位" : shot.camera_move}` : "",
     ...directingFrameLines(shot.directing),
@@ -1433,10 +1434,13 @@ function missingReferenceProblems(shot, references) {
 async function finishFrameGeneration({ shotId, shot, frameAbs, manifestRel, nodeId, chosen, references, referenceNodes }) {
   const done = await waitGeneration(nodeId, imageTimeoutSec);
   if (!done.ok) {
+    const failure = done.status
+      ? done.status.error || `生成状态 ${done.status.state || "失败"}`
+      : `等待 ${imageTimeoutSec}s 未完成`;
     console.warn(
-      `${shotId}: 首帧${done.status ? `失败：${done.status.error || "未知错误"}` : `等待 ${imageTimeoutSec}s 未完成`}`,
+      `${shotId}: 首帧${done.status ? `失败：${failure}` : failure}`,
     );
-    return { generated: false, configured: true, references, referenceNodes };
+    return { generated: false, configured: true, references, referenceNodes, error: failure };
   }
 
   const url = done.status.outputs?.image?.value?.url;
@@ -1452,7 +1456,13 @@ async function finishFrameGeneration({ shotId, shot, frameAbs, manifestRel, node
       : null;
     if (!candidate) {
       console.warn(`${shotId}: 生成成功但找不到图片文件。`);
-      return { generated: false, configured: true, references, referenceNodes };
+      return {
+        generated: false,
+        configured: true,
+        references,
+        referenceNodes,
+        error: "生成成功但找不到图片文件",
+      };
     }
     ensureDir(path.dirname(frameAbs));
     fs.copyFileSync(path.join(dir, candidate), frameAbs);
@@ -1982,15 +1992,16 @@ async function runFramesOnly() {
   const processFrameJob = async (job) => {
     const done = await finishFrameGeneration(job);
     if (done.generated) {
-      if (path.resolve(job.mirrored) !== job.frameAbs) {
+      if (fs.existsSync(job.mirrored) && path.resolve(job.mirrored) !== job.frameAbs) {
         ensureDir(path.dirname(job.frameAbs));
         fs.copyFileSync(job.mirrored, job.frameAbs);
       }
-    } else if (allowPaid) {
-      generated -= 1;
     }
     const status = done.generated ? "frame-configured" : "frame-missing";
-    console.log(`${job.shotId}: 首帧${done.generated ? "已生成" : "未出图"} → ${job.frameRel}`);
+    const staleFrameRetained = !done.generated && fs.existsSync(job.frameAbs);
+    console.log(
+      `${job.shotId}: 首帧${done.generated ? "已生成" : staleFrameRetained ? "未出图（旧图保留但不计入）" : "未出图"} → ${job.frameRel}`,
+    );
     results.push({
       shot_id: job.shotId,
       frame_file: done.generated ? job.frameRel.replaceAll("\\", "/") : null,
@@ -2006,6 +2017,7 @@ async function runFramesOnly() {
       ...(Array.isArray(job.shot.reference_gaps) && job.shot.reference_gaps.length
         ? { reference_gaps: job.shot.reference_gaps }
         : {}),
+      ...(done.error ? { error: done.error } : {}),
       status,
       mode: "frame-only",
     });
@@ -2024,6 +2036,7 @@ async function runFramesOnly() {
           frame_file: null,
           frame_ready: false,
           frame_configured: true,
+          error: error.message,
           status: "frame-missing",
           mode: "frame-only",
         });
@@ -2047,6 +2060,7 @@ async function runFramesOnly() {
     const baseX = 120 + col * 900;
     const baseY = 80 + row * 420;
     let hasFrame = hasFrameFile;
+    const staleFrameRetained = forceFrames && hasFrameFile;
     let frameConfigured = false;
     let frameReferences = [];
     const needFrame = (forceFrames || !hasFrameFile) && !noFrameGen && IMAGE_GEN_TYPE;
@@ -2061,8 +2075,7 @@ async function runFramesOnly() {
         continue;
       }
       if (allowPaid) generated += 1;
-      const mirrored = path.resolve(workspace, "05_assets/frames", `${shotId}.png`);
-      const frameResult = await generateFrame(shot, shotId, mirrored, frameRel, baseX, baseY, {
+      const frameResult = await generateFrame(shot, shotId, frameAbs, frameRel, baseX, baseY, {
         deferWait: true,
       });
       if (frameResult.blocked) {
@@ -2082,7 +2095,7 @@ async function runFramesOnly() {
           shot,
           frameAbs,
           frameRel,
-          mirrored,
+          mirrored: frameAbs,
           hasFrame,
         });
         await waitForSlot();
@@ -2093,7 +2106,14 @@ async function runFramesOnly() {
       frameConfigured = frameResult.configured;
       frameReferences = frameResult.references || [];
     }
-    const status = frameConfigured ? "frame-configured" : hasFrame ? "frame-ready" : "frame-missing";
+    // --force-frames 表示“按当前提示词与参考重新生成”。未付费时只配置，
+    // 旧图可以保留作历史证据，但不能继续算作当前版本已就绪，否则会在
+    // 联系表与 MUST-HIT 审计里被误当成新结果。
+    const frameReady = hasFrame && !forceFrames;
+    if (staleFrameRetained) {
+      console.warn(`${shotId}: 旧首帧保留为历史文件，但不计入当前版本；付费生成成功前保持缺失。`);
+    }
+    const status = frameConfigured ? "frame-configured" : frameReady ? "frame-ready" : "frame-missing";
     console.log(
       `${shotId}: 首帧${
         frameConfigured
@@ -2105,8 +2125,8 @@ async function runFramesOnly() {
     );
     results.push({
       shot_id: shotId,
-      frame_file: hasFrame ? frameRel.replaceAll("\\", "/") : null,
-      frame_ready: hasFrame,
+      frame_file: frameReady ? frameRel.replaceAll("\\", "/") : null,
+      frame_ready: frameReady,
       frame_configured: frameConfigured,
       references: frameReferences.map((item) => ({
         kind: item.kind,
@@ -3299,6 +3319,26 @@ if (bad > 0) {
 }
 
 if (ledgerScope === "frames-only") {
+  const frameTasksFile = path.join(project, "05_assets/frame-tasks.json");
+  const previousFrameTasks = readJson(frameTasksFile, {})?.tasks;
+  const mergedFrameTasks = new Map(
+    (Array.isArray(previousFrameTasks) ? previousFrameTasks : [])
+      .filter((task) => task?.shot_id)
+      .map((task) => [task.shot_id, task]),
+  );
+  for (const result of results) {
+    if (result?.shot_id) mergedFrameTasks.set(result.shot_id, result);
+  }
+  const shotOrder = new Map(shots.map((shot, index) => [shot.shot_id, index]));
+  ensureDir(path.dirname(frameTasksFile));
+  fs.writeFileSync(frameTasksFile, `${JSON.stringify({
+    version: 1,
+    generated_at: new Date().toISOString(),
+    paid: allowPaid,
+    tasks: [...mergedFrameTasks.values()].sort(
+      (left, right) => (shotOrder.get(left.shot_id) ?? 0) - (shotOrder.get(right.shot_id) ?? 0),
+    ),
+  }, null, 2)}\n`, "utf8");
   console.log("台账：本次只处理首帧，video-tasks.json 未改动。");
 } else if (ledgerScope === "subset") {
   console.log(

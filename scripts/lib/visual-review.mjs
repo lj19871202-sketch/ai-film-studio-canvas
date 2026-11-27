@@ -41,7 +41,8 @@ function clearGenerated(outDir) {
 }
 
 function normalizeCell(ffmpeg, source, target, width, height) {
-  run(
+  const scale = `scale=${width}:${height}:force_original_aspect_ratio=decrease`;
+  const encode = (filter) => run(
     ffmpeg,
     [
       "-y",
@@ -52,8 +53,7 @@ function normalizeCell(ffmpeg, source, target, width, height) {
       source,
       "-frames:v",
       "1",
-      "-vf",
-      `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=0x111111,format=yuvj420p`,
+      ...(filter ? ["-vf", filter] : []),
       "-pix_fmt",
       "yuvj420p",
       "-q:v",
@@ -62,7 +62,15 @@ function normalizeCell(ffmpeg, source, target, width, height) {
     ],
     { allowFail: true },
   );
-  if (!fs.existsSync(target)) throw new Error(`审查缩略图生成失败：${source}`);
+  encode(`${scale},pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=0x111111,format=yuvj420p`);
+  if (fs.existsSync(target) && fs.statSync(target).size > 0) return;
+  // ffmpeg 的 pad 在“缩放后尺寸刚好等于目标尺寸”时会报
+  // “Padded dimensions cannot be smaller”；此时不需要留黑边，直接重跑缩放。
+  fs.rmSync(target, { force: true });
+  encode(`${scale},format=yuvj420p`);
+  if (!fs.existsSync(target) || fs.statSync(target).size === 0) {
+    throw new Error(`审查缩略图生成失败：${source}`);
+  }
 }
 
 function blankCell(ffmpeg, target, width, height) {
