@@ -600,16 +600,13 @@ if (configuredRoute === "A" && segmentLinkMode === "ref2va") {
     : null;
   if (!videoModel) {
     warnings.push(
-      "项目走 Ref2VA 尾段参考，但没有已确认的视频模型；生成前先跑 plan_channels.mjs 并选声明 videoReference 的模型。",
+      "项目走 Ref2VA 尾段参考，但没有已确认的视频模型；生成前先跑 plan_channels.mjs 并选声明 imageReference（参考图）的模型。",
     );
   } else {
-    const selection = assertRef2VABinding(
-      selectRef2VAMode(channelModel(videoSpec, videoModel), {
-        images: 1,
-        videos: 1,
-      }),
-      { videos: 1 },
-    );
+    // Ref2VA 参考视频为可选：模型能接参考图即可，不强制声明 videoReference。
+    const selection = selectRef2VAMode(channelModel(videoSpec, videoModel), {
+      images: 1,
+    });
     if (selection.blocked) {
       errors.push(
         `视频模型 ${videoSpec} 不能做 Ref2VA 尾段参考：${selection.warning}。换模型，或把 segment_link_mode 改成 parallel。`,

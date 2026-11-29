@@ -304,8 +304,8 @@ for (const shot of shots) {
     const wantsPrevious =
       String(shot.link?.reference_source || "").trim() !== "master";
     if (wantsPrevious) {
-      errors.push(
-        `${id}：Ref2VA 路线但 ${spec} 没有 videoReference；第二镜起会缺参考，改成 FL2VA 或换模型。`,
+      warnings.push(
+        `${id}：Ref2VA 未声明 videoReference（参考视频为可选）；本镜改用计划首帧/参考图维持连续，如需更强运动衔接可换声明 videoReference 的模型。`,
       );
     }
   }

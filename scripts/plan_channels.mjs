@@ -130,7 +130,9 @@ function frameCapability(item) {
   const single = selectVideoMode(item, { images: 1 });
   const tail = assertTailBinding(single);
   const dual = selectVideoMode(item, { images: 2 });
-  const ref2va = selectRef2VAMode(item, { images: 1, videos: 1 });
+  // Ref2VA 的参考视频是可选的：只要模型能接参考图就应判为可用，
+  // 不能因为没声明 videoReference 就把纯参考图模型挡在门外。
+  const ref2va = selectRef2VAMode(item, { images: 1 });
   return {
     single: single.blocked ? "不支持单图首帧" : single.binding,
     single_warning: single.warning,
@@ -758,7 +760,7 @@ if (
 ) {
   console.error(
     `\n--video-model "${refVideoForCheck.spec}" 不能做 Ref2VA 尾段参考：${refVideoForCheck.frame_capability.ref2va_block_reason}。\n` +
-      "换成声明 imageReference + videoReference 的模型，或改用 --segment-link parallel。",
+      "换成声明 imageReference（参考图）的模型，或改用 --segment-link parallel。",
   );
   process.exit(1);
 }
