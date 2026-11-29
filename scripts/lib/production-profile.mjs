@@ -286,14 +286,19 @@ export function buildProductionProfile({
     segmentLink === "ref2va"
       ? null
       : motionOf(segmentLink === "mixed" ? profile.video?.fl2va : profile.video);
-  const ref2vaMotion = motionOf(
+  const ref2vaProfile =
     segmentLink === "mixed"
       ? profile.video?.ref2va
       : segmentLink === "ref2va"
         ? profile.video
-        : null,
-    { referenceVideoMaxSeconds },
-  );
+        : null;
+  // 只有模型真的声明了 videoReference 才记录“尾段参考时长”；
+  // 仅参考图模型必须写 null，免得下游去截尾段。
+  const ref2vaHasVideoRef =
+    (modeLimit(ref2vaProfile?.modes || [], "videoReference") ?? 0) > 0;
+  const ref2vaMotion = motionOf(ref2vaProfile, {
+    referenceVideoMaxSeconds: ref2vaHasVideoRef ? referenceVideoMaxSeconds : null,
+  });
   if (segmentLink === "ref2va") {
     profile.motion_budget = {
       ...ref2vaMotion,
@@ -323,9 +328,7 @@ export function buildProductionProfile({
       camera_types: null,
       native_audio_available: nativeAudioAvailable,
       native_dialogue: false,
-      reference_video_max_seconds: ref2vaMotion
-        ? referenceVideoMaxSeconds
-        : null,
+      reference_video_max_seconds: ref2vaMotion?.reference_video_max_seconds ?? null,
       strong_first_frame: fl2vaMotion?.strong_first_frame ?? null,
     };
   } else {
@@ -374,9 +377,13 @@ export function buildProductionProfile({
       "Toonflow 模型未声明原生音频输出；对白默认按后期配音处理，不把原生对白写进生成承诺。",
     );
   }
-  if (ref2vaMotion) {
+  if (ref2vaMotion && ref2vaMotion.reference_video_max_seconds != null) {
     profile.notes.push(
       `Ref2VA 尾段参考视频默认截取 ${referenceVideoMaxSeconds}s（toonflow_bridge --ref2va-tail-seconds 的默认值）；分镜里的连续动作要在这段窗口内可读。`,
+    );
+  } else if (ref2vaMotion) {
+    profile.notes.push(
+      "Ref2VA 模型仅声明参考图、不支持参考视频；各镜用本镜计划首帧重新锚定，不截上一镜尾段。",
     );
   }
   return profile;

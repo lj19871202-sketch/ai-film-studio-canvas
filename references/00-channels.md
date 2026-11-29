@@ -88,7 +88,7 @@ node "$skill/scripts/plan_channels.mjs" --project $project --provider "<供应�
 - `FL2VA=no（reference-only，仅参考）`：只有 `imageReference` 混合参考，首帧只是“参考图”，不能保证从该画面起幅。可用于 `segment_link_mode=ref2va` 或 `parallel`，不能做尾帧接力。
 - `双帧=yes（startEndRequired / startFrameOptional / endFrameOptional）`：模型能同时接收首帧与结束帧，两张图都参与控制。
 - `双帧=no（只接首帧）`：模型只支持单张图；分镜写了结束帧时，生成阶段只接首帧，并把结束帧降级原因写进 `frame_slots`，不会假装双帧生效。
-- `Ref2VA=yes（videoReference×N）`：模型声明了视频参考能力，可接上一镜末尾片段，做独立 Ref2VA 参考生成。
+- `Ref2VA=yes（图×N / 视频×M）`：模型至少能接参考图（N>0）即可做 Ref2VA；只有 M>0 时才能额外接上一镜尾段视频，M=0 时只用本镜首帧/参考图重新锚定。
 - `真口型=yes（已声明）`：模型/供应商明确验证过按音频驱动唇形。只有这一列是 yes，`audio_reference.use` 才允许写 `lipsync`。
 - `真口型=no/未验证（只借音色）`：模型能接 `audioReference`，但不保证按音素开合。写 `lipsync` 会被降级为 `timbre`，提示词也不会承诺严格口型。
 - `无单图首帧`：纯文生视频模型，连参考首帧都不接。
@@ -102,15 +102,16 @@ node "$skill/scripts/plan_channels.mjs" --project $project --provider "<供应�
 | 路线 | 首帧 | 上一镜 | 模型要求 | 生成顺序 |
 | --- | --- | --- | --- | --- |
 | FL2VA `tail-frame` | 首帧 = 上一镜可用段末帧，强绑定 | 只提供尾帧 PNG | `endFrameOptional / singleImage / startEndRequired` | 必须顺序 |
-| Ref2VA `ref2va` | 首帧 = 本镜计划首帧，弱参考 | 提供上一镜末尾 3 秒 MP4 | `imageReference + videoReference` | 可顺序，也可按段并行 |
-| 混排 `mixed` | 逐镜在 FL2VA 强首帧与 Ref2VA 计划首帧之间选一个 | FL2VA 只接尾帧；Ref2VA 只接尾段视频 | 两个槽位分别满足对应能力 | 按镜头顺序；Ref2VA 可按段并行 |
+| Ref2VA `ref2va` | 首帧 = 本镜计划首帧，弱参考 | 模型声明 videoReference 时才提供上一镜末尾 3 秒 MP4；否则不提供 | 至少 `imageReference:N`；`videoReference` 可选 | 可顺序，也可按段并行 |
+| 混排 `mixed` | 逐镜在 FL2VA 强首帧与 Ref2VA 计划首帧之间选一个 | FL2VA 只接尾帧；Ref2VA 仅在模型支持时接尾段视频 | 两个槽位分别满足对应能力 | 按镜头顺序；Ref2VA 可按段并行 |
 | `parallel` | 本镜计划首帧 | 不提供 | 任意可用视频模型 | 完全独立 |
 
 Ref2VA 的参考视频是“动作、运镜、光线和姿态的续接依据”，不是 FL2VA 的强首帧。因此：
 
 - 不能用 `assertTailBinding` 检查 Ref2VA，否则真实 Ref2VA 模型会被误判。
+- 先看模型是否声明 `videoReference`：声明了才截上一镜尾段；只声明 `imageReference` 的模型（如 minimax-h3-ref2va）不接任何参考视频，用本镜计划首帧重新锚定，绝不截尾段。
 - 首镜没有上一镜片段是合法的，走首帧 + 文本参考即可，不阻断。
-- 第二镜起如果声明需要参考视频但上一镜未成片，付费生成会阻断并记 `ref2va-needs-previous-clip`。
+- 模型支持且本镜需要参考视频、但上一镜未成片时，付费生成会阻断并记 `ref2va-needs-previous-clip`。
 - 参考视频只截上一镜可用段末尾，默认 3 秒；不拿整段上一镜当参考，也不拿计划首帧冒充视频。
 
 ### 混排：两个模型槽位，逐镜选一个控制目标
@@ -127,7 +128,7 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 规则：
 
 - `video_route: "fl2va"`：强首帧路线。`action-continuous` / `anchor=tail-frame` 时必须用上一镜可用段末帧；`new-composition` 时用本镜已验收计划首帧。
-- `video_route: "ref2va"`：本镜计划首帧 + 上一镜尾段视频参考；不能把 `anchor=tail-frame` 当强首帧。
+- `video_route: "ref2va"`：本镜计划首帧；模型声明 videoReference 时再接上一镜尾段视频。不能把 `anchor=tail-frame` 当强首帧。
 - `action-continuous` 只能走 `fl2va + tail-frame`；Ref2VA 只借运动结构，不承担无缝动作续接。
 - 一个模型若确实同时具备两种能力，可以把两个槽位写成同一个 spec，但仍按镜头只选一种控制目标。
 - 跨场景、`hard-cut`、`match-cut` 默认让 Ref2VA 从本镜计划首帧重新锚定；确需沿用上一镜视频时写 `link.reference_source: "previous-output"`。
@@ -292,7 +293,7 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 | `motion_budget.max_beats` / `_fl2va` / `_ref2va` | 单镜可承载的动作节拍上限，按 `ceil(单镜最长秒数/5)` 估算、封顶 6；规划上限，不是模型保证。混排没有统一值，逐镜读后两个 |
 | `motion_budget.camera_max_energy` / `camera_types` | 运镜能量与类型；模型未声明时为 `null`，分镜只用稳定推拉横移 |
 | `motion_budget.native_dialogue` | 仅当视频模型声明原生音频输出时为 `true`；否则台词按后期配音写 |
-| `motion_budget.reference_video_max_seconds` | Ref2VA 尾段参考的截取秒数，和 `toonflow_bridge.mjs --ref2va-tail-seconds` 同源，默认 3 |
+| `motion_budget.reference_video_max_seconds` | Ref2VA 尾段参考的截取秒数，和 `toonflow_bridge.mjs --ref2va-tail-seconds` 同源；仅当模型声明 `videoReference` 时有值，仅参考图模型为 `null` |
 | `motion_budget.strong_first_frame` | FL2VA 可用的强首帧槽位；`null` 表示只能做混合参考，不能排尾帧接力 |
 | `video.native_audio` | `true` 仅在模型声明音频输出模式时成立；`null` 表示未声明 |
 

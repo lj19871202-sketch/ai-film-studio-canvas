@@ -633,12 +633,13 @@ if (configuredRoute === "A" && segmentLinkMode === "mixed") {
         ["ref2va", null].includes(item.video_route),
       ),
       validate(model) {
+        // 参考视频是可选的；只要求模型能接参考图，不强制 videoReference。
         return assertRef2VABinding(
-          selectRef2VAMode(model, { images: 1, videos: 1 }),
-          { videos: 1 },
+          selectRef2VAMode(model, { images: 1 }),
+          { videos: 0 },
         );
       },
-      message: "不能做 Ref2VA 图 + 视频参考",
+      message: "不能做 Ref2VA 参考图生成",
     },
   ];
   for (const slot of slots) {

@@ -227,7 +227,7 @@ node $s/sync_canvas.mjs --project $project --pull
 | 路线/能力 | 分镜必须怎么写 |
 | --- | --- |
 | FL2VA 强首帧（`strong_first_frame` 非空） | `start_state` / `end_state` 写成画面能核对的事实（位置、朝向、手里拿着什么、光从哪来）；`action` 只写一条连续动作链；`action-continuous` 只能配 `anchor=tail-frame`；不跨场景接力，换时空一律 `hard-cut`。需要结束帧时，先在渠道预检确认模型 `dual_frame=yes`；只支持单帧的模型只接首帧，结束帧降级并在 `frame_slots` 留原因 |
-| Ref2VA 多模态参考（`audio_reference` / `videoReference` 可用） | `action` 写清“要借的运动结构”（节奏、方向、能量），不承诺逐帧一致；硬切/匹配剪辑默认从本镜计划首帧重锚；写 `link.gap` 说明尾段参考借的是哪一段；连续沿用上一镜输出默认不超过 2 镜、硬上限 3 镜 |
+| Ref2VA 参考图生成（`imageReference` 必需，`videoReference` / `audioReference` 视模型而可选） | `action` 写清“要借的运动结构”（节奏、方向、能量），不承诺逐帧一致；硬切/匹配剪辑默认从本镜计划首帧重锚；模型有 `videoReference` 时写 `link.gap` 说明尾段借哪一段，没有则只靠首帧/参考图；连续沿用上一镜输出默认不超过 2 镜、硬上限 3 镜 |
 | 路线 B 无视频模型 | 只写静态构图 + 分层景深 + 微小位移；信息交给旁白/字幕；禁止 `action-continuous` 与 `tail-frame`，`mid_state` 写光影或前后景关系，不写动作阶段 |
 | 模型家族观察（Seedance / MiniMax H3 / Wan 3 等） | 只作选型参考：一般更擅长单一主体、稳定机位、慢速推拉；多人互动、快速转身、手指精细操作、镜面反射风险高。**这是实测观察，不是模型保证**，换模型后必须重新看预检表与小样 |
 
@@ -302,7 +302,7 @@ S004 ref2va action-gap new-composition + link.gap
 | `max_beats` / `max_beats_fl2va` / `max_beats_ref2va` | 单次请求能承载的动作节拍上限。按 `ceil(单镜最长秒数 / 5)` 估算、封顶 6，是**规划上限不是模型保证**；分镜里写 `shot.action_beats` 时以显式值为准。Ref2VA 的“1 个主节拍 + 1 个微动”算 2 段，属于可用范围，超过 2 段才提示拆镜 |
 | `camera_max_energy` / `camera_types` | 模型是否声明了跟拍、甩镜、快速推拉。当前为 `null` 表示未声明，默认只写稳定推拉/横移 |
 | `native_dialogue` | 镜头级显式选用原生对白；只有模型声明原生音频输出时才能设 `true`。不写或 `false` 时，即使模型支持原生音频也按后期配音写口型。与 `audio_mode: "mute"` 互斥 |
-| `reference_video_max_seconds` | Ref2VA 尾段参考的截取秒数，与 `toonflow_bridge.mjs --ref2va-tail-seconds` 同源，默认 3 秒；连续动作要在这段窗口内可读 |
+| `reference_video_max_seconds` | Ref2VA 尾段参考的截取秒数，与 `toonflow_bridge.mjs --ref2va-tail-seconds` 同源，默认 3 秒；仅当模型声明 `videoReference` 时有值，仅参考图模型为 `null`，不截尾段 |
 | `strong_first_frame` | FL2VA 的首帧槽位（`endFrameOptional` / `singleImage` / `startEndRequired`）；为 `null` 表示该模型不能钉强首帧，不能排尾帧接力 |
 
 写完分镜先跑 `plan_shot_prompts.mjs`：它只读分镜，逐镜核对时长、节拍数、衔接方式与路线是否匹配，输出 `04_storyboard/shot-prompt-plan.json` 与 `.md`。硬冲突退出码 2；建议项不阻断。确认后再跑 `plan_continuity.mjs`。
@@ -540,7 +540,7 @@ node scripts/seal_storyboard.mjs --project "outputs/项目" --force
 | `video_route` | 本镜控制目标 | 允许的衔接 |
 | --- | --- | --- |
 | `fl2va` | 强首帧：上一镜可用段末帧或本镜计划首帧 | `action-continuous` 只能配 `anchor=tail-frame`；其余可用 `new-composition` |
-| `ref2va` | 多模态参考：本镜计划首帧 + 上一镜尾段视频 | 不能配 `anchor=tail-frame`，也不能承担 `action-continuous` |
+| `ref2va` | 参考图生成：本镜计划首帧；模型支持时再加上一镜尾段视频 | 不能配 `anchor=tail-frame`，也不能承担 `action-continuous` |
 
 同一镜头只能有一种控制目标。跨场景、硬切或匹配剪辑默认不沿上一镜视频；连续沿用上一镜输出默认不超过 2 镜，硬上限 3 镜，超限前要在分镜写 `link.reference_source: "master"` 重新开链。
 
@@ -556,7 +556,7 @@ node scripts/seal_storyboard.mjs --project "outputs/项目" --force
 
 写成哪一类，取决于故事，不取决于模型能力。`action-continuous` 是最强的约束，也是最容易僵硬的一类；只在动作确实延续、且机位变化不大时用。全景切特写、换场景、时间省略，一律走 `hard-cut` 或 `match-cut`，不要为了“看起来连贯”硬套尾帧。
 
-`tail-frame` 是真正执行的生成策略，不是备注：项目 `segment_link_mode` 为 `tail-frame`（新项目默认）时，`toonflow_bridge.mjs` 从上一镜**成片可用段**末帧抽 `05_assets/frames/<上一镜ID>_tail.png` 作为本镜首帧，因此必须按分镜顺序生成。`segment_link_mode: "mixed"` 时由每镜 `video_route` 决定是抽尾帧还是接尾段视频；`segment_link_mode: "parallel"` 时所有镜头独立生成，`anchor` 只能写 `new-composition` / `none`。`plan_continuity.mjs` 对 `parallel` 项目声明 `anchor=tail-frame` 或 `action-continuous` 直接判失败（退出码 2），不会只给提示。临时改并行用 `--no-tail-frame`，但混排项目不能临时降级为并行。
+`tail-frame` 是真正执行的生成策略，不是备注：项目 `segment_link_mode` 为 `tail-frame`（新项目默认）时，`toonflow_bridge.mjs` 从上一镜**成片可用段**末帧抽 `05_assets/frames/<上一镜ID>_tail.png` 作为本镜首帧，因此必须按分镜顺序生成。`segment_link_mode: "mixed"` 时由每镜 `video_route` 决定：FL2VA 抽尾帧；Ref2VA 只在模型声明 `videoReference` 时接尾段视频，否则用本镜计划首帧重锚。`segment_link_mode: "parallel"` 时所有镜头独立生成，`anchor` 只能写 `new-composition` / `none`。`plan_continuity.mjs` 对 `parallel` 项目声明 `anchor=tail-frame` 或 `action-continuous` 直接判失败（退出码 2），不会只给提示。临时改并行用 `--no-tail-frame`，但混排项目不能临时降级为并行。
 
 尾帧接力要求模型能强绑首帧（`endFrameOptional` / `singleImage`，或配第二张结束帧时的 `startEndRequired`）。`startFrameOptional` 只有一张图时，Toonflow 会把它当**尾帧**，不能用于单首帧；这类模型只在“首帧 + 结束帧”两张图时可用。模型只有混合参考时，`toonflow_bridge.mjs` 会阻断尾帧接力，不拿参考图冒充首帧。
 

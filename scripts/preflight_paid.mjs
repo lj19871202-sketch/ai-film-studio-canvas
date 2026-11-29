@@ -117,6 +117,7 @@ const wanted = args.shots
 
 const errors = [];
 const warnings = [];
+let ref2vaNoVideoRefCount = 0;
 const creation = creationGateProblems(project, config);
 errors.push(...creation.problems);
 warnings.push(...creation.warnings);
@@ -304,9 +305,7 @@ for (const shot of shots) {
     const wantsPrevious =
       String(shot.link?.reference_source || "").trim() !== "master";
     if (wantsPrevious) {
-      warnings.push(
-        `${id}：Ref2VA 未声明 videoReference（参考视频为可选）；本镜改用计划首帧/参考图维持连续，如需更强运动衔接可换声明 videoReference 的模型。`,
-      );
+      ref2vaNoVideoRefCount += 1;
     }
   }
 
@@ -324,6 +323,12 @@ for (const shot of shots) {
       `${id}：多人可见对白未写 visible_mouth_owner；同一镜只能一人动嘴。`,
     );
   }
+}
+
+if (ref2vaNoVideoRefCount > 0) {
+  warnings.push(
+    `${ref2vaNoVideoRefCount} 个 Ref2VA 镜头：模型未声明 videoReference（参考视频为可选），将改用本镜计划首帧/参考图重新锚定，不截上一镜尾段；如需更强运动衔接可换声明 videoReference 的模型。`,
+  );
 }
 
 for (const item of errors) console.error(`错误：${item}`);

@@ -222,6 +222,27 @@ if (!args["list-models"] && shots.length === 0) {
   process.exit(1);
 }
 const config = readJson(projectFile, {});
+// 渠道预检保存的是模型真实能力声明。桥接必须据此决定能不能接参考视频，
+// 不能只因为“上一镜有片段”就默认截尾段——模型不接受参考视频时上传必失败。
+const channelPlan = readJson(
+  path.join(project, config.plan_file || "00_producer/channel-plan.json"),
+  null,
+);
+function plannedVideoReferenceLimit(spec) {
+  if (!spec) return null;
+  const models = channelPlan?.video?.models || [];
+  const wanted = String(spec).trim();
+  const item = models.find(
+    (entry) =>
+      entry.spec === wanted ||
+      (entry.model_id &&
+        (entry.model_id === wanted || wanted.endsWith(`/${entry.model_id}`))),
+  );
+  if (!item) return null;
+  const limits = item.reference_limits || {};
+  const value = limits.video ?? item.frame_capability?.video_reference ?? null;
+  return value === null || value === undefined ? null : Number(value);
+}
 if (!bridgeReadOnly) {
   const creation = creationGateProblems(project, config);
   for (const item of creation.warnings) console.warn(`提示：${item}`);
@@ -2321,10 +2342,17 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     });
     continue;
   }
-  // Ref2VA 只在同场景、非硬切/匹配剪辑时默认接上一镜尾段；跨场景或显式
-  // reference_source=master 时回本镜计划首帧重新锚定。
+  // Ref2VA 只在同场景、非硬切/匹配剪辑、且模型确实接受参考视频时接上一镜尾段；
+  // 模型只支持参考图（videoReference=0）时绝不截尾段，用本镜计划首帧重新锚定。
+  // 能力未知（老项目无 channel-plan）时保留旧行为。
+  const ref2vaVideoRoom = isRef2va
+    ? plannedVideoReferenceLimit(videoModelSpecs.ref2va)
+    : null;
+  const ref2vaCanUseVideo =
+    ref2vaVideoRoom === null ? true : ref2vaVideoRoom > 0;
   const tailRequested = !framesOnly && isFl2va && outputUsage.use;
-  const ref2vaRequested = !framesOnly && isRef2va && outputUsage.use;
+  const ref2vaRequested =
+    !framesOnly && isRef2va && outputUsage.use && ref2vaCanUseVideo;
   let tailSource = null;
   let tailStatus = null;
   if (isRef2va && !framesOnly && !outputUsage.use) {
@@ -2334,6 +2362,12 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
         : `ref2va-reanchor:${outputUsage.reason}`;
     console.log(
       `${shotId}: Ref2VA 不接上一镜视频（${outputUsage.reason}），用本镜计划首帧重新锚定。`,
+    );
+  }
+  if (isRef2va && !framesOnly && outputUsage.use && !ref2vaCanUseVideo) {
+    tailStatus = "ref2va-image-only-reanchor";
+    console.log(
+      `${shotId}: Ref2VA 模型仅支持参考图（videoReference=0），不截上一镜尾段；用本镜计划首帧重新锚定。`,
     );
   }
   if (tailRequested || ref2vaRequested) {

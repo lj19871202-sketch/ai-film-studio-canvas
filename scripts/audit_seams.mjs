@@ -234,7 +234,7 @@ for (const [index, shot] of shots.entries()) {
       reference_video_use: task?.reference_video_use || null,
       reason: task?.reference_video_file
         ? "Ref2VA 参考视频已接入；不做强首帧 SSIM 比较"
-        : "Ref2VA 未记录参考视频（首镜或上一镜未成片）",
+        : "Ref2VA 未接入参考视频（模型仅参考图、首镜或上一镜未成片）",
     });
     continue;
   }

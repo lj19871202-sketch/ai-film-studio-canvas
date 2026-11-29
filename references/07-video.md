@@ -109,7 +109,7 @@ Ref2VA 的提示词按 `lib/ref2va-prompt.mjs` 的六段式生成：`Picture 1` 
 | 模式 | 本镜首帧 | 上一镜输入 | 适用模型 | 生成顺序 |
 | --- | --- | --- | --- | --- |
 | `tail-frame` | 上一镜可用段末帧（强首帧） | 尾帧 PNG | `endFrameOptional / singleImage / startEndRequired` | 必须顺序 |
-| `ref2va` | 本镜计划首帧（弱参考） | 末尾 3 秒 MP4 + 本镜首帧 | `imageReference + videoReference` | 顺序更稳，可按段并行 |
+| `ref2va` | 本镜计划首帧（弱参考） | 模型声明 videoReference 时：末尾 3 秒 MP4；否则无 | 至少 `imageReference:N`，`videoReference` 可选 | 顺序更稳，可按段并行 |
 | `mixed` | 逐镜决定 | FL2VA 用尾帧，Ref2VA 用尾段视频 | 两个视频模型槽位分别确认 | 按镜头顺序；Ref2VA 可按段并行 |
 | `parallel` | 本镜计划首帧 | 无 | 任意可用视频模型 | 完全独立 |
 
@@ -130,10 +130,10 @@ FL2VA 也必须按模型声明判断，但判断的是**槽位**而不是“任�
 
 ### 独立 Ref2VA 路线
 
-Ref2VA 不是“把上一镜最后一帧当首帧”，而是多模态参考生成：本镜仍用自己已验收的计划首帧，上一镜只贡献一段末尾视频，作为动作、运镜、光线和姿态的续接参考。
+Ref2VA 不是“把上一镜最后一帧当首帧”，而是多模态参考生成：本镜仍用自己已验收的计划首帧。模型**声明了 `videoReference`** 时，上一镜才贡献一段末尾视频，作为动作、运镜、光线和姿态的续接参考；只声明 `imageReference` 的模型（如 `minimax-h3-ref2va`）不接任何参考视频，也不截尾段。
 
 ```powershell
-# 渠道预检：选声明 videoReference 的模型，并把项目策略写成 ref2va
+# 渠道预检：至少选声明 imageReference 的模型；要接上一镜尾段才需要 videoReference
 node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "outputs/项目" `
   --route A --segment-link ref2va `
   --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<Ref2VA 模型>"
@@ -145,13 +145,13 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 
 执行细节：
 
-- 从上一镜 `06_video/clips/<上一镜ID>.mp4` 的可用段末尾截取默认 3 秒，写 `05_assets/tail-clips/<上一镜ID>_tail.mp4`；截取时长可用 `--ref2va-tail-seconds` 调整（上限 10 秒）。
-- 在画布上新建标准“视频”节点承载参考片段，连到视频生成节点的 `in` 口；不依赖 `videoTailReference` 插件。
+- 先读模型能力：`videoReference>0` 才从上一镜 `06_video/clips/<上一镜ID>.mp4` 的可用段末尾截取默认 3 秒，写 `05_assets/tail-clips/<上一镜ID>_tail.mp4`（`--ref2va-tail-seconds` 可调，上限 10 秒）；`videoReference=0` 时直接跳过截取，用本镜计划首帧重新锚定。
+- 只有接入参考视频时才新建标准“视频”节点承载参考片段并连到视频生成节点的 `in` 口；不依赖 `videoTailReference` 插件。
 - 本镜首帧仍用 `05_assets/frames/<shotId>.png` 接入同一个 `in` 口；连线顺序固定为**所有图片 → 所有视频 → 所有音频**，同类内部顺序即提示词里的 Picture / Video / Audio 编号。
-- 图片参考会按模型 `imageReference:N` 自动补满：首帧、结束帧作前两张种子，再排角色/道具/场景主参考，最后补真实存在的补充视角。视频参考先取上一镜尾段，再按同场景、由近到远补前序镜头的 `05_assets/tail-clips/<shotId>_tail.mp4`；不跨场景、不拿整段成片冒充参考段。音频参考按分镜 `audio_reference` 的声明顺序取。
+- 图片参考会按模型 `imageReference:N` 自动补满：首帧、结束帧作前两张种子，再排角色/道具/场景主参考，最后补真实存在的补充视角。`videoReference>0` 时视频参考先取上一镜尾段，再按同场景、由近到远补前序镜头的 `05_assets/tail-clips/<shotId>_tail.mp4`；不跨场景、不拿整段成片冒充参考段。音频参考按分镜 `audio_reference` 的声明顺序取。
 - 每一类都只按模型真实声明的上限截断；没用满时在 `video-tasks.json` 的 `reference_budget` 记录 `limit / used / added / unused / unused_reason`，不用无关素材凑数。
-- 模型必须由 `plan_channels.mjs` 现场读取并由人选定；`selectRef2VAMode` 只接受模型真实声明的 `imageReference + videoReference` 组合，不临时拼 mode。
-- 首镜没有上一镜片段时合法，走首帧 + 文本参考；第二镜起缺上一镜片段时，配置阶段记 `ref2va-needs-previous-clip`，`--allow-paid` 直接阻断。
+- 模型必须由 `plan_channels.mjs` 现场读取并由人选定；`selectRef2VAMode` 只接受模型真实声明的组合，至少要有 `imageReference`，`videoReference` 按需且可为 0，不临时拼 mode。
+- 首镜没有上一镜片段时合法，走首帧 + 文本参考；模型支持参考视频、本镜又需要、但上一镜未成片时，配置阶段记 `ref2va-needs-previous-clip`，`--allow-paid` 直接阻断。模型不支持参考视频则不需要上一镜成片。
 - 音频参考默认关闭：只有分镜逐镜写 `audio_reference` 才建“音频”节点并接 `audio → in`；未声明不建节点、不额外计费。模型必须声明 `audioReference:N`，否则 `selectRef2VAMode` 直接阻断。
 - 重跑会清理视频节点所有 image/video/audio 输入边，避免旧参考残留。
 
@@ -191,7 +191,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 `mixed` 不是把首尾帧和参考视频同时塞进一个请求，而是每个镜头只选一种控制目标：
 
 - `video_route: "fl2va"`：强首帧。`link.anchor=tail-frame` 时用上一镜可用段末帧；`new-composition` 时用本镜已验收计划首帧。
-- `video_route: "ref2va"`：本镜计划首帧 + 上一镜尾段视频参考。`anchor=tail-frame` 不允许；Ref2VA 不承担无缝动作续接。
+- `video_route: "ref2va"`：本镜计划首帧；模型声明 videoReference 时再接上一镜尾段视频。`anchor=tail-frame` 不允许；Ref2VA 不承担无缝动作续接。
 - `action-continuous` 必须写 `fl2va + tail-frame`；硬切、匹配剪辑或换场景默认让 Ref2VA 从本镜计划首帧重新锚定。
 - 未写 `video_route` 时按 `link.anchor` 推断：`tail-frame` → `fl2va`，其余 → `ref2va`；关键镜头必须显式写死。
 - `link.reference_source: "master"` 可强制重新锚定，本镜不接上一镜尾帧或尾段视频；`"previous-output"` 才允许显式跨场景沿用。
@@ -207,7 +207,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "ou
   --video-model-ref2va "<供应商>/<Ref2VA 模型>"
 ```
 
-台账逐镜记录 `video_route / route_reason / tail_frame_from / reference_video_from / previous_output_reason`。接缝审计按镜头分流：FL2VA 做 SSIM，Ref2VA 只核对参考视频是否按台账接入。
+台账逐镜记录 `video_route / route_reason / tail_frame_from / reference_video_from / previous_output_reason`。接缝审计按镜头分流：FL2VA 做 SSIM；Ref2VA 在模型支持参考视频时核对是否按台账接入，仅参考图模型直接记 skipped。
 
 混排的真实连线条目：
 

@@ -41,7 +41,7 @@ if (args.help && !args.project) {
   --video-model-fl2va <p/m>    混排时 FL2VA 镜头使用的视频模型
   --video-model-ref2va <p/m>   混排时 Ref2VA 镜头使用的视频模型
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
-  --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段的长度，默认 3（与 toonflow_bridge 同参数）
+  --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段长度，默认 3（仅当模型声明 videoReference 时生效）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
   --from-user              证明路线/模型是用户选的；缺它（也没 --assume）时拒绝写确认记录
   --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
@@ -64,7 +64,7 @@ if (!args.project || !fs.existsSync(project)) {
   --video-model-fl2va <p/m>    混排时 FL2VA 镜头使用的视频模型
   --video-model-ref2va <p/m>   混排时 Ref2VA 镜头使用的视频模型
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
-  --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段的长度，默认 3（与 toonflow_bridge 同参数）
+  --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段长度，默认 3（仅当模型声明 videoReference 时生效）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
   --from-user              证明路线/模型是用户选的；缺它（也没 --assume）时拒绝写确认记录
   --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
@@ -775,7 +775,7 @@ if (
     console.error(
       "\n混排路线必须同时准备两个视频模型槽位：\n" +
         "  --video-model-fl2va <能钉首帧的模型>\n" +
-        "  --video-model-ref2va <声明 imageReference + videoReference 的模型>\n" +
+        "  --video-model-ref2va <声明 imageReference 的模型；videoReference 可选>\n" +
         "同一个模型若确实同时具备两种能力，可以把两个参数写成同一个 spec。",
     );
     process.exit(1);
@@ -1000,9 +1000,9 @@ function capabilityText(item) {
           cap.audio_reference || 0
         }）`
       : cap.image_reference || cap.audio_reference
-        ? `Ref2VA=no（缺 videoReference；图×${cap.image_reference || 0} / 音频×${
+        ? `Ref2VA=no（缺 imageReference 参考图能力；图×${cap.image_reference || 0} / 音频×${
             cap.audio_reference || 0
-          } 可做纯参考生成，但不能接上一镜片段）`
+          }）`
         : "Ref2VA=no（无多模态参考）",
   );
   parts.push(
@@ -1127,7 +1127,7 @@ node scripts/plan_channels.mjs --project "${project}" --route A --from-user
 node scripts/plan_channels.mjs --project "${project}" --route A --from-user \`
   --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"
 
-# 路线 A · 独立 Ref2VA：各镜独立生成，上一镜尾段作为视频参考
+# 路线 A · 独立 Ref2VA：各镜用本镜首帧/参考图生成；模型支持时才接上一镜尾段
 node scripts/plan_channels.mjs --project "${project}" --route A --segment-link ref2va --from-user \`
   --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<Ref2VA 视频模型>"
 

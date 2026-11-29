@@ -568,17 +568,20 @@ const tasks = shots.map((shot, index) => {
   const previousShot = index > 0 ? shots[index - 1] : null;
   const previousId = previousShot?.shot_id || null;
   const outputUsage = previousOutputUsage(shot, route, previousShot);
-  const tailFrameFrom =
-    route === "fl2va" && outputUsage.use ? previousId : null;
-  const referenceVideoFrom =
-    route === "ref2va" && outputUsage.use ? previousId : null;
-  const ratio = config.aspect || aspectFromDimensions(board.width || config.width, board.height || config.height);
-  const frameReady = fs.existsSync(path.resolve(project, frameFile));
-  const endFrameFile = frameReady ? findEndFrame(shotId) : null;
   const declaration = modelDeclarationOf(routeModel.spec);
   const declaredModel = declaration
     ? { mode: declaration.modes || [] }
     : null;
+  const videoLimit = declaredModel ? videoReferenceLimit(declaredModel) : 0;
+  const audioLimit = declaredModel ? audioReferenceLimit(declaredModel) : 0;
+  const tailFrameFrom =
+    route === "fl2va" && outputUsage.use ? previousId : null;
+  // 模型不接受参考视频时，台账不能写 reference_video_from，否则桥接会去截尾段。
+  const referenceVideoFrom =
+    route === "ref2va" && outputUsage.use && videoLimit > 0 ? previousId : null;
+  const ratio = config.aspect || aspectFromDimensions(board.width || config.width, board.height || config.height);
+  const frameReady = fs.existsSync(path.resolve(project, frameFile));
+  const endFrameFile = frameReady ? findEndFrame(shotId) : null;
   const frameSlots =
     route === "fl2va" && declaredModel
       ? planFl2vaFrames(declaredModel, {
@@ -607,8 +610,6 @@ const tasks = shots.map((shot, index) => {
     console.error(`${shotId}: ${audioList.error}`);
     process.exit(2);
   }
-  const videoLimit = declaredModel ? videoReferenceLimit(declaredModel) : 0;
-  const audioLimit = declaredModel ? audioReferenceLimit(declaredModel) : 0;
   const plannedAudioReferences = audioList.references.slice(0, audioLimit);
   const audioRef = plannedAudioReferences[0] || null;
   const lipSyncCapability = lipSyncCapabilityOf(declaredModel);
