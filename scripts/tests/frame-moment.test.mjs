@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { frameMomentOf, frameMomentPrompt } from "../lib/frame-moment.mjs";
+import { frameMomentOf, frameMomentPrompt, helmetLockLine } from "../lib/frame-moment.mjs";
 
 const helmet = frameMomentOf({
   start_state: "金属部件从四面飞来",
@@ -24,5 +24,19 @@ const white = frameMomentPrompt({
 });
 assert.match(white.prompt, /满屏纯白/);
 assert.match(white.prompt, /不要退回起拍前/);
+
+const locked = helmetLockLine({
+  action: "他握拳抵住胸口，六边形核心由暗转亮，头盔横向光带同步闪亮",
+  must_hit: ["胸口核心亮起，头盔光带发光"],
+  directing: { performance: "不露脸" },
+});
+assert.match(locked, /闭合面罩/, "戴盔完成的镜头必须锁定闭盔");
+assert.match(locked, /不得露出头发、脸或皮肤/);
+assert.equal(
+  helmetLockLine({ action: "头盔合拢，胸口六边形核心亮起", must_hit: ["头盔合拢"] }),
+  "",
+  "戴盔过程不能套用闭盔完成约束",
+);
+assert.equal(helmetLockLine({ action: "他抬头看云海" }), "");
 
 console.log("frame-moment.test：全部通过");

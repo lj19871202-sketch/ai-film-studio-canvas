@@ -87,7 +87,14 @@ export function canvasBoardState(project) {
     }
     const mtime = fs.statSync(file).mtimeMs;
     const known = Number(node.mtime_ms) || pushedAt;
-    if (Number.isFinite(known) && mtime > known + MTIME_TOLERANCE_MS) {
+    const sha256 = hashFile(file);
+    // 新版清单记录内容哈希：只有正文真的变了才算画布有修改，避免编辑器
+    // 自动保存/同内容重写只刷新 mtime 就触发“拒绝覆盖”。老清单没有哈希时
+    // 仍按 mtime 兜底。
+    const dirtyByHash = node.sha256 ? sha256 !== node.sha256 : null;
+    const dirtyByMtime =
+      Number.isFinite(known) && mtime > known + MTIME_TOLERANCE_MS;
+    if (dirtyByHash === true || (dirtyByHash === null && dirtyByMtime)) {
       dirty.push({ label: node.label, node_id: node.node_id, mtime, file });
     }
   }

@@ -426,7 +426,11 @@ async function execute(id) {
         ...(args.timeout ? ["--timeout", String(args.timeout)] : []),
       ]);
       workflow.finish(id, "passed", { evidence: "04_storyboard/.canvas-sync.json" });
-      await publishRuntimeNode();
+      try {
+        await publishRuntimeNode();
+      } catch (error) {
+        console.warn(`运行时状态节点发布失败（不影响画布同步）：${error.message}`);
+      }
       return;
     }
     if (id === "assets") {
@@ -456,6 +460,12 @@ async function execute(id) {
           const record = { version: 1, recovered_at: new Date().toISOString(), previous_started_at: previous.started_at, previous_error: previous.error, unfinished, note: "只恢复流程，不重试付费任务；补充板未完成，资产仍须人工看图验收。" };
           fs.writeFileSync(path.join(project, "00_producer/asset-recovery.json"), `${JSON.stringify(record, null, 2)}\n`);
         }
+      }
+      jobPhase("assets:inventory");
+      try {
+        await runtime.run("cleanup_canvas.mjs", ["--project", project, "--settled", "--orphan-references", "--json", "--report-file", "08_records/canvas-inventory-assets.json"]);
+      } catch (error) {
+        console.warn(`资产节点分类预览失败（不改变生成与验收结论）：${error.message}`);
       }
       const problems = stageProblems(project, id);
       workflow.finish(id, problems.length ? "failed" : "awaiting_approval", { evidence: "资产任务与参考审计", ...(args["resume-assets"] ? { recovery: "00_producer/asset-recovery.json" } : {}), ...(problems.length ? { error: problems.join("\n") } : {}) });
@@ -494,6 +504,12 @@ async function execute(id) {
         await runtime.run("make_review_sheets.mjs", ["--project", project, "--input", "05_assets/frames", "--out", "05_assets/review/ai"]);
         jobPhase("frames:audit");
         await runtime.run("audit_must_hit.mjs", ["--project", project]);
+      }
+      jobPhase("frames:inventory");
+      try {
+        await runtime.run("cleanup_canvas.mjs", ["--project", project, "--settled", "--orphan-references", "--json", "--report-file", "08_records/canvas-inventory-frames.json"]);
+      } catch (error) {
+        console.warn(`首帧节点分类预览失败（不改变生成与验收结论）：${error.message}`);
       }
       workflow.finish(id, "awaiting_approval", { evidence: "04_storyboard/must-hit.json 与联系表；等待 frame-approval.json" });
       return;

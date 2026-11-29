@@ -34,3 +34,24 @@ export function frameMomentPrompt(shot = {}) {
   }
   return { moment, prompt: lines.join("\n") };
 }
+
+/**
+ * 战甲镜头常见漂移：角色参考里的脸会压过战甲参考，模型把闭盔画成露脸。
+ * 只在“头盔已经戴好”的瞬间追加闭盔约束；戴盔过程（合拢/组装/摘盔）不适用。
+ */
+export function helmetLockLine(shot = {}) {
+  const text = [
+    shot.action,
+    shot.start_state,
+    shot.mid_state,
+    shot.end_state,
+    Array.isArray(shot.must_hit) ? shot.must_hit.join(" ") : shot.must_hit,
+    shot.directing?.framing,
+    shot.directing?.performance,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (!/头盔/.test(text)) return "";
+  if (/合拢|扣合|组装|飞来|打开|摘下|卸下|裂开/.test(text)) return "";
+  return "头盔必须完整佩戴并闭合面罩，覆盖整个头部，不得露出头发、脸或皮肤；头盔横向光带按参考图发光。";
+}

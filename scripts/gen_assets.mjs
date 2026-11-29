@@ -31,6 +31,7 @@ import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { ratioSupportProblem } from "./lib/output-spec.mjs";
 import { updateJob } from "./lib/job.mjs";
 import { cancelInterruptedTask } from "./lib/generation-task.mjs";
+import { reclaimTemporaryWorkNode, sharedReferenceLabel } from "./lib/canvas-cleanup.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const project = path.resolve(String(args.project || ""));
@@ -1045,7 +1046,8 @@ async function syncMasterReferences({ nodeId, label, masters, baseX, baseY }) {
   const connections = [];
   const records = [];
   for (const [index, master] of masters.entries()) {
-    const refLabel = `${label} · 参考 ${index + 1} · ${master.id}`;
+    const shared = sharedReferenceLabel(project, master.id, master.rel, "asset");
+    const refLabel = shared.label;
     const refNodeId = await ensureNode(IMAGE_TYPE, refLabel, {
       x: Math.max(0, baseX - 420),
       y: baseY + index * 250,
@@ -1071,6 +1073,8 @@ async function syncMasterReferences({ nodeId, label, masters, baseX, baseY }) {
       name: master.name || master.id,
       file: master.rel,
       workspace_file: mirror.rel,
+      sha256: shared.sha256,
+      shared: true,
       node_id: refNodeId,
       node_label: refLabel,
       created: Boolean(byLabel.get(refLabel)?.created),
@@ -1307,14 +1311,7 @@ async function collectGenerated(task, nodeId, modelChoice) {
     }
   }
 
-  if (!args["keep-nodes"] && byLabel.get(`资产 · ${task.id} · ${task.asset_type}`)?.created) {
-    const removable = (task.references || []).filter((item) => item.created).map((item) => item.node_id);
-    await client
-      .call("deleteNodes", { nodeIds: [nodeId, ...removable] }, canvasTarget)
-      .catch(() => {});
-    byLabel.delete(`资产 · ${task.id} · ${task.asset_type}`);
-    for (const item of task.references || []) byLabel.delete(item.node_label);
-  }
+  await reclaimAssetWorkNode(task, nodeId);
   // 每完成一张就落台账：中断时已付费成功的资产不会被误判为“待生成”。
   await serializeWrite(() => {
     writeTaskFile();
@@ -1457,6 +1454,7 @@ for (const [index, task] of pending.entries()) {
       console.error(`${task.id}: 参考图连接失败：${error.message}`);
       task.status = "failed";
       failCount += 1;
+      await reclaimAssetWorkNode(task, nodeId);
       continue;
     }
   }
@@ -1489,6 +1487,7 @@ for (const [index, task] of pending.entries()) {
   if (dryRun) {
     console.log(`${task.id}: 配置完成（dry-run，未发起生成）`);
     task.status = "dry-run";
+    await reclaimAssetWorkNode(task, nodeId);
     continue;
   }
 
@@ -1550,6 +1549,7 @@ await runWithConcurrency(jobs, concurrency, async ({ task, nodeId, modelChoice }
     }
     const finalFailure = !result.ok && !result.timeout && (attempt >= 2 || !BUSY_PATTERN.test(result.reason || ""));
     if (finalFailure) failCount += 1;
+    if (finalFailure) await reclaimAssetWorkNode(task, nodeId);
     await serializeWrite(() => { writeTaskFile(); reportJob(); });
     if (result.ok || result.timeout || finalFailure) {
       if (bench) benchRecords.push(bench);
@@ -1559,6 +1559,19 @@ await runWithConcurrency(jobs, concurrency, async ({ task, nodeId, modelChoice }
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
 });
+
+async function reclaimAssetWorkNode(task, nodeId) {
+  const result = await reclaimTemporaryWorkNode({
+    client,
+    canvasTarget,
+    nodeId,
+    label: `资产 · ${task.id} · ${task.asset_type}`,
+    keep: args["keep-nodes"],
+  });
+  task.work_node_reclaimed = result.deleted;
+  if (result.deleted) byLabel.delete(`资产 · ${task.id} · ${task.asset_type}`);
+  else if (result.reason === "error") console.warn(`${task.id}: 临时工位回收失败：${result.error}`);
+}
 
 if (dryRun) {
   console.log("\ndry-run 完成：节点与提示词已配置，未调用生成 API。");

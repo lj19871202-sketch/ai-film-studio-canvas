@@ -378,7 +378,10 @@ if (mode === "status") {
     process.exit(args.json ? 0 : 2);
   }
   const pending =
-    state.dirty.length > 0 || state.missing.length > 0 || state.localChanged;
+    state.dirty.length > 0 ||
+    state.missing.length > 0 ||
+    state.uncovered.length > 0 ||
+    state.localChanged;
   if (args.json) {
     console.log(
       JSON.stringify(
@@ -761,6 +764,7 @@ if (mode === "push") {
         node_id: entry.nodeId,
         content_path: contentPath,
         mtime_ms: fs.existsSync(file) ? fs.statSync(file).mtimeMs : null,
+        sha256: hashFile(file),
       };
     }),
   };
@@ -992,7 +996,11 @@ if (mode === "pull") {
     storyboard_shots: finalShots.length,
     nodes: (manifest.nodes || []).map((node) =>
       pulledMtimes.has(node.node_id)
-        ? { ...node, mtime_ms: pulledMtimes.get(node.node_id) }
+        ? {
+            ...node,
+            mtime_ms: pulledMtimes.get(node.node_id),
+            sha256: hashFile(readNodeText(state.workspace, node).file),
+          }
         : node,
     ),
   });

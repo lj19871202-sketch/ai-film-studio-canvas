@@ -1,10 +1,87 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
 const SHOT_NODE =
   /^(S\d{3,}) · (?:首帧生成|首帧|视频|视频输出|结束帧|尾帧（来自 S\d{3,}）|参考 \d+(?: · .+)?|视频参考 \d+（来自 S\d{3,}）|音频参考 \d+)$/;
 export const ASSET_WORK_NODE = /^资产 · (.+) · (master|character|prop|sceneGrid|poster)$/;
 export const ASSET_REFERENCE_NODE = /^资产 · .+ · 参考 \d+ · /;
 export const FRAME_WORK_NODE = /^S\d{3,} · 首帧生成$/;
 export const VIDEO_WORK_NODE = /^S\d{3,} · 视频$/;
+export const SHARED_REFERENCE_NODE = /^共享参考 · .+ · [a-f0-9]{12}$/;
 export const nodeLabel = (node) => String(node?.label || node?.data?.label || "").trim();
+
+export function sharedReferenceLabel(project, id, relativeFile, kind = "") {
+  const file = path.resolve(project, relativeFile);
+  const sha256 = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const identity = `${kind}:${id}`;
+  return { label: `共享参考 · ${identity} · ${sha256.slice(0, 12)}`, sha256 };
+}
+
+export function canvasNodeInventory(nodes) {
+  const counts = {};
+  for (const node of nodes || []) {
+    const label = nodeLabel(node);
+    let category = "manual-or-unclassified";
+    if (label === "预检 · 图片模型" || label === "预检 · 视频模型") category = "probe";
+    else if (/^(?:HUB|BOARD|SCRIPT|STORY) · /.test(label)) category = "creation";
+    else if (label.startsWith("资产看板 · ")) category = "asset-board";
+    else if (SHARED_REFERENCE_NODE.test(label)) category = "shared-reference";
+    else if (ASSET_REFERENCE_NODE.test(label)) category = "legacy-reference";
+    else if (ASSET_WORK_NODE.test(label) || FRAME_WORK_NODE.test(label)) category = "temporary-work";
+    else if (VIDEO_WORK_NODE.test(label)) category = "video-work";
+    else if (/^S\d{3,} · /.test(label)) category = "shot-result-or-reference";
+    counts[category] = (counts[category] || 0) + 1;
+  }
+  return { total: (nodes || []).length, counts };
+}
+
+export function referenceUseCounts(assetTasks = [], frameTasks = []) {
+  const counts = new Map();
+  for (const task of [...assetTasks, ...frameTasks]) {
+    for (const reference of task?.references || []) {
+      if (!reference?.node_id) continue;
+      counts.set(reference.node_id, (counts.get(reference.node_id) || 0) + 1);
+    }
+  }
+  return counts;
+}
+
+export function findOrphanReferenceNodes(nodes, { assetTasks = [], frameTasks = [] } = {}) {
+  const used = referenceUseCounts(assetTasks, frameTasks);
+  return (nodes || []).flatMap((node) => {
+    const label = nodeLabel(node);
+    if (!node?.id || used.has(node.id)) return [];
+    if (SHARED_REFERENCE_NODE.test(label)) {
+      return [{ ...node, label, category: "orphan-reference", reason: "共享参考已不被任何资产或首帧任务引用" }];
+    }
+    if (ASSET_REFERENCE_NODE.test(label)) {
+      return [{ ...node, label, category: "orphan-reference", reason: "旧版资产临时参考已不被任务台账引用" }];
+    }
+    return [];
+  });
+}
+
+export async function reclaimTemporaryWorkNode({ client, canvasTarget, nodeId, label, keep = false }) {
+  if (keep) return { deleted: false, reason: "kept" };
+  try {
+    const status = await client
+      .call("nodeTools", { nodeId, name: "node:getGenerationStatus", args: {} }, canvasTarget)
+      .catch(() => null);
+    if (!status) return { deleted: false, reason: "unknown" };
+    const state = status?.status || status?.task?.state;
+    if (["running", "generating", "pending", "queued"].includes(state)) {
+      return { deleted: false, reason: "active" };
+    }
+    if (!["failed", "succeeded", "interrupted", "cancelled", "canceled", "idle"].includes(state)) {
+      return { deleted: false, reason: "unknown" };
+    }
+    await client.call("deleteNodes", { nodeIds: [nodeId] }, canvasTarget);
+    return { deleted: true, node_id: nodeId, label };
+  } catch (error) {
+    return { deleted: false, reason: "error", error: error.message };
+  }
+}
 
 export function findRetiredCanvasNodes(
   nodes,
@@ -59,11 +136,22 @@ export function findStaleAssetBoardNodes(nodes, manifest, exists = () => true) {
   });
 }
 
-export function findFailedWorkNodes(nodes, tasks = []) {
+export function findFailedWorkNodes(nodes, tasks = [], { frameTasks = [], exists = () => true } = {}) {
   const failedAssets = new Set(tasks.filter((task) => ["failed", "timeout", "skipped"].includes(task.status)).map((task) => `资产 · ${task.id} · ${task.asset_type}`));
+  const settledAssets = new Set(
+    tasks
+      .filter((task) => ["generated", "exists", "skipped"].includes(task.status) && (task.status === "skipped" || exists(task.output || task.file)))
+      .map((task) => `资产 · ${task.id} · ${task.asset_type}`),
+  );
+  const settledFrames = new Set(
+    frameTasks
+      .filter((task) => task.frame_ready === true && exists(task.frame_file))
+      .map((task) => `${task.shot_id} · 首帧生成`),
+  );
   return (nodes || []).flatMap((node) => {
     const label = nodeLabel(node);
     if (!node?.id) return [];
+    if (settledAssets.has(label) || settledFrames.has(label)) return [{ ...node, label, category: "settled-work", reason: "产物已落盘并登记的临时生成工位" }];
     if (failedAssets.has(label)) return [{ ...node, label, category: "failed-work", reason: "资产任务失败、超时或补充板已跳过" }];
     if (FRAME_WORK_NODE.test(label) || VIDEO_WORK_NODE.test(label)) return [{ ...node, label, category: "failed-work", reason: "保留的首帧/视频工位；执行前须确认未在生成" }];
     if (ASSET_WORK_NODE.test(label) || ASSET_REFERENCE_NODE.test(label)) return [{ ...node, label, category: "retained-work", reason: "保留的资产生成工位或参考节点" }];

@@ -68,9 +68,10 @@ import {
   resolveShotAudioReferences,
 } from "./lib/audio-reference.mjs";
 import { directingFrameLines, directingPromptLines } from "./lib/directing-fields.mjs";
+import { reclaimTemporaryWorkNode, sharedReferenceLabel } from "./lib/canvas-cleanup.mjs";
 import { textStrategyOf, textStrategyPromptLine } from "./lib/text-strategy.mjs";
 import { continuousShotPromptLine, mustHitPromptLine } from "./lib/shot-contract.mjs";
-import { frameMomentPrompt } from "./lib/frame-moment.mjs";
+import { frameMomentPrompt, helmetLockLine } from "./lib/frame-moment.mjs";
 import { archiveTake } from "./lib/takes.mjs";
 import {
   collectVideoReferenceCandidates,
@@ -763,6 +764,7 @@ function buildFramePrompt(shot, references = []) {
       ? `道具：${(shot.props || []).map(propOf).filter(Boolean).join("；")}`
       : "",
     frameMomentPrompt(shot).prompt,
+    helmetLockLine(shot),
     shot.shot_size ? `景别：${shot.shot_size}` : "",
     shot.camera_move ? `机位：${shot.camera_move === "固定" ? "固定机位" : shot.camera_move}` : "",
     ...directingFrameLines(shot.directing),
@@ -783,7 +785,7 @@ function buildFramePrompt(shot, references = []) {
       printedText: shot.printed_text || "",
       planned: shot.in_image_text || "",
     }),
-    "只出现必要人物，姿态自然，解剖结构正常。",
+    "画面只允许出现主体与道具；不得新增未列出的角色、路人、人形剪影或多余肢体。姿态自然，解剖结构正常。",
   ]
     .filter(Boolean)
     .join("\n"),
@@ -1167,7 +1169,8 @@ async function syncFrameReferenceNodes(shotId, references, frameNodeId, baseX, b
   const records = [];
   const connections = [];
   for (const [index, reference] of references.entries()) {
-    const label = `${shotId} · 参考 ${index + 1} · ${reference.id}`;
+    const shared = sharedReferenceLabel(project, reference.id, reference.rel, reference.kind || "frame");
+    const label = shared.label;
     const nodeId = await ensureNode(IMAGE_TYPE, label, {
       x: Math.max(0, baseX - 420),
       y: baseY + index * 250,
@@ -1193,6 +1196,8 @@ async function syncFrameReferenceNodes(shotId, references, frameNodeId, baseX, b
       node_id: nodeId,
       node_label: label,
       workspace_file: mirror.rel,
+      sha256: shared.sha256,
+      shared: true,
       created: Boolean(byLabel.get(label)?.created),
     });
   }
@@ -1205,18 +1210,15 @@ async function syncFrameReferenceNodes(shotId, references, frameNodeId, baseX, b
 
 async function cleanupFrameNodes(shotId, frameNodeId, referenceNodes) {
   if (keepFrameNodes) return;
-  const removable = referenceNodes.filter((item) => item.created);
-  await client
-    .call(
-      "deleteNodes",
-      { nodeIds: [frameNodeId, ...removable.map((item) => item.node_id)] },
-      canvasTarget,
-    )
-    .catch(() => {});
-  byLabel.delete(`${shotId} · 首帧生成`);
-  for (const item of removable) {
-    byLabel.delete(item.node_label);
-  }
+  const result = await reclaimTemporaryWorkNode({
+    client,
+    canvasTarget,
+    nodeId: frameNodeId,
+    label: `${shotId} · 首帧生成`,
+  });
+  if (result.deleted) byLabel.delete(`${shotId} · 首帧生成`);
+  else if (result.reason === "error") console.warn(`${shotId}: 首帧临时工位回收失败：${result.error}`);
+  return result;
 }
 
 /** 把已生成但未入账的本地首帧补进 frame-manifest，保留原记录。 */
@@ -1414,8 +1416,13 @@ async function importFrameNodes({ sourceCanvasId, shotIds }) {
 function missingReferenceProblems(shot, references) {
   const problems = [];
   const has = (kind, id) => references.some((item) => item.kind === kind && item.id === id);
+  const suppressed = new Set(
+    (shot.references || [])
+      .filter((item) => item?.kind === "character" && item?.use === "suppress_identity")
+      .map((item) => item.id),
+  );
   for (const id of shot.characters || []) {
-    if (!has("character", id)) problems.push(`缺角色参考 ${id}`);
+    if (!has("character", id) && !suppressed.has(id)) problems.push(`缺角色参考 ${id}`);
   }
   for (const id of shot.props || []) {
     if (!has("prop", id)) problems.push(`缺道具参考 ${id}`);
@@ -1440,6 +1447,7 @@ async function finishFrameGeneration({ shotId, shot, frameAbs, manifestRel, node
     console.warn(
       `${shotId}: 首帧${done.status ? `失败：${failure}` : failure}`,
     );
+    if (done.status) await cleanupFrameNodes(shotId, nodeId, referenceNodes);
     return { generated: false, configured: true, references, referenceNodes, error: failure };
   }
 
@@ -1615,6 +1623,7 @@ async function generateFrame(
     );
   } catch (error) {
     console.warn(`${shotId}: 参考图配置失败：${error.message}`);
+    await cleanupFrameNodes(shotId, nodeId, referenceNodes);
     return { generated: false, configured: false, references };
   }
 
@@ -1655,6 +1664,7 @@ async function generateFrame(
 
   if (!allowPaid) {
     console.log(`${shotId}: 参考与提示词已配置，未付费，不发起生成。`);
+    await cleanupFrameNodes(shotId, nodeId, referenceNodes);
     return {
       generated: false,
       configured: true,
@@ -2060,7 +2070,7 @@ async function runFramesOnly() {
     const baseX = 120 + col * 900;
     const baseY = 80 + row * 420;
     let hasFrame = hasFrameFile;
-    const staleFrameRetained = forceFrames && hasFrameFile;
+    const staleFrameRetained = hasFrameFile;
     let frameConfigured = false;
     let frameReferences = [];
     const needFrame = (forceFrames || !hasFrameFile) && !noFrameGen && IMAGE_GEN_TYPE;
@@ -2069,6 +2079,9 @@ async function runFramesOnly() {
         console.warn(`${shotId}: 已达本次生成上限 ${maxShots}，跳过首帧生成。`);
         results.push({
           shot_id: shotId,
+      frame_file: null,
+      frame_ready: false,
+      frame_configured: false,
           status: "deferred",
           reason: "达到本次生成上限（首帧）",
         });
@@ -2082,6 +2095,9 @@ async function runFramesOnly() {
         if (allowPaid) generated -= 1;
         results.push({
           shot_id: shotId,
+          frame_file: null,
+          frame_ready: false,
+          frame_configured: false,
           status: "blocked",
           reason: "参考图不完整",
           reference_gaps: frameResult.referenceGaps || [],

@@ -604,6 +604,10 @@ function createRemoteClient(url) {
   let connecting;
   let sequence = 0;
   let buffer = "";
+  const DEFAULT_REMOTE_TIMEOUT = 120000;
+  const timeoutMessage = (method, timeoutMs) =>
+    `共享 Toonflow 会话 ${method} 超过 ${Math.round(timeoutMs / 1000)}s 未返回，已中止等待。` +
+    `请确认 Toonflow 主窗口在前台后重试；不允许整条流水线无限挂起。`;
   const fail = (error) => {
     for (const item of pending.values()) item.reject(error);
     pending.clear();
@@ -637,18 +641,37 @@ function createRemoteClient(url) {
     }));
     return connecting;
   };
-  const remote = async (method, args) => {
+  const remote = async (method, args, timeoutMs) => {
     await connect();
+    const budget =
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_REMOTE_TIMEOUT;
     return new Promise((resolve, reject) => {
       const id = ++sequence;
-      pending.set(id, { resolve, reject });
+      // 服务端已经按同一额度兜底；这里多留 2 秒让服务端错误先到。超时后
+      // 必须删除 pending，否则调用方永远等不到结果。
+      const timer = setTimeout(() => {
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        reject(new Error(timeoutMessage(method, budget)));
+      }, budget + 2000);
+      timer.unref?.();
+      pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
       socket.ref();
-      socket.write(`${JSON.stringify({ id, method, args })}\n`);
+      socket.write(`${JSON.stringify({ id, method, args, timeoutMs: budget })}\n`);
     });
   };
   return {
-    call: (...args) => remote("call", args),
-    ensureProject: (...args) => remote("ensureProject", args),
+    call: (...args) => remote("call", args, args[3]),
+    ensureProject: (...args) => remote("ensureProject", args, 180000),
     ensureWindowReady: () => ({}),
     close: () => {
       if (socket) {
@@ -663,9 +686,12 @@ let sharedPromise;
 async function sharedClient() {
   if (!sharedPromise) {
     if (process.env.AI_FILM_CANVAS_SESSION) {
-      return createRemoteClient(process.env.AI_FILM_CANVAS_SESSION);
+      // 必须缓存：否则 Proxy 每次方法调用都会新建一条 socket，且永不关闭。
+      sharedPromise = Promise.resolve(createRemoteClient(process.env.AI_FILM_CANVAS_SESSION));
+    } else {
+      sharedPromise = Promise.reject(new Error("共享运行时未提供 AI_FILM_CANVAS_SESSION，请从 canvas_workflow.mjs 启动；禁止静默新建独立 MCP 会话。"));
+      sharedPromise.catch(() => {});
     }
-    sharedPromise = Promise.reject(new Error("共享运行时未提供 AI_FILM_CANVAS_SESSION，请从 canvas_workflow.mjs 启动；禁止静默新建独立 MCP 会话。"));
   }
   return sharedPromise;
 }

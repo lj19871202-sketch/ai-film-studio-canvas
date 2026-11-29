@@ -38,6 +38,22 @@ try {
     },
   });
   assert.deepEqual(implicit.references.map((item) => `${item.kind}:${item.id}`), ["character:C01", "location:L03", "prop:P05"]);
+  const helmet = resolveFrameReferences({
+    project,
+    shot: {
+      characters: ["C01"],
+      references: [{ id: "C01", kind: "character", use: "suppress_identity" }, { id: "L03", kind: "location", use: "space" }],
+      scene_id: "L03",
+      props: ["P05"],
+    },
+    assetManifest: {
+      characters: [{ id: "C01", master: "05_assets/characters/C01_master_v01.png" }],
+      props: [{ id: "P05", master: "05_assets/props/P05_master_v01.png" }],
+      locations: [{ id: "L03", master: "05_assets/locations/L03_master_v01.png" }],
+    },
+  });
+  assert.deepEqual(helmet.references.map((item) => `${item.kind}:${item.id}`), ["location:L03", "prop:P05"]);
+  assert.deepEqual(helmet.unbound, [], "闭盔镜头跳过人脸参考不能误报角色未绑定");
   console.log("frame-references.test：全部通过");
 } finally {
   fs.rmSync(project, { recursive: true, force: true });

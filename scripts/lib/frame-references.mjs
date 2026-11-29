@@ -38,6 +38,11 @@ const CHARACTER_BOARD_INSTRUCTION = {
  * 不写 use 时按自动推导的老行为处理。
  */
 export const REFERENCE_USES = {
+  suppress_identity: {
+    label: "隐藏身份",
+    scope: "闭盔或遮挡镜头保留角色剧情身份，但不向图片模型提供人脸参考",
+    avoid: "人脸、发型、肤色",
+  },
   identity: {
     label: "身份",
     scope: "只提取脸型、发型、体型、服装版本与固定识别锚点",
@@ -232,6 +237,7 @@ export function resolveFrameReferences({
       const use = String(raw.use || "").trim();
       if (use && REFERENCE_USES[use]) resolved.use = use;
       used.add(`${resolved.kind}:${resolved.id}`);
+      if (use === "suppress_identity" && resolved.kind === "character") continue;
       add(resolved);
     }
     for (const [kind, ids] of [

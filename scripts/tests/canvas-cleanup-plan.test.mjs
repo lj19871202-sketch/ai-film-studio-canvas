@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { findStaleAssetBoardNodes, findFailedWorkNodes } from "../lib/canvas-cleanup.mjs";
+import { findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, reclaimTemporaryWorkNode, sharedReferenceLabel } from "../lib/canvas-cleanup.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const manifest = {
   characters: [{ id: "C01", master: "05_assets/characters/C01.png", sheet: "05_assets/characters/C01-sheet.png" }],
@@ -26,3 +29,57 @@ assert.deepEqual(work.map((node) => [node.id, node.category]), [
   ["failed", "failed-work"], ["reference", "retained-work"], ["frame", "failed-work"], ["video", "failed-work"],
 ]);
 console.log("canvas-cleanup-plan.test.mjs: ok");
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-cleanup-shared-"));
+try {
+  fs.writeFileSync(path.join(root, "master.png"), "v1");
+  const first = sharedReferenceLabel(root, "C01", "master.png");
+  fs.writeFileSync(path.join(root, "master.png"), "v2");
+  const second = sharedReferenceLabel(root, "C01", "master.png");
+  assert.notEqual(first.label, second.label, "同一资产不同文件 SHA 必须生成不同共享节点");
+
+  const nodes = [
+    { id: "used", label: first.label },
+    { id: "orphan", label: second.label },
+    { id: "legacy", label: "资产 · C01 · character · 参考 1 · C01" },
+    { id: "manual", label: "导演手记" },
+    { id: "work", label: "S001 · 首帧生成" },
+    { id: "asset-work", label: "资产 · C01 · character" },
+  ];
+  const assetTasks = [{ id: "C01", asset_type: "character", status: "generated", output: "C01.png", references: [{ node_id: "used" }] }];
+  assert.deepEqual(findOrphanReferenceNodes(nodes, { assetTasks }).map((node) => node.id), ["orphan", "legacy"]);
+  const settled = findFailedWorkNodes(nodes, assetTasks, { exists: () => true });
+  assert.deepEqual(settled.filter((node) => node.category === "settled-work").map((node) => node.id), ["asset-work"]);
+  assert.deepEqual(settled.filter((node) => node.category === "failed-work").map((node) => node.id), ["work"]);
+  assert.deepEqual(settled.filter((node) => node.category === "retained-work").map((node) => node.id), ["legacy"]);
+  assert.deepEqual(findFailedWorkNodes(nodes, [], { frameTasks: [{ shot_id: "S001", frame_ready: true, frame_file: "S001.png" }], exists: () => true }).filter((node) => node.category === "settled-work").map((node) => node.id), ["work"]);
+  const inventory = canvasNodeInventory(nodes);
+  assert.equal(inventory.total, 6);
+  assert.equal(inventory.counts["shared-reference"], 2);
+  assert.equal(inventory.counts["manual-or-unclassified"], 1);
+
+  const activeCalls = [];
+  const active = await reclaimTemporaryWorkNode({
+    client: { call: async (method, args) => { activeCalls.push(args.name); return { status: "running" }; } },
+    canvasTarget: {}, nodeId: "work", label: "S001 · 首帧生成",
+  });
+  assert.deepEqual(active, { deleted: false, reason: "active" });
+  assert.deepEqual(activeCalls, ["node:getGenerationStatus"]);
+
+  const unknown = await reclaimTemporaryWorkNode({
+    client: { call: async () => { throw new Error("状态不可读"); } },
+    canvasTarget: {}, nodeId: "work", label: "S001 · 首帧生成",
+  });
+  assert.deepEqual(unknown, { deleted: false, reason: "unknown" });
+
+  const deleteCalls = [];
+  const reclaimResult = await reclaimTemporaryWorkNode({
+    client: { call: async (method, args) => { deleteCalls.push({ method, args }); return method === "deleteNodes" ? {} : { status: "failed" }; } },
+    canvasTarget: {}, nodeId: "work", label: "S001 · 首帧生成",
+  });
+  assert.equal(reclaimResult.deleted, true);
+  assert.equal(deleteCalls.at(-1).method, "deleteNodes");
+  assert.deepEqual(deleteCalls.at(-1).args.nodeIds, ["work"]);
+} finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}

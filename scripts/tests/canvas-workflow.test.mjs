@@ -32,6 +32,17 @@ assert.doesNotMatch(
   "已提交但失败的首帧请求不能退回 --max-shots 额度",
 );
 assert.match(bridgeSource, /done\.error \? \{ error: done\.error \}/, "首帧失败原因必须写入台账");
+assert.match(
+  bridgeSource,
+  /item\?\.kind === "character" && item\?\.use === "suppress_identity"/,
+  "闭盔镜头的人脸参考抑制不能被缺角色校验重新拦回",
+);
+const syncCanvasSource = fs.readFileSync(path.join(scripts, "sync_canvas.mjs"), "utf8");
+assert.match(
+  syncCanvasSource,
+  /const pending =[\s\S]{0,220}state\.uncovered\.length > 0[\s\S]{0,100}state\.localChanged/,
+  "--status 必须把未发布分镜集计为待同步，不能误报已同步",
+);
 assert.equal(new WorkflowState(root).inspect().next, "intake");
 assert.throws(() => new WorkflowState(root).assertReady("publish"), /前置阶段 intake 未通过/);
 const skipped = run(["--stage", "publish"]);
