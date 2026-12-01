@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { PROMPT_ADAPTER_VERSION } from "./model-prompt-adapter.mjs";
 
 /**
  * 片段指纹：判断 `06_video/clips/<shot>.mp4` 是否还能代表当前分镜。
@@ -70,6 +71,7 @@ export function clipFingerprint({
   reference_video_from = null,
   audio_reference_files = [],
   lip_mode = null,
+  prompt_adapter = PROMPT_ADAPTER_VERSION,
 } = {}) {
   const payload = {
     shot: shotFieldsOf(shot),
@@ -81,6 +83,7 @@ export function clipFingerprint({
     reference_video_from: pick(reference_video_from),
     audio_reference_files: (audio_reference_files || []).map(pick),
     lip_mode: pick(lip_mode),
+    prompt_adapter: pick(prompt_adapter),
   };
   return {
     ...payload,

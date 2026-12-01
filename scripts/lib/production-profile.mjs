@@ -142,6 +142,7 @@ export function videoProfileOf(model, resolution = null) {
   const modes = model.modes || [];
   return {
     spec: model.spec,
+    ...(model.prompt_profile || model.promptProfile ? { prompt_profile: model.prompt_profile || model.promptProfile } : {}),
     max_shot_seconds: maxShotSeconds(model, resolution),
     modes,
     dual_frame:
@@ -217,7 +218,7 @@ export function buildProductionProfile({
     segment_link_mode: segmentLink,
     resolution: resolution || null,
     image: image
-      ? { spec: image.spec, ...imageCapabilityOf(image) }
+      ? { spec: image.spec, ...(image.prompt_profile || image.promptProfile ? { prompt_profile: image.prompt_profile || image.promptProfile } : {}), ...imageCapabilityOf(image) }
       : null,
     video: null,
     max_shot_seconds: null,

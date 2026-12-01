@@ -29,7 +29,6 @@ import {
   findStyle,
 } from "./lib/style-library.mjs";
 import {
-  buildReferenceBlock,
   mimeForImage,
   resolveFrameReferences,
 } from "./lib/frame-references.mjs";
@@ -55,7 +54,6 @@ import {
   audioReferenceLimit,
   videoReferenceLimit,
 } from "./lib/video-modes.mjs";
-import { buildRef2VAPrompt } from "./lib/ref2va-prompt.mjs";
 import {
   dialogueIdsOf,
   framePromptLineFor,
@@ -84,6 +82,7 @@ import {
   resolveDeclaredModel,
 } from "./lib/model-selection.mjs";
 import { aspectFromDimensions, imageSizeFor, outputSpecProblems, platformPrompt, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
+import { adaptFramePrompt, adaptShotPrompt, buildReferenceManifest, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -759,6 +758,10 @@ if (libraryStyle) {
 }
 
 function buildFramePrompt(shot, references = []) {
+  const profile = modelPromptProfile(imageModelChoice, { media: "image" });
+  const manifest = buildReferenceManifest({ images: references, labels: { image: "参考图" } });
+  const capabilityProblems = referenceManifestForModel(imageModelChoice, manifest, { media: "image" });
+  if (capabilityProblems.length) throw Object.assign(new Error(capabilityProblems.join("\n")), { code: 2 });
   const dialogueIds = dialogueIdsOf(shot);
   const spokenLines = dialogueIds.map((id) => lines.get(id)).filter(Boolean);
   const audioReference = resolveShotAudioReferences(project, shot);
@@ -773,8 +776,7 @@ function buildFramePrompt(shot, references = []) {
     ),
     rules: storyboardRules,
   });
-  return {
-    prompt: [
+  const contentLines = [
     `静止单帧剧照，${ratio === "9:16" ? "竖构图 9:16" : `构图 ${ratio}`}。`,
     platformPrompt(config),
     (shot.characters || []).length
@@ -795,7 +797,6 @@ function buildFramePrompt(shot, references = []) {
     shot.printed_text
       ? `道具参考图上的印刷内容属于道具外观：画面中的道具表面必须逐字照抄「${shot.printed_text}」，字号、行距、颜色与位置按参考图还原，不得留白、重绘、改写、省略或新增其他文字。`
       : "",
-    buildReferenceBlock(references),
     shot.printed_text
       ? "上面“不要复制参考图排版”只约束参考图的外框、背景、分栏与多视图排布；道具表面的印刷文字、数字及其版式属于道具本体，必须连同透视一起照抄到画面中的该道具上。"
       : "",
@@ -807,10 +808,12 @@ function buildFramePrompt(shot, references = []) {
       planned: shot.in_image_text || "",
     }),
     "画面只允许出现主体与道具；不得新增未列出的角色、路人、人形剪影或多余肢体。姿态自然，解剖结构正常。",
-  ]
-    .filter(Boolean)
-    .join("\n"),
+  ].filter(Boolean);
+  return {
+    prompt: adaptFramePrompt({ profile, contentLines, manifest }),
     lipSync: lip,
+    promptProfile: profile,
+    referenceManifest: manifest,
   };
 }
 
@@ -886,6 +889,22 @@ function buildPrompt(
     .join("\n"),
     lipSync: lip,
   };
+}
+
+function promptStyleContent(shot, { hasFrame = false, hasEndFrame = false, lipSync = null } = {}) {
+  const spokenLines = dialogueIdsOf(shot).map((id) => lines.get(id)).filter(Boolean);
+  return [
+    ...directingPromptLines(shot.directing),
+    mustHitPromptLine(shot),
+    continuousShotPromptLine(shot),
+    lipSync?.prompt || "",
+    libraryStyle ? STYLE : "",
+    STYLE_NOTE ? `风格补充：${STYLE_NOTE}` : "",
+    STYLE_NEGATIVE ? `避免：${STYLE_NEGATIVE}` : "",
+    textStrategyPromptLine(textStrategy, { printedText: shot.printed_text || "", planned: shot.in_image_text || "" }),
+    `本镜${hasFrame ? "有计划首帧" : "没有计划首帧"}${hasEndFrame ? "，有计划结束帧" : ""}。`,
+    spokenLines.length ? "台词按本镜声音策略处理，不把台词画成屏幕文字。" : "",
+  ].filter(Boolean).join("\n");
 }
 
 function pickDuration(model, wanted) {
@@ -1863,11 +1882,15 @@ let imageModelChoice = null;
 ensureDir(clipsDir);
 
 function saveFrameRecord(shotId, shot, file, chosen, references = []) {
+  const promptProfile = modelPromptProfile(chosen, { media: "image" });
   const entry = {
     shot_id: shotId,
     file: file.replaceAll("\\", "/"),
     provider: chosen.providerId,
     model_id: chosen.modelId,
+    prompt_adapter: promptProfile.id,
+    prompt_adapter_version: promptProfile.version,
+    reference_manifest: buildReferenceManifest({ images: references, labels: { image: "参考图" } }),
     size: pickImageSize(chosen, imageSizeWanted),
     ratio: pickImageRatio(chosen, ratio),
     prompt: buildFramePrompt(shot, references).prompt,
@@ -2752,6 +2775,16 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       videos: ref2vaVideos.used,
       audios: ref2vaAudios.used,
     });
+    const referenceManifest = buildReferenceManifest({
+      images: ref2vaImages.references,
+      videos: ref2vaVideos.references,
+      audios: ref2vaAudios.references,
+    });
+    const referenceProblems = referenceManifestForModel(routeModel, referenceManifest);
+    if (referenceProblems.length) {
+      results.push({ shot_id: shotId, status: "blocked", reason: "参考职责或能力不匹配", error: referenceProblems.join("\n") });
+      continue;
+    }
   } else {
     // FL2VA 不按“有几张图就接几张”猜能力：双帧模型才接结束帧，
     // 单帧模型只接首帧，结束帧降级并留台账，绝不悄悄丢掉。
@@ -2986,6 +3019,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       ? (ref2vaAudios?.references || []).map((audio) => audio.rel)
       : [],
     lip_mode: lipSync.lip_mode,
+    prompt_adapter: modelPromptProfile(model, { route: shotVideoRoute }).id,
   });
   await client.call(
     "nodeTools",
@@ -3005,56 +3039,40 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     canvasTarget,
   );
 
+  const promptProfile = modelPromptProfile(model, { route: shotVideoRoute });
+  const referenceManifest = buildReferenceManifest({
+    images: isRef2va ? ref2vaImages.references : [startFrame, endFrame].filter(Boolean).map((reference, index) => ({
+      ...reference,
+      kind: index === 0 ? "frame" : "end-frame",
+      id: index === 0 ? shotId : `${shotId}_end`,
+      name: index === 0 ? "起始帧" : "结束帧",
+      instruction: index === 0 ? "保持起始人物、服装、姿势、构图、光线与场景状态" : "作为本镜结尾的落幅锚点",
+    })),
+    videos: isRef2va ? ref2vaVideos.references : [],
+    audios: isRef2va ? ref2vaAudios.references : [],
+  });
+  for (const entry of referenceManifest.entries) {
+    const pool = entry.media === "image" ? ref2vaImageNodes : entry.media === "video" ? ref2vaVideoNodes : ref2vaAudioNodes;
+    const index = referenceManifest.entries.filter((item) => item.media === entry.media).indexOf(entry);
+    entry.node_id = pool[index]?.node_id || null;
+  }
   const builtPrompt = isRef2va
-    ? buildRef2VAPrompt({
-          subjectText: (shot.characters || []).map(characterOf).join("。"),
-          sceneText: shot.scene_id ? locationOf(shot.scene_id) : "",
-          propText: (shot.props || []).map(propOf).filter(Boolean).join("；"),
-          // 视频阶段不把台词原文交给模型：实测会把数字与句子直接画成屏幕文字。
-          dialogue: dialogueIds.length ? "（有对白，画面内不出现台词文字）" : "",
-          startState: shot.start_state,
-          action: shot.action,
-          midState: shot.mid_state,
-          cameraMove: shot.camera_move,
-          endState: shot.end_state,
-          directing: shot.directing,
-          mustHit: shot.must_hit,
-          actionBeats: shot.action_beats,
-          hasFrame: Boolean(startFrame),
-          hasEndFrame: Boolean(endFrame),
-          referenceImages: (ref2vaImages?.references || []).map((reference) => ({
-            kind: reference.kind,
-            id: reference.id,
-            name: reference.name,
-            label: reference.label,
-            use: reference.use,
-            instruction: reference.instruction,
-          })),
-          referenceVideos: (ref2vaVideos?.references || []).map((video) => ({
-            fromShotId: video.fromShotId,
-            use: video.use,
-          })),
-          referenceAudios: (ref2vaAudios?.references || []).map((audio) => ({
-            file: audio.rel,
-            use: audio.use,
-          })),
-          printedText: shot.printed_text || "",
-          textStrategyPrompt: textStrategyPromptLine(textStrategy, {
-            printedText: shot.printed_text || "",
-            planned: shot.in_image_text || "",
-          }),
-          lipSync,
-          styleText: STYLE,
-          styleNote: STYLE_NOTE,
-          styleNegative: STYLE_NEGATIVE,
-          hints: storyboardPromptHints(storyboardRules, shot),
-          ratio,
-        })
-    : buildPrompt(shot, Boolean(startFrame), {
+    ? adaptShotPrompt({
+        profile: promptProfile,
+        shot: { ...shot, ratio },
+        manifest: referenceManifest,
+        contentLines: [promptStyleContent(shot, { hasFrame: Boolean(startFrame), hasEndFrame: Boolean(endFrame), lipSync })],
+      })
+    : adaptShotPrompt({
+        profile: promptProfile,
+        shot: { ...shot, ratio },
+        manifest: referenceManifest,
+        contentLines: [buildPrompt(shot, Boolean(startFrame), {
         tailFrame: Boolean(tailSource),
         endFrame: Boolean(endFrame),
         lipSync,
-      }).prompt;
+      }).prompt],
+      });
   const prompt = builtPrompt;
   await client.call(
     "nodeTools",
@@ -3151,6 +3169,9 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     resolution: picked.resolution,
     ratio,
     prompt_version: "v03",
+    prompt_adapter: promptProfile.id,
+    prompt_adapter_version: promptProfile.version,
+    reference_manifest: referenceManifest,
     prompt,
     status: "configured",
     task_id: null,

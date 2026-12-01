@@ -20,6 +20,7 @@ import {
   storyboardDigestOf,
 } from "./lib/channel-gate.mjs";
 import { styleGateProblems } from "./lib/style-gate.mjs";
+import { modelPromptProfile, storyboardReferenceProblems } from "./lib/model-prompt-adapter.mjs";
 
 /**
  * 按 production_profile 审计分镜，给出逐镜改写建议。
@@ -266,12 +267,23 @@ function routeModel(route) {
   );
 }
 
+function routeModelDeclaration(route) {
+  const spec = routeModel(route);
+  const declared = (channelPlan?.video?.models || []).find((model) => model.spec === spec);
+  if (declared) return declared;
+  const source = route === "ref2va" ? profile.video?.ref2va || profile.video : profile.video?.fl2va || profile.video;
+  return source ? { ...source, spec, mode: source.modes || [] } : null;
+}
+
 const reportShots = shots.map((shot, index) => {
   const shotId = shot.shot_id || `S${String(index + 1).padStart(3, "0")}`;
   const routeInfo = resolveShotVideoRoute(shot, segmentLinkMode);
   // 路线 B 没有视频模型，逐镜不是 FL2VA/Ref2VA，统一按 static 审计。
   const isStaticRoute = profileRoute === "B";
   const route = isStaticRoute ? "static" : routeInfo.route;
+  const modelDeclaration = isStaticRoute ? null : routeModelDeclaration(route);
+  const promptProfile = modelDeclaration ? modelPromptProfile(modelDeclaration, { route }) : null;
+  const referenceCheck = isStaticRoute ? { problems: [], intents: [] } : storyboardReferenceProblems(shot, { route, model: modelDeclaration });
   const previousShot = index > 0 ? shots[index - 1] : null;
   const outputUsage = isStaticRoute
     ? { use: false, reason: "static-route" }
@@ -286,6 +298,7 @@ const reportShots = shots.map((shot, index) => {
   const estBeats = explicitBeats ?? estimateActionBeats(shot.action);
   const issues = [];
   const suggestions = [];
+  for (const problem of referenceCheck.problems) issues.push(record("reference-purpose-or-capability", problem));
   const keyframe = isStaticRoute
     ? { level: "required", reason: "路线 B 无视频模型，只能靠首帧运镜" }
     : keyframeRequirement(shot, { route, segmentLinkMode, previousShot });
@@ -441,7 +454,8 @@ const reportShots = shots.map((shot, index) => {
       ),
     );
   }
-  if (!isStaticRoute && route === "ref2va" && outputUsage.use && !shot.link?.gap) {
+  const referenceVideoSupported = !modelDeclaration || modelPromptProfile(modelDeclaration, { route }).limits.video > 0;
+  if (!isStaticRoute && route === "ref2va" && referenceVideoSupported && outputUsage.use && !shot.link?.gap) {
     suggestions.push(
       record(
         "missing-gap-description",
@@ -487,7 +501,7 @@ const reportShots = shots.map((shot, index) => {
       ),
     );
   }
-  if (!isStaticRoute && route === "ref2va" && estBeats > 2 && Number.isFinite(maxBeats)) {
+  if (!isStaticRoute && route === "ref2va" && referenceVideoSupported && estBeats > 2 && Number.isFinite(maxBeats)) {
     suggestions.push(
       record(
         "ref2va-beat-compression",
@@ -497,7 +511,7 @@ const reportShots = shots.map((shot, index) => {
   }
   // 尾段参考是从上一镜“可用段末尾”截出来的：上一镜本身太短，
   // 能借到的运动窗口就不完整，分镜里的“借这一段”会落空。
-  if (!isStaticRoute && route === "ref2va" && outputUsage.use && previousShot) {
+  if (!isStaticRoute && route === "ref2va" && referenceVideoSupported && outputUsage.use && previousShot) {
     const window = Number(budget.reference_video_max_seconds) || 3;
     const previousDuration = Number(previousShot.duration || 0);
     if (previousDuration > 0 && previousDuration < window) {
@@ -524,6 +538,8 @@ const reportShots = shots.map((shot, index) => {
     video_route: isStaticRoute ? null : route,
     route_reason: routeInfo.reason,
     route_model: isStaticRoute ? null : routeModel(route),
+    prompt_adapter: promptProfile ? { id: promptProfile.id, version: promptProfile.version, basis: promptProfile.basis } : null,
+    reference_intent: referenceCheck.intents,
     keyframe_required: keyframe.level === "required",
     keyframe_reason: keyframe.reason,
     link_mode: shot.link?.mode || null,

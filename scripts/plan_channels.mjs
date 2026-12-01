@@ -184,6 +184,7 @@ function summarizeModel(item, settings) {
     type: item.type,
     modes: modesOf(item),
     mode_groups: (item.mode || []).filter(Array.isArray),
+    ...(item.prompt_profile || item.promptProfile ? { prompt_profile: item.prompt_profile || item.promptProfile } : {}),
     image_sizes: item.imageSizes || [],
     image_ratios: item.imageRatios || [],
     duration_resolution: item.durationResolutionMap || [],

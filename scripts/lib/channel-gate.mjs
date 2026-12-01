@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { hashShots } from "./canvas-board.mjs";
 import { styleContractOf } from "./style-gate.mjs";
+import { promptAdapterContractOf } from "./model-prompt-adapter.mjs";
 
 /**
  * 渠道闸门：只有用户真正选过路线与模型，才允许进入资产生成、首帧与视频。
@@ -154,6 +155,10 @@ export function channelContractOf(config, project = null) {
     ...(resolution ? { resolution } : {}),
     max_shot_seconds_fl2va: profile.max_shot_seconds_fl2va ?? null,
     max_shot_seconds_ref2va: profile.max_shot_seconds_ref2va ?? null,
+    prompt_adapter: promptAdapterContractOf({
+      image: profile.image || null,
+      video: profile.video || null,
+    }).digest,
     ...(project ? styleContractOf(project) || {} : {}),
   };
   return {
@@ -198,6 +203,7 @@ export function contractDiff(sealed = {}, current = {}) {
     "video_model_ref2va",
     "max_shot_seconds_fl2va",
     "max_shot_seconds_ref2va",
+    "prompt_adapter",
     "style_ref",
     "style_choice_digest",
   ];

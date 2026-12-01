@@ -45,6 +45,7 @@ import {
   videoReferenceLimit,
 } from "./lib/video-modes.mjs";
 import { aspectFromDimensions, outputSpecProblems, platformPrompt } from "./lib/output-spec.mjs";
+import { adaptShotPrompt, buildReferenceManifest, modelDeclarationForTasks, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
 
 /**
  * 用法：node scripts/prepare_video_tasks.mjs --project <项目> [--provider x] [--model y] [--handle 秒]
@@ -569,9 +570,7 @@ const tasks = shots.map((shot, index) => {
   const previousId = previousShot?.shot_id || null;
   const outputUsage = previousOutputUsage(shot, route, previousShot);
   const declaration = modelDeclarationOf(routeModel.spec);
-  const declaredModel = declaration
-    ? { mode: declaration.modes || [] }
-    : null;
+  const declaredModel = modelDeclarationForTasks(declaration);
   const videoLimit = declaredModel ? videoReferenceLimit(declaredModel) : 0;
   const audioLimit = declaredModel ? audioReferenceLimit(declaredModel) : 0;
   const tailFrameFrom =
@@ -610,6 +609,7 @@ const tasks = shots.map((shot, index) => {
     console.error(`${shotId}: ${audioList.error}`);
     process.exit(2);
   }
+  const referenceDeclarationProblems = [];
   const plannedAudioReferences = audioList.references.slice(0, audioLimit);
   const audioRef = plannedAudioReferences[0] || null;
   const lipSyncCapability = lipSyncCapabilityOf(declaredModel);
@@ -697,26 +697,35 @@ const tasks = shots.map((shot, index) => {
             unused: null,
           }
       : null;
+  if (route === "ref2va") {
+    for (const reference of mainReferences) reference.required = true;
+  }
   const plannedHasFrame = Boolean(
     plannedImages?.references.some((reference) => reference.kind === "frame"),
   );
   const plannedHasEndFrame = Boolean(
     plannedImages?.references.some((reference) => reference.kind === "end-frame"),
   );
+  const promptProfile = modelPromptProfile(declaredModel || routeModel, { route });
+  const referenceManifest = buildReferenceManifest({
+    images: plannedImages?.references || [],
+    videos: referenceVideos,
+    audios: plannedAudioReferences,
+  });
+  referenceDeclarationProblems.push(...referenceManifestForModel(declaredModel || routeModel, referenceManifest));
+  if (referenceDeclarationProblems.length) {
+    console.error(`${shotId}: ${referenceDeclarationProblems.join("\n")}`);
+    process.exit(2);
+  }
   const prompt =
     route === "ref2va"
-      ? buildRef2vaTaskPrompt(shot, {
+      ? adaptShotPrompt({
+          profile: promptProfile,
+          shot: { ...shot, ratio },
+          manifest: referenceManifest,
+          contentLines: [buildRef2vaTaskPrompt(shot, {
           hasFrame: plannedHasFrame,
           hasEndFrame: plannedHasEndFrame,
-          referenceImages: plannedImages?.references || [],
-          referenceVideos: referenceVideos.map((video) => ({
-            fromShotId: video.fromShotId,
-            use: video.use,
-          })),
-          referenceAudios: plannedAudioReferences.map((audio) => ({
-            file: audio.rel,
-            use: audio.use,
-          })),
           ratio,
           lipSync: resolveLipSync({
             shot,
@@ -727,6 +736,7 @@ const tasks = shots.map((shot, index) => {
             lipSyncCapability,
             rules: storyboardRules,
           }),
+          })],
         })
       : buildFl2vaPrompt(shot, {
           hasFrame: frameReady,
@@ -770,6 +780,9 @@ const tasks = shots.map((shot, index) => {
     frame_ready: frameReady,
     prompt_version: "v03",
     prompt_route: route,
+    prompt_adapter: promptProfile.id,
+    prompt_adapter_version: promptProfile.version,
+    reference_manifest: referenceManifest,
     prompt,
     duration,
     gen_duration: genDuration,

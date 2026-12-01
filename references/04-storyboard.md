@@ -164,7 +164,7 @@ node $s/sync_canvas.mjs --project $project --pull
 
 ## 单镜参考绑定
 
-不写 `references` 时，参考图按 `characters` / `props` / `scene_id` 自动推导，顺序由脚本决定。图一多，模型就会把四视图版式、整张宫格、无关背景一起带进来——这是参考图漂移的主要来源。
+旧项目不写 `references` 时，参考图仍可按 `characters` / `props` / `scene_id` 推导；但正式分镜复审要求为这些素材补上带 `use` 的显式职责。图一多，模型就会把四视图版式、整张宫格、无关背景一起带进来——这是参考图漂移的主要来源。
 
 `references` 是显式白名单：写了它，只上传列出的图，顺序就是数组顺序，脚本不再自动补。
 
@@ -192,6 +192,13 @@ node $s/sync_canvas.mjs --project $project --pull
 - 一镜的参考数量先看 `--max-frame-refs`，再看图片模型声明的 `multiReference:N`，取两者较小值；超过只连前面的，并警告。裸 `multiReference` 不代表无限张，仍按人工上限执行。
 - 参考预算不是“主参考够用就收手”：模型明确声明上限时，脚本会从 `asset-manifest.json` 补角色另一视角、道具细节、场景单格，并逐张写用途；没有合格素材就留空并记原因。
 - 首帧生成前必须跑 `audit_references.mjs`。缺图、用错版式、绑定漏项都退出码 2。
+- `plan_shot_prompts.mjs` 会拒绝未知用途、缺用途和超模型上限的音频声明。生成前的 `reference_manifest` 为每个实际素材记录 `slot / file / purpose / retain / ignore / required / node_id`，提示词、连线和任务台账共用同一顺序。
+
+### 模型提示词适配
+
+剧情事实不随模型改变，提示词结构必须随模型真实声明改变。`scripts/lib/model-prompt-adapter.mjs` 将同一分镜分别投影为首帧构图式、强首尾帧时间线式和多模态分槽参考式；模型额外提供 `prompt_profile` 时才采用具名模板或参考标签覆盖，未声明时不按模型名称猜私有提示词规则。
+
+当前 `prompt_adapter` 与版本进入 `channel_contract`、视频任务指纹和任务台账。适配器变化后须重新审计、封印和配置旧任务，不能继续沿用旧提示词生成的片段。
 
 ## 逐镜 MUST-HIT
 
