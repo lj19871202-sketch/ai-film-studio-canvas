@@ -57,6 +57,7 @@ if (args.help && !args.project) {
   gap        action-gap 必填：两镜之间缺什么动作
   match_on   match-cut 必填：靠什么匹配（构图/运动方向/颜色/形状）
 
+  --out <相对路径>    报告路径，默认 04_storyboard/continuity-plan.json
   --draft             渠道未确认时只做草稿校验；不跳过衔接与制作约束检查
 
 退出码：0 通过，1 输入错误，2 存在衔接冲突。`);
@@ -662,7 +663,7 @@ if (configuredRoute === "A" && segmentLinkMode === "mixed") {
   }
 }
 
-const outFile = path.join(project, "04_storyboard/continuity-plan.json");
+const outFile = path.resolve(project, String(args.out || "04_storyboard/continuity-plan.json"));
 fs.writeFileSync(outFile, `${JSON.stringify(output, null, 2)}\n`, "utf8");
 
 console.log(`分镜：${output.storyboard}`);

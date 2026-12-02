@@ -314,6 +314,14 @@ S004 ref2va action-gap new-composition + link.gap
 
 写完分镜先跑 `plan_shot_prompts.mjs`：它只读分镜，逐镜核对时长、节拍数、衔接方式与路线是否匹配，输出 `04_storyboard/shot-prompt-plan.json` 与 `.md`。硬冲突退出码 2；建议项不阻断。确认后再跑 `plan_continuity.mjs`。
 
+`refine_storyboard.mjs` 把可确定的修正输出为 `04_storyboard/storyboard-refinement.json`，不直接改原分镜。候选稿记录 `changes`（原值、新值、规则、原因）和 `unresolved`（仍需导演决策）；默认不写原分镜，也不代替人工创作审阅。确认后：
+
+```powershell
+node scripts/refine_storyboard.mjs --project <项目> --apply --confirm-reviewed "逐镜核对候选修改，保留剧情、角色和台词"
+```
+
+应用前会在独立目录重跑模型审计和连续性校验，再备份原分镜、写入候选稿、对实际文件重审并封印。原分镜、渠道合同或候选稿摘要变化都拒绝应用；原分镜人工修改后用 `--regenerate` 明确重新生成候选稿。工具不自动拆镜、改台词、换模型或删除剧情信息；动作/时长超预算等问题必须人工处理。`--force` 只允许重复应用已审候选稿，不能跳过硬冲突。
+
 ### 分镜-渠道合同（`channel_contract`）
 
 分镜必须证明它是按当前选定的模型写的，而不是先写完再随便点一个模型。这个证明就是 `storyboard.json` 顶层的 `channel_contract`：

@@ -551,6 +551,10 @@ const reportShots = shots.map((shot, index) => {
     max_beats: Number.isFinite(maxBeats) ? maxBeats : null,
     previous_output_use: outputUsage.use,
     previous_output_reason: outputUsage.reason,
+    reference_video_supported: referenceVideoSupported,
+    next_output_use: index + 1 < shots.length
+      ? previousOutputUsage(shots[index + 1], isStaticRoute ? "static" : resolveShotVideoRoute(shots[index + 1], segmentLinkMode).route, shot).use
+      : false,
     directing_fields: directingCoverage(shot),
     must_hit: normalizeMustHit(shot),
     issues,

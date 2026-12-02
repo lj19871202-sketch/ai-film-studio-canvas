@@ -115,6 +115,19 @@ node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
 
 画布改 `BOARD` 后先 `--pull`，重跑两道分镜审计与封印，再允许生成。
 
+模型审计发现可安全修正的技术问题时，可先生成候选稿，不直接覆盖分镜：
+
+```powershell
+# 输出修改前后、规则原因与仍需导演决策的问题；原分镜不变。
+node $s/refine_storyboard.mjs --project $p
+# 原分镜人工修改后，明确放弃旧候选稿再生成。
+node $s/refine_storyboard.mjs --project $p --regenerate
+# 人工核对候选稿后才应用；先隔离复审，再备份原稿、应用、重审封印。
+node $s/refine_storyboard.mjs --project $p --apply --confirm-reviewed "已逐镜核对落幅、参考职责与重锚，不改剧情和台词"
+```
+
+候选稿只能补参考职责、稳定落幅、保守运镜、重锚与衔接说明等确定性技术约束。动作超预算、超模型时长、台词时长不足等需要改剧情或拆镜的问题保留人工决策；不得靠删错误记录或加 `--force` 放行。应用后重新执行 `plan_shot_prompts.mjs` 与 `plan_continuity.mjs`，并同步画布，旧生成任务和人工验收按摘要失效。
+
 道具连续性靠 `shot.props`，不是靠分镜文字里出现过。凡是画面里需要保持同一造型的手环、玩具、面具、战甲、斗篷，都必须写入对应镜头的 `props`；否则首帧与视频不会拿到道具参考。已绑定道具但视觉圣经还写着受版权保护角色名时，先做原创视觉改写，不要只改名不改造型。
 
 分镜的 `references` 显式控制角色与场景时，`shot.props` 和 `scene_id` 仍会补齐参考；同一角色、道具或场景只连接一次。单场景定向返工直接复用该场景主图，不生成单格宫格。

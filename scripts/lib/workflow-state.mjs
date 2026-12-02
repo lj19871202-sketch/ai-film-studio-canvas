@@ -118,7 +118,7 @@ export function stageInputs(project, id) {
     channels: ["00_producer/project.json", "00_producer/channel-plan.json"],
     style: ["00_producer/project.json", "03_direction/visual-bible.json", "03_direction/style-choice.json"],
     script: ["00_producer/project.json", "01_story/structure.json", "01_story/structure-check.json", "02_script/script.json", "02_script/dialogue-fidelity.json"],
-    storyboard: ["00_producer/project.json", "02_script/script.json", "03_direction/visual-bible.json", "03_direction/style-choice.json", "04_storyboard/storyboard.json", "04_storyboard/shot-prompt-plan.json", "04_storyboard/continuity-plan.json"],
+    storyboard: ["00_producer/project.json", "02_script/script.json", "03_direction/visual-bible.json", "03_direction/style-choice.json", "04_storyboard/storyboard.json", "04_storyboard/shot-prompt-plan.json", "04_storyboard/continuity-plan.json", "04_storyboard/storyboard-refinement.json", "04_storyboard/storyboard-refinement.applied.json"],
     canvas: ["01_story", "02_script/script.json", "03_direction", "04_storyboard/storyboard.json", "04_storyboard/.canvas-sync.json"],
     assets: ["04_storyboard/storyboard.json", "05_assets/asset-manifest.json", "05_assets/asset-tasks.json", "08_records/reference-audit.json"],
     frames: ["04_storyboard/storyboard.json", "04_storyboard/must-hit.json"],
