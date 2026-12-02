@@ -1,18 +1,25 @@
 ---
 name: ai-film-studio-canvas
-description: 在 Toonflow 单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。用户要求在 Toonflow 画布内一站式制作或返工影片时使用。
+description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.5.1"
-  displayName: AI 影视工作室（Toonflow 单画布全链路）
+  version: "1.6.0"
+  displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
-# AI 影视工作室 · Toonflow 单画布全链路
+# AI 影视工作室 · MCP 画布单画布全链路
 
-目标是交付可播放的成片、字幕与质检报告，不以方案代替成片。完整创作规则沿用本技能 `references/`；本入口只改变 Toonflow 的调度与数据流，**不降低创作、授权和验收标准**。
+目标是交付可播放的成片、字幕与质检报告，不以方案代替成片。完整创作规则沿用本技能 `references/`；本入口只改变画布的调度与数据流，**不降低创作、授权和验收标准**。
 
 ## 单画布契约
 
-一个项目只绑定一张 Toonflow 画布，默认 `ai-film-studio-canvas`。所有故事、剧本、分镜、角色/场景/道具、首帧、视频、配音、成片和质检记录均从这张画布进入，禁止把不同阶段分发到多张工作画布。项目工作区仍是 `<项目>/toonflow/`。
+一个项目只绑定一张画布，默认 `ai-film-studio-canvas`。所有故事、剧本、分镜、角色/场景/道具、首帧、视频、配音、成片和质检记录均从这张画布进入，禁止把不同阶段分发到多张工作画布。画布工具由画布提供商（canvas provider）决定，默认是 Toonflow；其他画布只要提供 MCP 工具即可接入。项目工作区默认是 `<项目>/toonflow/`，可通过 `canvas.workspace` 改为其他目录。
+
+## 画布提供商（MCP）
+
+- 提供商配置写在 `00_producer/project.json` 的 `canvas` 块：`provider`、`workspace`、`board`、`mcp`、`tools`、`nodeTools`。旧项目的 `toonflow` 块继续兼容读取，新项目优先读 `canvas`。
+- 内置 `toonflow` 适配器；其他提供商使用 HTTP 或 stdio MCP。完整契约、字段和示例见 [canvas-providers](references/canvas-providers.md)。
+- 画布工具至少要实现 `getCanvas`、`addCanvas`、`switchCanvas`、`findCanvasNodes`、`addNode`、`deleteNodes`、`moveNodes`、`connectNodes`、`deleteEdges`、`nodeTools`，以及 `node:setText`、`node:getConfig`、`node:setConfig`、`node:setPrompt`。不同工具名通过 `canvas.tools` 映射，参数默认直传；Toonflow 使用 `envelope: "toonflow"`。
+- 任何画布工具都不能只靠“文件存在”冒充阶段完成；本技能的 13 阶段闸门和人工验收留痕不变。
 
 布局按固定区域阅读：
 
@@ -37,7 +44,7 @@ metadata:
 8. 付费批量生成一次只启动一个阶段；用 `--detach` 后结束 turn，后续只读 `--job-status` 摘要，不在对话里高频轮询。
 9. 看图先走联系表或 512px 缩略图，并用 `review_media.mjs` 登记；原图只用于已定位失败镜头，每轮最多 1 张。
 10. 在 Codex 对话里，`canvas/assets/frames/videos/render/review/publish` 不得前台等待。超过约 60 秒没有流事件会出现 `stream disconnected before completion: idle timeout waiting for SSE`；这不是上下文超限。必须 `--detach` 后用 `--job-status` 轮询，只有真实终端排障才加 `--foreground`。
-11. 共享 Toonflow 会话同样受 `--timeout` 约束：远程客户端与服务端都要在额度内失败并清理 pending，任何一侧都不能无限等待；只报“已定位节点”却长时间无新增日志时，按超时故障处理（查日志 mtime 与 `--job-status`），不要误当成仍在生成。大请求（如 60 KB 以上的 `node:setText`）会拆成多个 TCP 分块，共享会话必须逐块拼完整再执行；`canvas-session.test.mjs` 已覆盖这一路径，不能靠调大超时掩盖分包停读。
+11. 共享画布 MCP 会话同样受 `--timeout` 约束：远程客户端与服务端都要在额度内失败并清理 pending，任何一侧都不能无限等待；只报“已定位节点”却长时间无新增日志时，按超时故障处理（查日志 mtime 与 `--job-status`），不要误当成仍在生成。大请求（如 60 KB 以上的 `node:setText`）会拆成多个 TCP 分块，共享会话必须逐块拼完整再执行；`canvas-session.test.mjs` 已覆盖这一路径，不能靠调大超时掩盖分包停读。
 
 ## 与旧技能的差别
 
@@ -49,7 +56,7 @@ metadata:
 
 **文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。待审批阶段在执行完成到人工确认之间若输入或验收对象变化，也会直接失效，不能继续用旧结果审批。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；内容验收仍为 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
 
-目录输入按递归文件 SHA 计算，目录内改图也会使审批失效。资产审批记录当前清单中的逐资产文件 SHA；首帧审批同时绑定分镜与全部首帧。只有全部校验通过后才写独立审批与阶段通过，不保留“文件已通过、阶段未通过”的半成品记录。纯本地前置阶段不启动 Toonflow；`--prepare` / `--deliver` 逐阶段推进，只校验当前阶段的真实前置。
+目录输入按递归文件 SHA 计算，目录内改图也会使审批失效。资产审批记录当前清单中的逐资产文件 SHA；首帧审批同时绑定分镜与全部首帧。只有全部校验通过后才写独立审批与阶段通过，不保留“文件已通过、阶段未通过”的半成品记录。纯本地前置阶段不启动画布 MCP；`--prepare` / `--deliver` 逐阶段推进，只校验当前阶段的真实前置。
 
 系列项目按 `E01/E02...` 分别校验时间线、成片、QC、七项内容验收和发布包；每集验收写入对应 `07_delivery/episodes/EXX/content-acceptance.json`，全部集通过后才允许发布。显式合集使用 `06_edit/timeline-master.json` 和主交付目录的验收记录。
 
@@ -67,7 +74,7 @@ metadata:
 
 画幅与分辨率是两次独立选择：**先只选比例，再按已选比例选择 720P / 1080P / 2K**。平台只建议比例，不代替用户确认，也不自动决定分辨率。映射统一取长边 1280 / 1920 / 2560，例如 `9:16 + 1080P = 1080×1920`、`4:5 + 720P = 1024×1280`。已确认规格进入渠道封印，并约束分镜、首帧与视频提示词、模型节点、时间线和 QC。
 
-制作路线与模型同样是两次独立确认，且**必须在写分镜之前完成**：先让用户从 A 图生视频 / B 首帧运镜 / C 实拍混剪里选路线（`plan_channels.mjs --route <A|B|C> --from-user`，只写 `channels.route_selection`，状态停在 `partial`）；若用户选 A，脚本会读一遍 Toonflow 真实可用模型给出推荐，但也允许用户手动指定；用户确认图片/视频模型与衔接方式后，再用 `--from-user` 写 `channels.model_selection`，状态才升到 `confirmed`。没有用户来源（`--from-user` 或用户明确说“你定”后的 `--assume`）时脚本拒绝写回；旧项目里没有来源的 `channel_status: confirmed` 会被判为未确认，必须重走一次闸门。先写分镜再把模型标成 confirmed 一律视为跳过闸门。
+制作路线与模型同样是两次独立确认，且**必须在写分镜之前完成**：先让用户从 A 图生视频 / B 首帧运镜 / C 实拍混剪里选路线（`plan_channels.mjs --route <A|B|C> --from-user`，只写 `channels.route_selection`，状态停在 `partial`）；若用户选 A，脚本会读一遍画布工具真实可用模型给出推荐，但也允许用户手动指定；用户确认图片/视频模型与衔接方式后，再用 `--from-user` 写 `channels.model_selection`，状态才升到 `confirmed`。没有用户来源（`--from-user` 或用户明确说“你定”后的 `--assume`）时脚本拒绝写回；旧项目里没有来源的 `channel_status: confirmed` 会被判为未确认，必须重走一次闸门。先写分镜再把模型标成 confirmed 一律视为跳过闸门。
 
 ```powershell
 $s = Join-Path $PSScriptRoot "scripts" # 或直接填写新环境中的 <技能目录>\scripts
@@ -227,7 +234,7 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 | `canvas_workflow.mjs --approve <阶段> --note <说明>` | 给已执行的人工阶段登记通过 | 空说明、未执行或对象已变化均拒绝 |
 | `canvas_workflow.mjs --prepare` | `canvas → assets → frames` 阶段别名 | 仅真实终端手动排障，不在 Codex 对话等待 |
 | `canvas_workflow.mjs --deliver` | `render → review → publish` 阶段别名 | 仅真实终端手动排障，待验收即停止 |
-| `canvas_workflow.mjs --check` | 查看 13 阶段、当前下一歩与失效原因 | 只读，不启动 Toonflow 会话 |
+| `canvas_workflow.mjs --check` | 查看 13 阶段、当前下一歩与失效原因 | 只读，不启动画布会话 |
 | `canvas_workflow.mjs --stage <阶段> --detach` | 后台执行单个阶段并立即返回批次 | 写 `00_producer/jobs/` 台账与日志 |
 | `canvas_workflow.mjs --job-status [ID]` | 只读批次进度与异常摘要 | 无 |
 | `canvas_workflow.mjs --job-resume [ID]` | 查原任务状态后恢复资产批次 | 仅重提确认失败的项 |
@@ -243,24 +250,24 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 ## 运行边界
 
 - 首次部署和换环境后先执行 `node $s/preflight_environment.mjs --report <报告.json>`；再进行 `node $s/verify_deployment.mjs --report <报告.json> --live` 的隔离验收。迁移与依赖说明见 [DEPLOYMENT.md](DEPLOYMENT.md)。
-- 需要 Toonflow 桌面端主窗口打开，且 MCP 可用；切换项目/画布后必须重新获取目标，不复用旧节点 ID。
-- Windows 锁屏或屏幕休眠时 Toonflow 渲染进程会被挂起，画布查询、同步和生成会卡住；共享会话现在会在单次 `--timeout`（默认 60s）后失败并清理等待项，不再无限挂起。先解锁并保持会话唤醒；超时后旧控制命令可能仍在 Toonflow 内收尾，先看日志 mtime 与节点状态，确认它结束后再重跑，避免叠加重试。技能会在锁屏时直接报错，不要用反复重试当作恢复。共享会话此前在大文本分包时可能停在半条消息上（表现为“已定位节点”后 60–240 秒无响应，甚至 Toonflow 退出）；现已改为无论是否拼出完整请求都恢复读取。若仍卡住，先确认技能为最新版本，再查 Toonflow 是否存活，而不是继续加大 `--timeout`。
+- 画布 MCP 必须可用；Toonflow 适配器需要桌面端主窗口打开，其他画布按其 MCP 进程/端点要求启动。切换项目/画布后必须重新获取目标，不复用旧节点 ID。
+- 画布渲染进程（如 Toonflow）在 Windows 锁屏或屏幕休眠时可能被挂起；共享会话会在单次 `--timeout`（默认 60s）后失败并清理等待项，不会无限挂起。先恢复画布进程与会话唤醒；超时后旧控制命令可能仍在画布工具内收尾，先看日志 mtime 与节点状态，确认结束后再重跑，避免叠加重试。共享会话在大文本分包时必须逐块拼完整再执行；若仍卡住，先确认技能为最新版本，再查画布进程是否存活，而不是继续加大 `--timeout`。
 - 画布回写判定以 `.canvas-sync.json` 里的 `sha256` 为准：同一正文被编辑器自动保存或同内容重写只刷新 mtime，不再误报“画布有修改”；只有老清单缺少 `sha256` 时才退回 mtime 容差判断。`--push` 报“拒绝覆盖”前先跑 `--status`，内容确实不同才需要 `--pull` 或 `--force`。
 - 生成节点若残留 `mediaTask.state=interrupted`，直接重发会复用旧任务，表现为主图已改提示词却反复返回同一条错误。`gen_assets.mjs` 现在会在每次 `node:generateImage` 前调用 `node:cancelGeneration` 放弃旧任务；排障时先看节点状态，不要只换措辞重试。
-- 长批次中途出现 `fetch failed` 且 10590 端口不再监听，通常是 Toonflow 进程崩溃而非业务错误：用 `F:\toonflow\stable\bin\launcher.exe` 重启，约 2 秒端口恢复；续跑同一批剩余镜头即可，磁盘上已落盘的首帧会自动计为就绪，不要加 `--force` 重烧已完成的图。
+- 长批次中途出现 `fetch failed` 且 MCP 端口不再监听，通常是画布进程崩溃而非业务错误：按该提供商的启动方式恢复进程（Toonflow 默认用 `F:\toonflow\stable\bin\launcher.exe`）；续跑同一批剩余镜头即可，磁盘上已落盘的首帧会自动计为就绪，不要加 `--force` 重烧已完成的图。
 - 生图返回 `HTTP 400` 且正文是“目前无法在此对话直接生成图片…”一类聊天式文字，属上游偶发把图像请求误路由到对话模型；原样重试同一镜通常一次即成功，不要因此改写分镜或换模型。
 - 画布 `canvas` 阶段在同步成功后还要发布 HUB 运行状态节点；该步骤偶发 `fetch failed` 不应否定已完成的同步。`canvas_workflow.mjs` 已将 `publishRuntimeNode` 改为非阻断（失败只告警），排障时以 `sync_canvas` 的同步结果为准。
 - 同一项目的后台批次互斥：启动新批次前必须先用 `--job-status` 检查；恢复当前 `--run-job` 不会被自己的批次锁误拦截。
 - 出现 `stream disconnected before completion` 时先查后台任务、`--job-status`、日志和文件 mtime；不要立刻重跑同一条长命令。上下文窗口未超限也会出现这种错误，根因是事件流长时间无输出。
-- 所有节点类型、模型、端口与函数名以实时 Toonflow 清单为准，不能猜参数。
-- `assets/toonflow-plugin/` 是可选的增强型中枢源码，不是默认运行依赖；未完成构建和安装验证前不得宣称已安装或可用。
+- 所有节点类型、模型、端口与函数名以实时画布 MCP 清单为准，不能猜参数。
+- `assets/toonflow-plugin/` 是 Toonflow 专用的可选中枢源码，不是默认运行依赖；未完成构建和安装验证前不得宣称已安装或可用。
 - 优化针对通信、重复读取和差量执行，不宣称模型生成速度提升，也不编造性能倍数。
 - 画布清理由 `cleanup_canvas.mjs` 统一预览和执行。只按技能固定标签、同步清单与任务台账识别，不按“看起来没用”删除；默认不改画布。执行前加 `--apply`，失败工位另加 `--failed`，已落盘工位加 `--settled`，零引用参考加 `--orphan-references`，失效看板另加 `--include-board`。清理记录写入 `08_records/canvas-cleanup.json`，不删除本地媒体或人工验收记录。
 - 同一资产的参考节点按“资产 ID＋源文件 SHA-256”共享复用；资产与首帧任务台账记录节点 ID，形成引用计数。生成成功并落盘、免费配置完成、明确失败时，本次临时工位默认回收；共享参考保留到不再被任何任务引用。活动、超时、状态未知或成功但未落盘的工位不自动删除。视频生成节点是正式结果与尾帧接力输入，不按临时工位自动回收。资产/首帧阶段收尾自动写只读分类预览，仍不绕过 `--apply` 扩大删除范围。
 
 ## 可选中枢插件
 
-`assets/toonflow-plugin/` 提供进一步在节点内直接调用媒体模型、ffmpeg 和文档差量写入的源码。它属于下阶段增强，不是默认依赖：当前版本未通过 Toonflow `developPlugin build` 的安装验证，禁止把它当成已构建、已安装或已验收功能。默认全链路使用已经实测的 Toonflow 原生节点与共享编排器。
+`assets/toonflow-plugin/` 提供进一步在节点内直接调用媒体模型、ffmpeg 和文档差量写入的源码。它属于 Toonflow 专用的下阶段增强，不是默认依赖：当前版本未通过 Toonflow `developPlugin build` 的安装验证，禁止把它当成已构建、已安装或已验收功能。默认全链路使用画布 MCP 原生节点与共享编排器。
 
 ## 交付报告
 

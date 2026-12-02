@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
-import { createClient } from "./lib/toonflow-mcp.mjs";
+import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
   canvasBindingOf,
   ensureCanvasBinding,
@@ -472,7 +472,7 @@ if (args["dry-run"] && mode === "push") {
   process.exit(0);
 }
 
-const client = createClient();
+const client = createCanvasClient({ project });
 const rawCall = client.call.bind(client);
 client.call = (name, callArgs, target, timeout) =>
   rawCall(name, callArgs, target, timeout || callTimeoutMs);

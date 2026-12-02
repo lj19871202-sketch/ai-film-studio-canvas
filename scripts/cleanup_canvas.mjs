@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { createClient } from "./lib/toonflow-mcp.mjs";
+import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { assertNoCanvasSplit, canvasBindingOf, ensureCanvasBinding, resolveCanvasName, resolveWorkspacePath } from "./lib/canvas-binding.mjs";
 import { findRetiredCanvasNodes, findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory } from "./lib/canvas-cleanup.mjs";
@@ -48,7 +48,7 @@ const binding = canvasBindingOf(project);
 const workspace = path.resolve(String(args.workspace || resolveWorkspacePath(project, binding.workspace)));
 const canvasName = resolveCanvasName({ project, cliCanvas: args.canvas, workspace });
 assertNoCanvasSplit({ canvas: canvasName, workspace, archived: binding.archived });
-const client = createClient();
+const client = createCanvasClient({ project });
 const target = await client.ensureProject(workspace);
 const canvases = (await client.call("getCanvas", { include: ["canvases"], limit: 100 }, target)).canvases || [];
 const canvasId = canvases.find((item) => item.name === canvasName)?.id;

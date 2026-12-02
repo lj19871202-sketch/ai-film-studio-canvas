@@ -12,7 +12,7 @@ import {
   resolveWorkspacePath,
 } from "./lib/canvas-binding.mjs";
 import { ensureDir, findFfmpeg, parseArgs, run } from "./lib/ffmpeg.mjs";
-import { createClient } from "./lib/toonflow-mcp.mjs";
+import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
   channelGate,
   confirmedModelOf,
@@ -931,7 +931,7 @@ if (!imageModelSpec) {
   process.exit(1);
 }
 
-const client = createClient();
+const client = createCanvasClient({ project });
 if (!fs.existsSync(workspace)) ensureDir(workspace);
 try {
   assertNoCanvasSplit({ canvas: canvasName, workspace, archived: binding.archived });

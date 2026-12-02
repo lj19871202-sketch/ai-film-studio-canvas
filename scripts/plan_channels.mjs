@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
-import { createClient } from "./lib/toonflow-mcp.mjs";
+import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
   assertTailBinding,
   audioReferenceLimit,
@@ -221,7 +221,7 @@ let settings = {};
 let settingsError = null;
 let boundWorkspace = "toonflow";
 
-const client = createClient();
+const client = createCanvasClient({ project });
 if (!fs.existsSync(workspace)) ensureDir(workspace);
 try {
   const target = await client.ensureProject(workspace);

@@ -22,7 +22,7 @@ import {
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { enforceDirectingGates } from "./lib/directing-gates.mjs";
 import { clipFingerprint } from "./lib/clip-fingerprint.mjs";
-import { createClient } from "./lib/toonflow-mcp.mjs";
+import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
   composeNegative,
   composePositive,
@@ -965,7 +965,7 @@ function failMissingModel(kind, spec, list, flagOverride = null) {
   process.exit(1);
 }
 
-const client = createClient();
+const client = createCanvasClient({ project });
 if (!fs.existsSync(workspace)) ensureDir(workspace);
 let target;
 try {

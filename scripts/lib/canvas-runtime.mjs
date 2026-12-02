@@ -3,7 +3,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
-import { createClient } from "./toonflow-mcp.mjs";
+import { createCanvasClient } from "./canvas-mcp.mjs";
+import { canvasConfigOf } from "./canvas-provider.mjs";
 import { startSharedCanvasServer } from "./canvas-session.mjs";
 
 export const digest = (value) => crypto.createHash("sha256")
@@ -106,7 +107,7 @@ export class CanvasRuntime extends EventEmitter {
     delete this.state.cache;
     this.state.stages ||= {};
     this.state.tasks ||= {};
-    this.client = attachCanvasClient(createClient(), this.state);
+    this.client = attachCanvasClient(createCanvasClient({ project: this.project }), this.state);
   }
 
   save() {
@@ -118,9 +119,9 @@ export class CanvasRuntime extends EventEmitter {
 
   async openCanvas() {
     if (this.canvasTarget) return this.canvasTarget;
-    const config = readJson(path.join(this.project, "00_producer/project.json"), {});
-    const workspace = path.resolve(this.project, config.toonflow?.workspace || "toonflow");
-    const name = config.toonflow?.canvas || "ai-film-studio-canvas";
+    const canvasConfig = canvasConfigOf(this.project);
+    const workspace = path.resolve(this.project, canvasConfig.workspace);
+    const name = canvasConfig.board;
     fs.mkdirSync(workspace, { recursive: true });
     const target = await this.client.ensureProject(workspace);
     const canvases = (await this.client.call("getCanvas", { include: ["canvases"], limit: 100 }, target)).canvases || [];
@@ -130,9 +131,9 @@ export class CanvasRuntime extends EventEmitter {
       const created = await this.client.call("addCanvas", { name }, target);
       canvasId = created.canvasId || created.canvas?.id || created.id;
     }
-    if (!canvasId) throw new Error("Toonflow 未返回画布 ID，停止绑定，防止写入其它画布。");
+    if (!canvasId) throw new Error(`${canvasConfig.label} 未返回画布 ID，停止绑定，防止写入其它画布。`);
     this.canvasTarget = { ...target, canvasId };
-    this.state.canvas = { id: canvasId, name, workspace };
+    this.state.canvas = { id: canvasId, name, workspace, provider: canvasConfig.provider };
     this.save();
     return this.canvasTarget;
   }

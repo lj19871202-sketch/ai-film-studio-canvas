@@ -9,7 +9,7 @@ import {
   resolveWorkspacePath,
 } from "./lib/canvas-binding.mjs";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
-import { createClient } from "./lib/toonflow-mcp.mjs";
+import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 
 /**
  * 资产看板：把已通过验收的 master/参考板作为只读「图片」节点摆到画布固定区域。
@@ -169,7 +169,7 @@ if (dryRun) {
   process.exit(0);
 }
 
-const client = createClient();
+const client = createCanvasClient({ project });
 let target;
 try {
   assertNoCanvasSplit({ canvas: canvasName, workspace, archived: binding.archived });

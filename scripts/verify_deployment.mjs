@@ -9,7 +9,7 @@ import { findFfmpeg, parseArgs } from "./lib/ffmpeg.mjs";
 const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
-  console.log("用法：node scripts/verify_deployment.mjs --report <报告.json> [--live] [--keep]\n复制到临时目录，验证相对导入、项目创建、默认画布和全部离线测试。--live 另做真实 Toonflow 隔离画布验收，不生成付费媒体。");
+  console.log("用法：node scripts/verify_deployment.mjs --report <报告.json> [--live] [--keep]\n复制到临时目录，验证相对导入、项目创建、默认画布和全部离线测试。--live 另做真实画布 MCP 隔离验收，不生成付费媒体。");
   process.exit(0);
 }
 if (!args.report) { console.error("必须指定 --report <报告.json>"); process.exit(1); }
@@ -47,8 +47,10 @@ try {
   const created = execute("new-project-in-relocated-skill", process.execPath, [path.join(scripts, "new_project.mjs"), "--dir", project, "--title", "隔离部署验收", "--brief", path.join(root, "brief.json")]);
   if (created.status !== 0) throw new Error("迁移后无法创建项目");
   const config = JSON.parse(fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"));
-  const defaultCanvas = config.toonflow?.canvas === "ai-film-studio-canvas" && fs.existsSync(path.join(project, "toonflow/ai-film-studio-canvas.json"));
-  record("default-single-canvas", defaultCanvas ? "passed" : "failed", defaultCanvas ? 0 : 1, config.toonflow?.canvas);
+  const defaultBoard = config.canvas?.board || config.toonflow?.canvas;
+  const defaultWorkspace = config.canvas?.workspace || config.toonflow?.workspace || "toonflow";
+  const defaultCanvas = defaultBoard === "ai-film-studio-canvas" && fs.existsSync(path.join(project, defaultWorkspace, `${defaultBoard}.json`));
+  record("default-single-canvas", defaultCanvas ? "passed" : "failed", defaultCanvas ? 0 : 1, `${config.canvas?.provider || "toonflow"} / ${defaultBoard}`);
   execute("output-spec:ratio-only", process.execPath, [path.join(scripts, "plan_output_spec.mjs"), "--project", project, "--ratio", "4:5", "--ratio-only"]);
   const ratioOnly = JSON.parse(fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"));
   record("output-spec:await-resolution", ratioOnly.output_spec_status === "ratio-selected" && !ratioOnly.resolution ? "passed" : "failed", 0, `${ratioOnly.aspect} / ${ratioOnly.resolution || "待选"}`);
@@ -60,7 +62,7 @@ try {
   if (args.live) {
     const workflow = execute("live:single-canvas-and-shared-session", process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", project, "--stage", "intake"]);
     if (workflow.status === 0) execute("live:delivery-roundtrip", process.execPath, [path.join(scripts, "tests/canvas-live-smoke.mjs"), project]);
-  } else record("live:toonflow", "skipped", null, "未传 --live；不能据此宣称真实 Toonflow 验收通过");
+  } else record("live:canvas-mcp", "skipped", null, "未传 --live；不能据此宣称真实画布 MCP 验收通过");
   if (args.keep) record("keep-isolated-artifacts", "passed", 0, root);
 } catch (error) { record("deployment-verifier", "failed", 1, error.message); process.exitCode = 1; }
 finally {

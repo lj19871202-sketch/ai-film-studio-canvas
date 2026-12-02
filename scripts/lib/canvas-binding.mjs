@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { canvasConfigOf } from "./canvas-provider.mjs";
 
 /**
  * 一个项目只能绑定一张 Toonflow 画布。所有会建节点或生成媒体的脚本都必须
@@ -49,8 +50,7 @@ export function resolveCanvasName({
   defaultName = "ai-film-studio-canvas",
   workspace,
 }) {
-  const config = readProjectJson(project) || {};
-  const bound = String(config.toonflow?.canvas || "").trim();
+  const bound = String(canvasConfigOf(project).board || "").trim();
   const requested = cliCanvas ? String(cliCanvas).trim() : "";
 
   if (requested) {
@@ -82,13 +82,12 @@ export function resolveCanvasName({
 }
 
 export function canvasBindingOf(project) {
-  const config = readProjectJson(project) || {};
+  const canvas = canvasConfigOf(project);
   return {
-    canvas: String(config.toonflow?.canvas || "").trim() || null,
-    workspace: String(config.toonflow?.workspace || "").trim() || null,
-    archived: Array.isArray(config.toonflow?.archived_canvases)
-      ? config.toonflow.archived_canvases.map((item) => String(item).trim()).filter(Boolean)
-      : [],
+    provider: canvas.provider,
+    canvas: canvas.board || null,
+    workspace: canvas.workspace || null,
+    archived: canvas.archived,
   };
 }
 
@@ -106,7 +105,8 @@ export function ensureCanvasBinding({ project, canvas, workspace }) {
   const file = path.join(project, "00_producer/project.json");
   if (!fs.existsSync(file)) return;
   const config = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-  const currentCanvas = String(config.toonflow?.canvas || "").trim();
+  const current = canvasConfigOf(project);
+  const currentCanvas = String(current.board || "").trim();
   if (currentCanvas && currentCanvas !== canvas) {
     throw new Error(
       `画布冲突：项目已绑定 "${currentCanvas}"，本次解析为 "${canvas}"。\n` +
@@ -122,16 +122,24 @@ export function ensureCanvasBinding({ project, canvas, workspace }) {
       : relativeWorkspace && !relativeWorkspace.startsWith("..") && !path.isAbsolute(relativeWorkspace)
       ? relativeWorkspace
       : workspace;
+  const board = currentCanvas || canvas;
   const next = {
     ...config,
+    canvas: {
+      ...(config.canvas || {}),
+      provider: current.provider,
+      workspace: workspaceValue,
+      board,
+    },
+    // 兼容旧脚本与旧项目：toonflow 字段保留为镜像，但不再是唯一真源。
     toonflow: {
       ...(config.toonflow || {}),
       workspace: workspaceValue,
-      canvas: currentCanvas || canvas,
+      canvas: board,
     },
   };
   if (JSON.stringify(next) !== JSON.stringify(config)) {
     fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf8");
   }
-  return next.toonflow;
+  return next.canvas;
 }

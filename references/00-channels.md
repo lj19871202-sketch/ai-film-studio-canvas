@@ -310,16 +310,16 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 - 路线 B 的 `video_model` 可以为 null；只跑 `--frames-only` 或首帧运镜时不报错。
 - 路线 A 缺视频模型时，`toonflow_bridge.mjs` 会报缺 `--model` 并列出可选项，不会自动猜。
 
-## Toonflow 不可用时
+## 画布 MCP 不可用时
 
 预检会写 `status: "unavailable"`、`connection_error` 和阻塞项。处理顺序：
 
-1. 启动 Toonflow 桌面端。
-2. 确认主窗口没有最小化、没有缩到托盘。
+1. 启动当前 `canvas.provider` 对应的画布工具。Toonflow 是默认适配器，需启动桌面端并保持主窗口可见。
+2. 确认画布工具的 MCP 端点/进程可用；Toonflow 还要确认主窗口没有最小化、没有缩到托盘。
 3. 重跑预检。
 4. 仍不可用且已决定走 B/C：加 `--force` 记录路线，例如 `--route B --force`。
 
-不要用“有 connection”代替“模型可用”。预检必须能列出具体模型，才算通过。
+不要用“有 connection”代替“模型可用”。预检必须能从画布 MCP 列出具体模型，才算通过。其他画布工具接入方式见 [canvas-providers](canvas-providers.md)。
 
 ## 常见失败
 

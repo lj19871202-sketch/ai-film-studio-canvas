@@ -4,12 +4,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { discoverMediaBinaries, fromPath, parseArgs, run, toonflowDataRoots } from "./lib/ffmpeg.mjs";
-import { createClient } from "./lib/toonflow-mcp.mjs";
+import { createCanvasClient } from "./lib/canvas-mcp.mjs";
+import { canvasConfigOf, missingCanvasCapabilities } from "./lib/canvas-provider.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
-  console.log("用法：node scripts/preflight_environment.mjs [--report <报告.json>] [--skip-toonflow] [--json]\n检查 Node、ffmpeg、配音和 Toonflow；不创建项目、不生成媒体、不计费。环境失败退出码 2。");
+  console.log("用法：node scripts/preflight_environment.mjs [--project <项目>] [--report <报告.json>] [--skip-toonflow|--skip-canvas] [--json]\n检查 Node、ffmpeg、配音和画布 MCP；不创建项目、不生成媒体、不计费。环境失败退出码 2。--skip-toonflow 保留为 --skip-canvas 的兼容别名。");
   process.exit(0);
 }
 const checks = [];
@@ -27,16 +28,23 @@ if (process.platform === "win32") {
   const tts = shell ? spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.GetInstalledVoices() | ForEach-Object {$_.VoiceInfo.Name}; $s.Dispose()"], { encoding: "utf8", windowsHide: true }) : null;
   add("local-tts", tts?.status === 0 && tts.stdout.trim() ? "passed" : "warning", tts?.status === 0 && tts.stdout.trim() ? `本机音色：${tts.stdout.trim().replace(/\r?\n/g, "、")}` : "没有可用本机音色；须使用已授权语音 API 或提供音频", { shell });
 } else add("local-tts", "skipped", "System.Speech 仅支持 Windows；请使用已授权语音 API 或提供音频");
-if (args["skip-toonflow"]) add("toonflow-mcp", "skipped", "用户指定跳过；完整画布制作必须另行通过");
+const preflightProject = args.project ? path.resolve(String(args.project)) : null;
+const canvasConfig = canvasConfigOf(preflightProject);
+const canvasCheckName = canvasConfig.provider === "toonflow" ? "toonflow-mcp" : `canvas-mcp:${canvasConfig.provider}`;
+if (canvasConfig.provider !== "toonflow") {
+  const missing = missingCanvasCapabilities(canvasConfig);
+  add("canvas-provider-contract", missing.length ? "warning" : "passed", missing.length ? `canvas.tools 未显式列出：${missing.join("、")}；将按同名工具回退` : `${canvasConfig.provider} 工具映射完整`, { provider: canvasConfig.provider });
+}
+if (args["skip-toonflow"] || args["skip-canvas"]) add(canvasCheckName, "skipped", "用户指定跳过；完整画布制作必须另行通过");
 else {
   try {
-    const client = createClient({ standalone: true });
+    const client = createCanvasClient({ project: preflightProject, standalone: true });
     const diagnosis = await client.diagnose({ waitMs: 3000 });
     const available = ["ready", "at-home", "project-loading", "invalid-directory"].includes(diagnosis.status);
-    add("toonflow-mcp", diagnosis.status === "ready" ? "passed" : available ? "warning" : "failed", `${diagnosis.status}：${available ? "MCP 已连接" : "MCP 未就绪"}${diagnosis.status === "invalid-directory" ? "；当前旧工作区失效，验收时会打开隔离项目" : ""}`, { toonflow_status: diagnosis.status });
-  } catch (error) { add("toonflow-mcp", "failed", error.message); }
+    add(canvasCheckName, diagnosis.status === "ready" ? "passed" : available ? "warning" : "failed", `${canvasConfig.label}：${diagnosis.status}：${available ? "MCP 已连接" : "MCP 未就绪"}${diagnosis.status === "invalid-directory" ? "；当前旧工作区失效，验收时会打开隔离项目" : ""}`, { canvas_status: diagnosis.status, provider: canvasConfig.provider });
+  } catch (error) { add(canvasCheckName, "failed", error.message, { provider: canvasConfig.provider }); }
 }
-const report = { version: 1, skillDir, platform: process.platform, checkedAt: new Date().toISOString(), toonflowDataRoots: toonflowDataRoots(), checks, passed: checks.every((item) => item.status !== "failed") };
+const report = { version: 1, skillDir, platform: process.platform, checkedAt: new Date().toISOString(), canvasProvider: canvasConfig.provider, toonflowDataRoots: toonflowDataRoots(), checks, passed: checks.every((item) => item.status !== "failed") };
 if (args.report) {
   fs.mkdirSync(path.dirname(path.resolve(args.report)), { recursive: true });
   fs.writeFileSync(path.resolve(args.report), `${JSON.stringify(report, null, 2)}\n`);

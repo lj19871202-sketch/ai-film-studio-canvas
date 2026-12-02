@@ -55,6 +55,11 @@
   "visual_style": "电影写实，低饱和，自然光，轻胶片颗粒",
   "dialogue_style": "中文口语短句，有潜台词",
   "subtitle": "中文硬字幕 + 外挂 SRT",
+  "canvas": {
+    "provider": "toonflow",
+    "workspace": "toonflow",
+    "board": "ai-film-studio-canvas"
+  },
   "toonflow": {
     "workspace": "toonflow",
     "canvas": "ai-film-studio-canvas"

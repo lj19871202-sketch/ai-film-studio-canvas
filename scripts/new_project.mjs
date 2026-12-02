@@ -23,7 +23,7 @@ if (args["list-platforms"] || args["list-platform"]) {
   process.exit(0);
 }
 if (args.help) {
-  console.log(`用法：node scripts/new_project.mjs --dir <项目目录> --title <片名> [--source <小说文件或目录>] [--brief <文件或JSON>] [--assume] [--character-board four-panel|three-view|headshot] [--segment-link tail-frame|ref2va|mixed|parallel] [--text-strategy none|post|in_image]
+  console.log(`用法：node scripts/new_project.mjs --dir <项目目录> --title <片名> [--source <小说文件或目录>] [--brief <文件或JSON>] [--assume] [--character-board four-panel|three-view|headshot] [--segment-link tail-frame|ref2va|mixed|parallel] [--text-strategy none|post|in_image] [--canvas-provider toonflow|<名称>] [--canvas-workspace <目录>] [--canvas-board <画布名>]
 
 不传 --brief 时只建立项目骨架并输出立项确认卡，创作项标记为未确认。
 收到用户答复后，用 --brief 传入 JSON 文件更新项目。
@@ -32,7 +32,7 @@ if (args.help) {
   process.exit(0);
 }
 if (!args.dir) {
-  console.error(`用法：node scripts/new_project.mjs --dir <项目目录> --title <片名> [--source <小说文件或目录>] [--brief <文件或JSON>] [--assume] [--character-board four-panel|three-view|headshot] [--segment-link tail-frame|ref2va|mixed|parallel] [--text-strategy none|post|in_image]
+  console.error(`用法：node scripts/new_project.mjs --dir <项目目录> --title <片名> [--source <小说文件或目录>] [--brief <文件或JSON>] [--assume] [--character-board four-panel|three-view|headshot] [--segment-link tail-frame|ref2va|mixed|parallel] [--text-strategy none|post|in_image] [--canvas-provider toonflow|<名称>] [--canvas-workspace <目录>] [--canvas-board <画布名>]
 
 不传 --brief 时只建立项目骨架并输出立项确认卡，创作项标记为未确认。
 收到用户答复后，用 --brief 传入 JSON 文件更新项目。
@@ -47,6 +47,13 @@ const existingProject = fs.existsSync(projectFile)
   ? JSON.parse(fs.readFileSync(projectFile, "utf8").replace(/^\uFEFF/, ""))
   : null;
 const title = String(args.title || existingProject?.title || path.basename(root));
+const canvasProvider = String(args["canvas-provider"] || existingProject?.canvas?.provider || "toonflow");
+const canvasWorkspace = String(
+  args["canvas-workspace"] ||
+    existingProject?.canvas?.workspace ||
+    (canvasProvider === "toonflow" ? "toonflow" : "canvas"),
+);
+const canvasBoard = String(args["canvas-board"] || existingProject?.canvas?.board || "ai-film-studio-canvas");
 const rawFps = args.fps ?? existingProject?.fps ?? 30;
 const fps = Number(rawFps);
 if (!Number.isFinite(fps) || fps < 12 || fps > 120) {
@@ -514,7 +521,7 @@ const folders = [
   "05_assets/locations",
   "05_assets/props",
   "05_assets/frames",
-  "toonflow",
+  canvasWorkspace,
   "05_audio/voice",
   "05_audio/music",
   "05_audio/sfx",
@@ -596,9 +603,14 @@ const project = {
   // 默认不让模型写字：中文字形、卡面数字和标题最容易在生成阶段被
   // 擦掉或改写，统一后期贴字更稳。要模型直接写字才改成 in_image。
   text_strategy: textStrategy,
+  canvas: {
+    provider: canvasProvider,
+    workspace: canvasWorkspace,
+    board: canvasBoard,
+  },
   toonflow: {
-    workspace: "toonflow",
-    canvas: "ai-film-studio-canvas",
+    workspace: canvasWorkspace,
+    canvas: canvasBoard,
   },
   channel_status: "pending",
   channels: {
@@ -658,7 +670,7 @@ const created = [];
 // 后续所有生成脚本都复用 project.json 绑定的同一张画布。
 if (
   writeIfMissing(
-    "toonflow/ai-film-studio-canvas.json",
+    `${canvasWorkspace}/${canvasBoard}.json`,
     `${JSON.stringify(
       {
         toonflowCanvas: true,
@@ -671,7 +683,7 @@ if (
     )}\n`,
   )
 )
-  created.push("toonflow/ai-film-studio-canvas.json");
+  created.push(`${canvasWorkspace}/${canvasBoard}.json`);
 if (brief || assumeAll || hasCliInput) {
   const existed = fs.existsSync(projectFile);
   const previous = existed
@@ -681,6 +693,7 @@ if (brief || assumeAll || hasCliInput) {
   const merged = {
     ...previous,
     ...project,
+    canvas: previous.canvas || project.canvas,
     toonflow: previous.toonflow || project.toonflow,
     channels: previous.channels || project.channels,
     production_profile:
