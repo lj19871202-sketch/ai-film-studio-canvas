@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+import path from "node:path";
+import { parseArgs } from "./lib/ffmpeg.mjs";
+import {
+  addCanvas,
+  applySelection,
+  currentSelection,
+  listCandidates,
+  readRegistry,
+  selectCanvas,
+} from "./lib/canvas-registry.mjs";
+
+const args = parseArgs(process.argv.slice(2));
+if (args.help) {
+  console.log(`用法：
+  node scripts/canvas_registry.mjs --menu [--json]
+  node scripts/canvas_registry.mjs --select <ID或序号>
+  node scripts/canvas_registry.mjs --add --id <ID> --label <名称> --provider <提供商> --workspace <目录> --board <画布名> [--transport http|stdio] [--url <URL>|--command <命令> --args '<JSON数组>'] [--token-env <环境变量名>]
+  node scripts/canvas_registry.mjs --apply --project <项目目录> [--force]
+
+每次加载技能后先运行 --menu，把候选原样交给用户选择；用户选“添加新画布”时用 --add。
+注册表默认在 ~/.codex/canvas-registry.json，可用 AI_FILM_CANVAS_REGISTRY 覆盖。
+token 不写入注册表；只记录 tokenEnv 环境变量名。`);
+  process.exit(0);
+}
+
+function jsonValue(value, fallback) {
+  if (value === undefined) return fallback;
+  try {
+    return JSON.parse(String(value));
+  } catch (error) {
+    throw new Error(`JSON 参数解析失败：${error.message}`);
+  }
+}
+
+function mcpFromArgs() {
+  if (args["mcp-json"]) return jsonValue(args["mcp-json"], {});
+  const mcp = {};
+  if (args.transport) mcp.transport = String(args.transport);
+  if (args.url) mcp.url = String(args.url);
+  if (args["token-env"]) mcp.tokenEnv = String(args["token-env"]);
+  if (args.command) mcp.command = String(args.command);
+  if (args.args !== undefined) mcp.args = jsonValue(args.args, []);
+  if (args.cwd) mcp.cwd = String(args.cwd);
+  if (args.env) mcp.env = jsonValue(args.env, {});
+  if (args.headers) mcp.headers = jsonValue(args.headers, {});
+  return mcp;
+}
+
+function printMenu() {
+  const { registry, candidates } = listCandidates();
+  console.log("画布候选（每次加载技能都必须重新选择）：\n");
+  for (const item of candidates) {
+    const mark = registry.selection?.id === item.id ? "  ← 上次选择" : "";
+    console.log(`[${item.index}] ${item.label}${mark}`);
+    console.log(`    id=${item.id} provider=${item.provider} workspace=${item.workspace} board=${item.board}`);
+    if (item.mcp?.url || item.mcp?.command) {
+      console.log(`    mcp=${item.mcp.url || item.mcp.command}`);
+    }
+    if (item.last_used_at) console.log(`    上次使用=${item.last_used_at} 次数=${item.use_count}`);
+  }
+  console.log("\n[0] 添加新画布");
+  console.log("\n选择序号或 ID 后运行：node scripts/canvas_registry.mjs --select <序号|ID>");
+  console.log("选择 0 时，先收集新画布的名称、provider、MCP 连接方式、工作区、画布名，再运行 --add。");
+}
+
+try {
+  if (args.select !== undefined) {
+    const selected = selectCanvas(args.select);
+    if (args.json) {
+      console.log(JSON.stringify({ selected }, null, 2));
+    } else {
+      console.log(`已选择画布：${selected.label}`);
+      console.log(`provider=${selected.provider} workspace=${selected.workspace} board=${selected.board}`);
+    }
+  } else if (args.add) {
+    const added = addCanvas({
+      id: args.id,
+      label: args.label,
+      provider: args.provider,
+      workspace: args.workspace,
+      board: args.board,
+      mcp: mcpFromArgs(),
+    });
+    if (args.json) {
+      console.log(JSON.stringify({ added }, null, 2));
+    } else {
+      console.log(`已添加画布：${added.label} (${added.id})`);
+      console.log(`下一步：node scripts/canvas_registry.mjs --select ${added.id}`);
+    }
+  } else if (args.apply) {
+    const project = path.resolve(String(args.project || ""));
+    if (!args.project) throw new Error("--apply 需要 --project <项目目录>");
+    const applied = applySelection(project, { force: Boolean(args.force) });
+    if (args.json) {
+      console.log(JSON.stringify({ applied }, null, 2));
+    } else {
+      console.log(`已应用画布：${applied.label}`);
+      console.log(`provider=${applied.provider} workspace=${applied.workspace_absolute} board=${applied.board}`);
+    }
+  } else {
+    if (args.json) {
+      const { registry, candidates } = listCandidates();
+      console.log(JSON.stringify({ registry: readRegistry(), selection: currentSelection(), candidates: candidates.map(({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin }) => ({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin })) }, null, 2));
+    } else {
+      printMenu();
+    }
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exit(2);
+}

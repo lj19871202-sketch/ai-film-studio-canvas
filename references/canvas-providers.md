@@ -2,6 +2,22 @@
 
 本技能不再把 Toonflow 写死为唯一画布。任何画布工具，只要提供下面这组 MCP 工具，就可以作为画布提供商接入；Toonflow 是内置适配器。
 
+## 零、启动时选择画布
+
+每次重新加载技能，先运行：
+
+```powershell
+node scripts/canvas_registry.mjs --menu
+```
+
+脚本会列出历史使用过的画布（最近使用优先）和“添加新画布”。用户选定后：
+
+```powershell
+node scripts/canvas_registry.mjs --select <序号|ID>
+```
+
+注册表默认写入 `~/.codex/canvas-registry.json`，记录 provider、workspace、board、MCP 连接信息和 token 环境变量名，不保存 token 明文。新建项目用 `--canvas-from-registry` 套用；已有项目用 `--apply --project <项目>`，绑定不同画布时需用户确认后加 `--force`。
+
 ## 一、配置位置
 
 项目级配置写在 `00_producer/project.json` 的 `canvas` 块：

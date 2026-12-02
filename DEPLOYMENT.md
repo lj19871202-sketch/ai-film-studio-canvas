@@ -37,6 +37,8 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 默认画布为 `ai-film-studio-canvas`，默认提供商为 `toonflow`，项目工作区为 `<项目>/toonflow/`。新建时可传 `--canvas-provider`、`--canvas-workspace`、`--canvas-board`。移动技能后无需改脚本；已有影片项目若显式绑定其他画布名，会保留该绑定，不自动覆盖。
 
+每次重新加载技能后先运行 `node scripts/canvas_registry.mjs --menu`，由用户从历史画布中选择或添加新画布。选择写入 `~/.codex/canvas-registry.json`；新建项目可加 `--canvas-from-registry`，已有项目用 `canvas_registry.mjs --apply --project <项目>` 应用。注册表只保存 `tokenEnv` 环境变量名，不保存 token 明文。
+
 模型配置仅缓存在当前共享会话内，不写回可迁移项目。换环境、换供应商或新会话会重新读取真实模型清单；仍须在制作前由用户确认路线、模型和风格。
 
 提示词适配器随技能目录迁移，无额外安装依赖。模型声明的 `prompt_profile` 可指定具名模板和参考标签；没有该声明时只按真实输入能力采用保守模板，不凭模型名称猜语言或私有提示词格式。技能升级或模型模板变化会使旧分镜合同与任务指纹失效，必须重新审计、封印和配置；离线测试不证明某个供应商的真实提示词效果。

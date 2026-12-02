@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { createClient as createToonflowClient } from "./toonflow-mcp.mjs";
 import {
   canvasConfigOf,
+  mcpTokenOf,
   providerNodeToolName,
   providerToolName,
 } from "./canvas-provider.mjs";
@@ -219,7 +220,7 @@ export class GenericMcpCanvas {
           })
         : new HttpClient({
             url: mcp.url || process.env.AI_FILM_CANVAS_MCP_URL,
-            token: mcp.token || process.env.AI_FILM_CANVAS_MCP_TOKEN,
+            token: mcpTokenOf(mcp) || process.env.AI_FILM_CANVAS_MCP_TOKEN,
             headers: mcp.headers || {},
             label: this.label,
           });
@@ -365,7 +366,7 @@ export function createCanvasClient({ project = null, standalone = false } = {}) 
     return createToonflowClient({
       standalone,
       ...(config.mcp?.url ? { url: config.mcp.url } : {}),
-      ...(config.mcp?.token ? { token: config.mcp.token } : {}),
+      ...(mcpTokenOf(config.mcp || {}) ? { token: mcpTokenOf(config.mcp || {}) } : {}),
     });
   }
   if (process.env.AI_FILM_CANVAS_SHARED === "1" && !standalone) {

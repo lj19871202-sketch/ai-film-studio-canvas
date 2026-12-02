@@ -2,13 +2,47 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.6.0"
+  version: "1.7.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
 # AI 影视工作室 · MCP 画布单画布全链路
 
 目标是交付可播放的成片、字幕与质检报告，不以方案代替成片。完整创作规则沿用本技能 `references/`；本入口只改变画布的调度与数据流，**不降低创作、授权和验收标准**。
+
+## 启动闸门：先选择画布
+
+**每次重新加载本技能，在读取剧本、立项、创建或更新项目、执行任何阶段之前，必须先让用户选择画布。**
+
+```powershell
+node $s/canvas_registry.mjs --menu
+```
+
+把候选列表原样交给用户，候选至少包含：
+
+- 历史使用过的画布，按最近使用排序，显示 provider、workspace、board 和 MCP 端点
+- `添加新画布`
+
+用户没有明确选择前，不得创建项目、读取素材或发起生成。用户本轮已经直接点名某个画布时，视为已选择，但仍要执行 `--select` 写入选择留痕。
+
+```powershell
+# 选择已有画布
+node $s/canvas_registry.mjs --select <序号|ID>
+
+# 添加新画布：先收集名称、provider、MCP 连接方式、工作区、画布名
+node $s/canvas_registry.mjs --add --id <ID> --label "<名称>" --provider <提供商> `
+  --workspace <工作区目录> --board <画布名> --transport http --url <MCP_URL> `
+  --token-env <TOKEN环境变量名>
+node $s/canvas_registry.mjs --select <ID>
+
+# 新建项目时直接套用本次选择
+node $s/new_project.mjs --dir $p --title "片名" --canvas-from-registry
+
+# 已有项目切换画布（绑定不同画布时必须先得到用户确认，再加 --force）
+node $s/canvas_registry.mjs --apply --project $p
+```
+
+注册表默认是 `~/.codex/canvas-registry.json`，可用 `AI_FILM_CANVAS_REGISTRY` 覆盖。token 不写入注册表，只记录 `tokenEnv` 环境变量名。选择后先跑 `preflight_environment.mjs --project <项目>`；连接失败就回到候选菜单重选或补配置，不能跳过启动闸门。
 
 ## 单画布契约
 
@@ -80,7 +114,8 @@ metadata:
 $s = Join-Path $PSScriptRoot "scripts" # 或直接填写新环境中的 <技能目录>\scripts
 $p = Join-Path (Get-Location) "outputs\片名"
 
-node $s/new_project.mjs --dir $p --title "片名"
+# 每次加载技能后先做：node $s/canvas_registry.mjs --menu 并由用户选择
+node $s/new_project.mjs --dir $p --title "片名" --canvas-from-registry
 # 用户答复后回填；长文先 plan_adaptation.mjs 并由用户选 A/B/C。
 node $s/new_project.mjs --dir $p --brief '<已确认的九项JSON>'
 # 第一次只选比例；旧项目改比例时也清除旧分辨率。

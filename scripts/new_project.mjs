@@ -7,6 +7,7 @@ import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { channelConfirmed } from "./lib/channel-gate.mjs";
 import { normalizeStoryboardRules } from "./lib/storyboard-rules.mjs";
 import { writeAutoProfile } from "./lib/auto-profile.mjs";
+import { currentSelection } from "./lib/canvas-registry.mjs";
 import {
   formatPlatformProfiles,
   resolvePlatformProfile,
@@ -23,7 +24,7 @@ if (args["list-platforms"] || args["list-platform"]) {
   process.exit(0);
 }
 if (args.help) {
-  console.log(`用法：node scripts/new_project.mjs --dir <项目目录> --title <片名> [--source <小说文件或目录>] [--brief <文件或JSON>] [--assume] [--character-board four-panel|three-view|headshot] [--segment-link tail-frame|ref2va|mixed|parallel] [--text-strategy none|post|in_image] [--canvas-provider toonflow|<名称>] [--canvas-workspace <目录>] [--canvas-board <画布名>]
+  console.log(`用法：node scripts/new_project.mjs --dir <项目目录> --title <片名> [--source <小说文件或目录>] [--brief <文件或JSON>] [--assume] [--character-board four-panel|three-view|headshot] [--segment-link tail-frame|ref2va|mixed|parallel] [--text-strategy none|post|in_image] [--canvas-provider toonflow|<名称>] [--canvas-workspace <目录>] [--canvas-board <画布名>] [--canvas-from-registry]
 
 不传 --brief 时只建立项目骨架并输出立项确认卡，创作项标记为未确认。
 收到用户答复后，用 --brief 传入 JSON 文件更新项目。
@@ -32,7 +33,7 @@ if (args.help) {
   process.exit(0);
 }
 if (!args.dir) {
-  console.error(`用法：node scripts/new_project.mjs --dir <项目目录> --title <片名> [--source <小说文件或目录>] [--brief <文件或JSON>] [--assume] [--character-board four-panel|three-view|headshot] [--segment-link tail-frame|ref2va|mixed|parallel] [--text-strategy none|post|in_image] [--canvas-provider toonflow|<名称>] [--canvas-workspace <目录>] [--canvas-board <画布名>]
+  console.error(`用法：node scripts/new_project.mjs --dir <项目目录> --title <片名> [--source <小说文件或目录>] [--brief <文件或JSON>] [--assume] [--character-board four-panel|three-view|headshot] [--segment-link tail-frame|ref2va|mixed|parallel] [--text-strategy none|post|in_image] [--canvas-provider toonflow|<名称>] [--canvas-workspace <目录>] [--canvas-board <画布名>] [--canvas-from-registry]
 
 不传 --brief 时只建立项目骨架并输出立项确认卡，创作项标记为未确认。
 收到用户答复后，用 --brief 传入 JSON 文件更新项目。
@@ -47,13 +48,20 @@ const existingProject = fs.existsSync(projectFile)
   ? JSON.parse(fs.readFileSync(projectFile, "utf8").replace(/^\uFEFF/, ""))
   : null;
 const title = String(args.title || existingProject?.title || path.basename(root));
-const canvasProvider = String(args["canvas-provider"] || existingProject?.canvas?.provider || "toonflow");
+const registeredCanvas = args["canvas-from-registry"] ? currentSelection() : null;
+if (args["canvas-from-registry"] && !registeredCanvas) {
+  console.error("registry 中还没有画布选择。先运行 canvas_registry.mjs --menu 并选择或添加画布。");
+  process.exit(1);
+}
+const canvasProvider = String(args["canvas-provider"] || registeredCanvas?.provider || existingProject?.canvas?.provider || "toonflow");
 const canvasWorkspace = String(
   args["canvas-workspace"] ||
+    registeredCanvas?.workspace ||
     existingProject?.canvas?.workspace ||
     (canvasProvider === "toonflow" ? "toonflow" : "canvas"),
 );
-const canvasBoard = String(args["canvas-board"] || existingProject?.canvas?.board || "ai-film-studio-canvas");
+const canvasBoard = String(args["canvas-board"] || registeredCanvas?.board || existingProject?.canvas?.board || "ai-film-studio-canvas");
+const canvasMcp = registeredCanvas?.mcp && Object.keys(registeredCanvas.mcp).length ? registeredCanvas.mcp : null;
 const rawFps = args.fps ?? existingProject?.fps ?? 30;
 const fps = Number(rawFps);
 if (!Number.isFinite(fps) || fps < 12 || fps > 120) {
@@ -607,6 +615,7 @@ const project = {
     provider: canvasProvider,
     workspace: canvasWorkspace,
     board: canvasBoard,
+    ...(canvasMcp ? { mcp: canvasMcp } : {}),
   },
   toonflow: {
     workspace: canvasWorkspace,
@@ -669,6 +678,7 @@ const created = [];
 // openProject 阶段被当成“工作目录不存在/无画布”。这里预置空画布，
 // 后续所有生成脚本都复用 project.json 绑定的同一张画布。
 if (
+  canvasProvider === "toonflow" &&
   writeIfMissing(
     `${canvasWorkspace}/${canvasBoard}.json`,
     `${JSON.stringify(

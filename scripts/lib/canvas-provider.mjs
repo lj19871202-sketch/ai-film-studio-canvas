@@ -138,3 +138,9 @@ export function describeCanvasProvider(project) {
     capabilities: canvas.capabilities,
   };
 }
+
+export function mcpTokenOf(mcp = {}) {
+  if (mcp.token) return String(mcp.token);
+  if (mcp.tokenEnv) return String(process.env[mcp.tokenEnv] || "");
+  return "";
+}
