@@ -169,7 +169,51 @@ node scripts/preflight_environment.mjs --project <项目> --report <报告.json>
 
 预检会显示实际 provider 与连接状态。`--skip-toonflow` 保留为 `--skip-canvas` 的兼容别名，只用于纯离线开发，不代表完整环境通过。
 
-## 六、安全要求
+## 六、能力分级与模型源
+
+选择画布和预检时会对 MCP 执行 `tools/list`，按实际工具分类：
+
+| 角色 | 判定 | 用途 |
+| --- | --- | --- |
+| `full` | 完整实现画布与节点工具 | 可作为 canvas，执行 `canvas/assets/frames/videos` |
+| `draft` | 有 `list_models` + `prepare_creation`，但缺少画布工具 | 只能作为 `model_source`，准备站内草稿 |
+| `catalog` | 只有 `list_models` | 只能读取模型清单 |
+| `limited` | 工具不足且没有草稿能力 | 不能作为画布或模型源 |
+| `unreachable` | 无法连接 | 先修配置或启动服务 |
+
+完整画布至少需要：
+
+```text
+getCanvas / addCanvas / switchCanvas / findCanvasNodes
+addNode / deleteNodes / moveNodes / connectNodes / deleteEdges
+nodeTools
+node:setText / node:getConfig / node:setConfig / node:setPrompt
+```
+
+有限 MCP 的模型源配置写在 `00_producer/project.json`：
+
+```json
+{
+  "model_source": {
+    "server": "<CODEX_SERVER_NAME>"
+  }
+}
+```
+
+对应命令：
+
+```powershell
+node scripts/model_source.mjs --project <项目> --set-server <CODEX_SERVER_NAME>
+node scripts/model_source.mjs --project <项目> --list
+node scripts/model_source.mjs --project <项目> --prepare --mode text|image|video --prompt "<提示词>"
+node scripts/model_source.mjs --project <项目> --status <任务ID>
+```
+
+`prepare_creation` 只返回站内草稿路径，需要用户打开并提交；它不是自动生成，也不能替代 `canvas/assets/frames/videos`。自动 A/B 生成只接受完整画布里的模型 ID。
+
+`canvas_registry.mjs --add` 和 `--apply` 都会先探测契约，非 `full` 直接拒绝。若当前环境只有 `draft` / `catalog` / `limited` 服务，画布阶段无法执行：改用 `ai-film-studio` 的本地/首帧运镜保底路线，或先在 Codex 配置完整画布 MCP，再重新运行 `--menu`。不要用有限 MCP 绕过 `canvas` 阶段闸门。
+
+## 七、安全要求
 
 - 只接入可信画布。stdio 会启动本地命令，必须确认来源后显式设置 `"allowCommand": true`；用 `canvas_registry.mjs --add` 添加时加 `--allow-stdio-command`。未授权时连接阶段直接报错，不会执行命令。
 - 优先用 `"server": "<CODEX_SERVER_NAME>"` 引用 Codex 已配置的 MCP；实际地址和 token 留在本机 `~/.codex/config.toml`，项目只保存服务名。`bearer_token_env_var` 应填环境变量名，不要填 token 值；兼容旧配置时，字面量 token 只在内存中使用，不会写回项目。

@@ -60,6 +60,7 @@
     "workspace": "toonflow",
     "board": "ai-film-studio-canvas"
   },
+  "model_source": null,
   "toonflow": {
     "workspace": "toonflow",
     "canvas": "ai-film-studio-canvas"

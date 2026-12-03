@@ -7,6 +7,8 @@ import {
   mcpTokenOf,
   providerNodeToolName,
   providerToolName,
+  REQUIRED_CANVAS_TOOLS,
+  REQUIRED_NODE_TOOLS,
   sanitizeMcpConfig,
 } from "./canvas-provider.mjs";
 
@@ -278,6 +280,12 @@ export class GenericMcpCanvas {
     return data;
   }
 
+  async listTools(timeoutMs) {
+    await this.connect();
+    const result = await this.transport.request("tools/list", {}, timeoutMs || DEFAULT_TIMEOUT);
+    return Array.isArray(result?.tools) ? result.tools : [];
+  }
+
   async call(name, args, target = null, timeoutMs) {
     if (name === "nodeTools" && this.config.nodeToolMode === "tool") {
       const tool = providerNodeToolName(this.config, args?.name);
@@ -386,4 +394,64 @@ export function createCanvasClient({ project = null, standalone = false } = {}) 
     return createToonflowClient();
   }
   return new GenericMcpCanvas({ project, config, standalone });
+}
+
+const contractCache = new Map();
+
+export function classifyCanvasTools(tools = [], canvasConfig = {}) {
+  const names = new Set(tools.map((item) => item.name));
+  const required = REQUIRED_CANVAS_TOOLS.map((name) => providerToolName(canvasConfig, name));
+  if (canvasConfig.nodeToolMode === "tool") {
+    required.push(...REQUIRED_NODE_TOOLS.map((name) => providerNodeToolName(canvasConfig, name)));
+  }
+  const missing = required.filter((name) => !names.has(name));
+  if (!missing.length) return { role: "full", missing: [], tools: [...names] };
+  if (names.has("list_models") && names.has("prepare_creation")) {
+    return { role: "draft", missing, tools: [...names] };
+  }
+  if (names.has("list_models")) return { role: "catalog", missing, tools: [...names] };
+  return { role: "limited", missing, tools: [...names] };
+}
+
+export async function probeCanvasContract(canvasConfig) {
+  if (!canvasConfig || canvasConfig.provider === "toonflow") {
+    return { role: "full", missing: [], builtin: true };
+  }
+  const mcp = canvasConfig.mcp || {};
+  if (!mcp.url && !mcp.command) {
+    return {
+      role: "unconfigured",
+      missing: REQUIRED_CANVAS_TOOLS.map((name) => providerToolName(canvasConfig, name)),
+      error: "未配置 MCP 地址或启动命令",
+    };
+  }
+  const key = JSON.stringify({
+    provider: canvasConfig.provider,
+    url: mcp.url || null,
+    command: mcp.command || null,
+    args: mcp.args || null,
+    tools: canvasConfig.tools || null,
+    nodeToolMode: canvasConfig.nodeToolMode || null,
+  });
+  if (contractCache.has(key)) return contractCache.get(key);
+  const client = new GenericMcpCanvas({
+    project: null,
+    config: {
+      ...canvasConfig,
+      mcp,
+      tools: canvasConfig.tools || {},
+      nodeTools: canvasConfig.nodeTools || {},
+    },
+    standalone: true,
+  });
+  try {
+    const tools = await client.listTools();
+    const result = classifyCanvasTools(tools, canvasConfig);
+    contractCache.set(key, result);
+    return result;
+  } catch (error) {
+    return { role: "unreachable", missing: [], error: error.message };
+  } finally {
+    await client.close();
+  }
 }

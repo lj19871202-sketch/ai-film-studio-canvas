@@ -627,6 +627,7 @@ const project = {
     board: canvasBoard,
     ...(canvasMcp ? { mcp: canvasMcp } : {}),
   },
+  model_source: null,
   toonflow: {
     workspace: canvasWorkspace,
     canvas: canvasBoard,

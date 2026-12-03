@@ -22,6 +22,7 @@ import {
   resolveWorkspacePath,
 } from "./lib/canvas-binding.mjs";
 import { channelConfirmed } from "./lib/channel-gate.mjs";
+import { listModelSourceModels } from "./lib/model-source.mjs";
 import { resolveDeclaredModel } from "./lib/model-selection.mjs";
 import { outputSpecProblems, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
 
@@ -323,6 +324,24 @@ try {
 imageModels.sort(byUsableThenName);
 videoModels.sort(byUsableThenName);
 
+let manualModels = [];
+let modelSourceError = null;
+const modelSourceName = String(config.model_source?.server || "").trim();
+if (modelSourceName) {
+  try {
+    const source = await listModelSourceModels(project);
+    manualModels = source.models.map((item) => ({
+      ...item,
+      manual_only: true,
+      spec: `${source.server}/${item.model || item.modelId || item.id || "unknown"}`,
+      label: item.name || item.model || "",
+      availability: "仅手动草稿",
+    }));
+  } catch (error) {
+    modelSourceError = error.message;
+  }
+}
+
 const providerFilter = args.provider ? String(args.provider) : null;
 if (providerFilter) {
   imageModels = imageModels.filter((item) => item.provider_id === providerFilter);
@@ -376,6 +395,15 @@ const requestedModel =
   args["video-model-fl2va"] ||
   args["video-model-ref2va"] ||
   args.model;
+if (requestedModel && manualModels.some((item) =>
+  String(requestedModel) === String(item.model) ||
+  String(requestedModel).endsWith(`/${item.model}`)
+)) {
+  console.error(
+    "该模型来自外部模型源，只能用于 prepare_creation 手动草稿；自动 A/B 生成请选完整画布里的模型。",
+  );
+  process.exit(2);
+}
 const offlineFallback = Boolean(args.force) && ["B", "C"].includes(routeArg);
 if (connectionError && requestedModel && !offlineFallback) {
   console.error(
@@ -924,6 +952,9 @@ const plan = {
   canvas_id: canvasId,
   status,
   connection_error: connectionError,
+  model_source: modelSourceName || null,
+  model_source_error: modelSourceError,
+  manual_models: manualModels,
   suggested_route: suggestedRoute,
   route: effectiveRoute,
   route_selection: routeSelection,
@@ -1194,6 +1225,13 @@ if (args.json) {
     console.log(
       `  ${item.selectable ? "✓" : "×"} ${item.spec}｜${capabilityText(item)}｜${item.availability}`,
     );
+  }
+  if (modelSourceName) {
+    console.log(`\n外部模型源（仅手动草稿）：${modelSourceName}（${manualModels.length}）`);
+    for (const item of manualModels) {
+      console.log(`  · ${item.spec}｜${item.label}｜${item.priceLabel || ""}`.trimEnd());
+    }
+    if (modelSourceError) console.log(`  ! ${modelSourceError}`);
   }
   if (blockers.length) {
     console.log("\n阻塞项：");

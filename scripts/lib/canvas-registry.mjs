@@ -103,6 +103,7 @@ export function addCanvas(entry) {
     workspace: String(entry.workspace || "toonflow").trim(),
     board: String(entry.board || "ai-film-studio-canvas").trim(),
     mcp: sanitizeMcpConfig(entry.mcp || {}).mcp,
+    ...(entry.role ? { role: String(entry.role) } : {}),
     created_at: entry.created_at || new Date().toISOString(),
     last_used_at: entry.last_used_at || null,
     use_count: Number(entry.use_count || 0),

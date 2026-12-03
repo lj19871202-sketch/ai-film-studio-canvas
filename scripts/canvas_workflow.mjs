@@ -7,6 +7,8 @@ import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./lib/workflow-state.mjs";
 import { canvasCredentialProblems, canvasSelectionProblems } from "./lib/canvas-registry.mjs";
+import { canvasConfigOf } from "./lib/canvas-provider.mjs";
+import { probeCanvasContract } from "./lib/canvas-mcp.mjs";
 import { writeHandoff } from "./lib/handoff.mjs";
 import {
   createJob,
@@ -58,6 +60,21 @@ function assertCanvasSelection(stage) {
     console.error(`画布启动闸门未通过：\n${problems.join("\n")}`);
     process.exit(2);
   }
+}
+
+async function assertCanvasContract(stage) {
+  if (!["canvas", "assets", "frames", "videos"].includes(stage)) return;
+  const canvasConfig = canvasConfigOf(project);
+  if (canvasConfig.provider === "toonflow") return;
+  const contract = await probeCanvasContract(canvasConfig);
+  if (contract.role === "full") return;
+  throw Object.assign(
+    new Error(
+      `当前画布 ${canvasConfig.label || canvasConfig.provider} 不是完整画布（角色：${contract.role}）。` +
+        "有限 MCP 只能作为 model_source 生成草稿或模型清单；请改用完整画布完成 canvas/assets/frames/videos 阶段。",
+    ),
+    { code: 2 },
+  );
 }
 
 function printJobStatus(projectPath, reference) {
@@ -426,6 +443,7 @@ async function execute(id) {
   const previous = workflow.inspect().stages[id];
   workflow.start(id);
   try {
+    await assertCanvasContract(id);
     if (["intake", "spec", "channels", "style", "script", "storyboard"].includes(id)) {
       jobPhase(`${id}:check`);
       const problems = stageProblems(project, id);

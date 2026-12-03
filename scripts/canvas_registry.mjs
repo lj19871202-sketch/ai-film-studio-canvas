@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { parseArgs } from "./lib/ffmpeg.mjs";
-import { listCodexMcpServers, readCodexMcpServer } from "./lib/codex-mcp-config.mjs";
-import { plaintextCredentialPaths, sanitizeMcpConfig } from "./lib/canvas-provider.mjs";
+import { codexMcpServerConfig, listCodexMcpServers, readCodexMcpServer } from "./lib/codex-mcp-config.mjs";
+import {
+  plaintextCredentialPaths,
+  readProviderProfiles,
+  sanitizeMcpConfig,
+} from "./lib/canvas-provider.mjs";
+import { probeCanvasContract } from "./lib/canvas-mcp.mjs";
 import {
   addCanvas,
   applySelection,
@@ -23,6 +28,8 @@ if (args.help) {
 每次加载技能后先运行 --menu，把候选原样交给用户选择；用户选“添加新画布”时用 --add。
 注册表默认在 ~/.codex/canvas-registry.json，可用 AI_FILM_CANVAS_REGISTRY 覆盖。
 优先用 --codex-server 引用 ~/.codex/config.toml 已配置的 MCP 服务；项目只保存服务名，不保存地址和凭据。
+登记前会探测 MCP 画布契约：只有实现完整画布工具的 MCP 才能登记为画布；
+只有模型清单/草稿能力的 MCP 请改用 model_source.mjs --set-server 登记为模型源。
 直接填写 URL/命令时才会用到 tokenEnv；token 不写入注册表。
 stdio 画布会启动本地命令，只有确认画布来源可信时才加 --allow-stdio-command。`);
   process.exit(0);
@@ -66,6 +73,45 @@ function mcpFromArgs() {
   return mcp;
 }
 
+async function assertFullCanvas(mcp, provider, label) {
+  if (provider === "toonflow") return { role: "full", builtin: true };
+  const profiles = readProviderProfiles();
+  const profile = profiles[provider] || {};
+  const serverConfig = mcp.server ? readCodexMcpServer(mcp.server) : null;
+  const contract = await probeCanvasContract({
+    provider,
+    label,
+    mcp: {
+      ...(serverConfig ? codexMcpServerConfig(serverConfig) || {} : {}),
+      ...(profile.mcp || {}),
+      ...mcp,
+    },
+    tools: { ...(profile.tools || {}) },
+    nodeTools: { ...(profile.nodeTools || {}) },
+    nodeToolMode: profile.nodeToolMode || "subcommand",
+  });
+  if (contract.role === "full") return contract;
+  if (["draft", "catalog"].includes(contract.role)) {
+    throw new Error(
+      `MCP "${label}" 只有模型清单${contract.role === "draft" ? "/草稿" : ""}能力，缺少画布工具：` +
+        `${contract.missing.join("、") || "(未知)"}。它不能登记为画布；` +
+        "请运行 node scripts/model_source.mjs --set-server <服务名> 登记为模型源，" +
+        "画布则选择实现完整画布契约的 MCP。",
+    );
+  }
+  if (contract.role === "unreachable") {
+    throw new Error(
+      `无法验证 MCP "${label}" 的画布能力：${contract.error}。` +
+        "先确认画布服务已启动、Codex 配置和凭据有效后重试；" +
+        "若它只是模型服务，请运行 node scripts/model_source.mjs --set-server <服务名>。",
+    );
+  }
+  throw new Error(
+    `MCP "${label}" 未通过画布契约检查（role=${contract.role}），` +
+      `缺少：${(contract.missing || []).join("、") || "(未知)"}。请确认地址或服务名正确。`,
+  );
+}
+
 function printMenu() {
   const { registry, candidates } = listCandidates();
   console.log("画布候选（每次加载技能都必须重新选择）：\n");
@@ -106,6 +152,8 @@ try {
   } else if (args.add) {
     const mcp = mcpFromArgs();
     const serverConfig = mcp.server ? readCodexMcpServer(mcp.server) : null;
+    const provider = String(args.provider || "toonflow").trim();
+    const label = String(args.label || args.id || provider).trim();
     const usesStdio =
       String(mcp.transport || "") === "stdio" || Boolean(mcp.command) || Boolean(serverConfig?.command);
     if (usesStdio) {
@@ -116,14 +164,16 @@ try {
       }
       mcp.allowCommand = true;
     }
+    const contract = await assertFullCanvas(mcp, provider, label);
     const warnings = plaintextCredentialPaths(mcp);
     const added = addCanvas({
       id: args.id,
-      label: args.label,
-      provider: args.provider,
+      label,
+      provider,
       workspace: args.workspace,
       board: args.board,
       mcp,
+      role: "canvas",
     });
     if (warnings.length) {
       console.error(
@@ -134,11 +184,15 @@ try {
       console.log(JSON.stringify({ added }, null, 2));
     } else {
       console.log(`已添加画布：${added.label} (${added.id})`);
+      console.log(`契约检查：role=${contract.role}${contract.missing?.length ? ` 缺少=${contract.missing.join("、")}` : ""}`);
       console.log(`下一步：node scripts/canvas_registry.mjs --select ${added.id}`);
     }
   } else if (args.apply) {
     const project = path.resolve(String(args.project || ""));
     if (!args.project) throw new Error("--apply 需要 --project <项目目录>");
+    const selection = currentSelection();
+    if (!selection) throw new Error("还没有选择画布。先运行 canvas_registry.mjs --menu 并选择或添加画布。");
+    await assertFullCanvas(selection.mcp || {}, selection.provider, selection.label || selection.provider);
     const applied = applySelection(project, { force: Boolean(args.force) });
     if (applied.credential_warnings?.length) {
       console.error(

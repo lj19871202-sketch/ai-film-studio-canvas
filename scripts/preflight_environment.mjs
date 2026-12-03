@@ -4,8 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { discoverMediaBinaries, fromPath, parseArgs, run, toonflowDataRoots } from "./lib/ffmpeg.mjs";
-import { createCanvasClient } from "./lib/canvas-mcp.mjs";
-import { canvasConfigOf, missingCanvasCapabilities } from "./lib/canvas-provider.mjs";
+import { createCanvasClient, probeCanvasContract } from "./lib/canvas-mcp.mjs";
+import { canvasConfigOf } from "./lib/canvas-provider.mjs";
 import { canvasCredentialProblems, canvasSelectionProblems } from "./lib/canvas-registry.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -42,8 +42,15 @@ if (canvasConfig.codexServer && !canvasConfig.codexServerResolved) {
   add("canvas-server", "failed", `Codex 配置中找不到 MCP 服务 "${canvasConfig.codexServer}"；检查 ~/.codex/config.toml 的 [mcp_servers.${canvasConfig.codexServer}]`);
 }
 if (canvasConfig.provider !== "toonflow") {
-  const missing = missingCanvasCapabilities(canvasConfig);
-  add("canvas-provider-contract", missing.length ? "warning" : "passed", missing.length ? `canvas.tools 未显式列出：${missing.join("、")}；将按同名工具回退` : `${canvasConfig.provider} 工具映射完整`, { provider: canvasConfig.provider });
+  const contract = await probeCanvasContract(canvasConfig);
+  add(
+    "canvas-contract",
+    contract.role === "full" ? "passed" : "failed",
+    contract.role === "full"
+      ? `${canvasConfig.provider} 是完整画布`
+      : `${canvasConfig.provider} 的角色是 ${contract.role}，缺少画布工具：${(contract.missing || []).join("、") || "未知"}。有限 MCP 请配置为 model_source，画布改用完整画布。`,
+    { provider: canvasConfig.provider, role: contract.role, missing: contract.missing || [] },
+  );
 }
 if (args["skip-toonflow"] || args["skip-canvas"]) add(canvasCheckName, "skipped", "用户指定跳过；完整画布制作必须另行通过");
 else {

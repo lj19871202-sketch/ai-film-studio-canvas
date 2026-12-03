@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   addCanvas,
@@ -25,17 +26,86 @@ process.env.AI_FILM_CANVAS_PROVIDERS_FILE = path.join(root, "providers.json");
 const previousCodexHome = process.env.CODEX_HOME;
 process.env.CODEX_HOME = path.join(root, "codex-home");
 fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
+
+const fullTools = [
+  "getCanvas",
+  "addCanvas",
+  "switchCanvas",
+  "findCanvasNodes",
+  "addNode",
+  "deleteNodes",
+  "moveNodes",
+  "connectNodes",
+  "deleteEdges",
+  "nodeTools",
+];
+const draftTools = ["list_models", "prepare_creation", "get_task_status", "list_canvases"];
+
+function startServer(tools) {
+  const server = http.createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const message = JSON.parse(body);
+    if (message.method === "notifications/initialized") {
+      response.writeHead(202).end();
+      return;
+    }
+    response.setHeader("content-type", "application/json");
+    if (message.method === "initialize") {
+      response.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "mock", version: "1" } },
+      }));
+      return;
+    }
+    if (message.method === "tools/list") {
+      response.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: { tools: tools.map((name) => ({ name, inputSchema: { type: "object" } })) },
+      }));
+      return;
+    }
+    response.writeHead(400).end();
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
+}
+
+const fullServer = await startServer(fullTools);
+const draftServer = await startServer(draftTools);
+
 fs.writeFileSync(
   path.join(process.env.CODEX_HOME, "config.toml"),
   `[mcp_servers.mock-codex]
-url = "http://127.0.0.1:9/mcp"
+url = "http://127.0.0.1:${fullServer.address().port}/mcp"
 http_headers = { "Authorization" = "Bearer test-token" }
+
+[mcp_servers.mock-draft]
+url = "http://127.0.0.1:${draftServer.address().port}/mcp"
+
+[mcp_servers.mock-offline]
+url = "http://127.0.0.1:9/mcp"
 
 [mcp_servers.mock-stdio-codex]
 command = "node"
 args = []
 `,
 );
+
+function runCli(extra) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(scripts, "canvas_registry.mjs"), ...extra], {
+      windowsHide: true,
+      env: { ...process.env },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
 
 try {
   const empty = listCandidates();
@@ -198,31 +268,64 @@ try {
   assert.notEqual(blockedStdio.status, 0);
   assert.match(blockedStdio.stderr, /allow-stdio-command/);
 
-  const codexAdded = spawnSync(
-    process.execPath,
-    [
-      path.join(scripts, "canvas_registry.mjs"),
-      "--add",
-      "--id",
-      "codex-canvas",
-      "--label",
-      "Codex 配置画布",
-      "--provider",
-      "codex-canvas",
-      "--workspace",
-      "canvas",
-      "--board",
-      "board-codex",
-      "--codex-server",
-      "mock-codex",
-    ],
-    { encoding: "utf8", windowsHide: true, env: { ...process.env } },
-  );
+  const codexAdded = await runCli([
+    "--add",
+    "--id",
+    "codex-canvas",
+    "--label",
+    "Codex 配置画布",
+    "--provider",
+    "codex-canvas",
+    "--workspace",
+    "canvas",
+    "--board",
+    "board-codex",
+    "--codex-server",
+    "mock-codex",
+  ]);
   assert.equal(codexAdded.status, 0, `${codexAdded.stdout}\n${codexAdded.stderr}`);
   const codexEntry = readRegistry().canvases.find((item) => item.id === "codex-canvas");
   assert.equal(codexEntry.mcp.server, "mock-codex");
+  assert.equal(codexEntry.role, "canvas");
   assert.equal(codexEntry.mcp.url, undefined);
   assert.equal(JSON.stringify(codexEntry).includes("test-token"), false);
+
+  const limitedAdded = await runCli([
+    "--add",
+    "--id",
+    "draft-canvas",
+    "--label",
+    "草稿模型源",
+    "--provider",
+    "draft-canvas",
+    "--workspace",
+    "canvas",
+    "--board",
+    "board-draft",
+    "--codex-server",
+    "mock-draft",
+  ]);
+  assert.notEqual(limitedAdded.status, 0);
+  assert.match(limitedAdded.stderr, /model_source\.mjs/);
+  assert.equal(readRegistry().canvases.some((item) => item.id === "draft-canvas"), false);
+
+  const offlineAdded = await runCli([
+    "--add",
+    "--id",
+    "offline-canvas",
+    "--label",
+    "离线画布",
+    "--provider",
+    "offline-canvas",
+    "--workspace",
+    "canvas",
+    "--board",
+    "board-offline",
+    "--codex-server",
+    "mock-offline",
+  ]);
+  assert.notEqual(offlineAdded.status, 0);
+  assert.match(offlineAdded.stderr, /无法验证/);
 
   const blockedCodexStdio = spawnSync(
     process.execPath,
@@ -248,6 +351,8 @@ try {
   assert.match(blockedCodexStdio.stderr, /allow-stdio-command/);
   console.log("canvas-registry：历史候选、token 脱敏、选择、应用与新建项目均通过");
 } finally {
+  fullServer.close();
+  draftServer.close();
   delete process.env.AI_FILM_CANVAS_REGISTRY;
   delete process.env.AI_FILM_CANVAS_PROVIDERS_FILE;
   if (previousCodexHome === undefined) delete process.env.CODEX_HOME;

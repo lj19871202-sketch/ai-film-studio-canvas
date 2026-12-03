@@ -41,6 +41,8 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 迁移旧配置时，若注册表或项目里仍有明文 `mcp.token`、`Authorization`、API Key 或同类凭据，脚本会在写入前脱敏并提示；预检的 `canvas-credentials` 检查和画布阶段会直接阻断，直到改为 `mcp.server` 引用 Codex MCP，或直接连接时改用 `mcp.tokenEnv` 并在新环境设置对应环境变量。stdio 画布必须在 `canvas.mcp` 显式写 `"allowCommand": true`，或在 `canvas_registry.mjs --add` 时加 `--allow-stdio-command`；未授权时不会启动本地命令。只接入可信画布，不要把本机 Codex 配置或含凭据的项目目录提交到公开仓库。
 
+只有模型清单、草稿准备和任务查询能力的 MCP 不能当画布。用 `node scripts/model_source.mjs --project <项目> --set-server <Codex MCP 服务名>` 登记为 `model_source`；预检的 `canvas-contract` 会拒绝把这类服务绑定为 canvas。`prepare_creation` 只准备站内草稿，`canvas/assets/frames/videos` 仍要使用完整画布。
+
 新建项目会写 `00_producer/canvas-selection.json`；`canvas_workflow.mjs` 在进入 `canvas` 及后续画布阶段前会硬校验该记录与 `project.json` 的 `provider/workspace/board` 一致。默认值、缺失记录或绑定不一致都会退出 2，旧项目必须先执行一次 `canvas_registry.mjs --apply --project <项目>`。
 
 模型配置仅缓存在当前共享会话内，不写回可迁移项目。换环境、换供应商或新会话会重新读取真实模型清单；仍须在制作前由用户确认路线、模型和风格。

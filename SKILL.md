@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.9.0"
+  version: "1.10.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -57,6 +57,7 @@ node $s/canvas_registry.mjs --apply --project $p
 
 - 提供商配置写在 `00_producer/project.json` 的 `canvas` 块：`provider`、`workspace`、`board`、`mcp`、`tools`、`nodeTools`。旧项目的 `toonflow` 块继续兼容读取，新项目优先读 `canvas`。
 - 内置 `toonflow` 适配器；其他提供商优先用 `mcp.server` 引用 Codex 已配置的 MCP，项目只保存服务名，地址和 token 留在本机 `config.toml`。没有配置到 Codex 时才直接写 `url`/`command`，HTTP 鉴权用 `mcp.tokenEnv`。stdio 命令必须显式设置 `mcp.allowCommand: true`。完整契约、字段和示例见 [canvas-providers](references/canvas-providers.md)。
+- 画布必须通过 `tools/list` 的完整契约检查。只有 `list_models`、`prepare_creation`、`get_task_status` 这类有限 MCP 不能绑定为 canvas；它们只能写入项目 `model_source`，用于列模型、准备草稿和查任务。`canvas/assets/frames/videos` 仍由完整画布执行，自动 A/B 生成不能使用草稿模型源的模型 ID。若当前环境没有任何完整画布，不要用有限 MCP 强行过闸：改用 `ai-film-studio` 的本地/首帧运镜保底路线，或在 Codex 配置完整画布 MCP 后重新运行 `canvas_registry.mjs --menu`。
 - 画布工具至少要实现 `getCanvas`、`addCanvas`、`switchCanvas`、`findCanvasNodes`、`addNode`、`deleteNodes`、`moveNodes`、`connectNodes`、`deleteEdges`、`nodeTools`，以及 `node:setText`、`node:getConfig`、`node:setConfig`、`node:setPrompt`。不同工具名通过 `canvas.tools` 映射，参数默认直传；Toonflow 使用 `envelope: "toonflow"`。
 - 任何画布工具都不能只靠“文件存在”冒充阶段完成；本技能的 13 阶段闸门和人工验收留痕不变。
 
@@ -289,6 +290,10 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 | `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 | 只读；有风险时退出码 2 |
 | `audit_rights.mjs --approve --note <说明>` | 登记用户保留某角色的决定 | 写入 `00_producer/rights-decision.json`，风险词变化即失效 |
 | `canvas_hub.mjs --sync-delivery` | 把配音、成片建立为同画布节点 | 镜像媒体路径，不上传 Base64 |
+| `model_source.mjs --set-server <服务名>` | 把有限 MCP 登记为模型/草稿源 | 项目只保存服务名，不保存地址和 token |
+| `model_source.mjs --list` | 读取模型源的模型清单 | 只读 |
+| `model_source.mjs --prepare --mode text\|image\|video --prompt <提示词>` | 准备站内草稿并记录路径 | 创建草稿记录，不等于生成或验收 |
+| `model_source.mjs --status <任务ID>` | 查询模型源任务状态 | 只读 |
 
 ## 运行边界
 

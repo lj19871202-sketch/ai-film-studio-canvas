@@ -4,10 +4,10 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.9.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.10.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
-[![Tests](https://img.shields.io/badge/tests-41%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Tests](https://img.shields.io/badge/tests-43%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Codex Skill](https://img.shields.io/badge/Codex-Skill-6f42c1.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 
 [快速开始](#快速开始) · [13 阶段](#13-阶段工作流) · [画布接入](#画布接入) · [项目结构](#项目结构) · [测试](#测试) · [部署](DEPLOYMENT.md)
@@ -212,6 +212,21 @@ node:setText / node:getConfig / node:setConfig / node:setPrompt
 
 完整契约、工具映射和示例见 [references/canvas-providers.md](references/canvas-providers.md)。
 
+## 有限 MCP：模型源与画布分离
+
+有些 MCP 只提供模型清单、草稿准备和任务查询，没有节点画布能力。这类服务不能绑定为画布，但可以登记为模型源：
+
+```powershell
+node $s/model_source.mjs --project $p --set-server <CODEX_SERVER_NAME>
+node $s/model_source.mjs --project $p --list
+node $s/model_source.mjs --project $p --prepare --mode image --prompt "<提示词>"
+node $s/model_source.mjs --project $p --status <任务ID>
+```
+
+项目只保存 `model_source.server` 服务名，地址和 token 留在本机 Codex 配置。`prepare_creation` 返回的是站内草稿路径，需要用户打开预览并提交，不等同于自动生成；`canvas/assets/frames/videos` 仍必须使用完整画布。自动 A/B 生成不会使用草稿模型源的模型 ID。
+
+如果候选里只有 `draft`、`catalog` 或 `limited`，说明当前没有可用画布，画布阶段不能开始。不要绕过闸门，改用 `ai-film-studio` 的本地/首帧运镜保底路线，或先在 Codex 配置完整画布 MCP，再重新运行 `canvas_registry.mjs --menu` 选择。
+
 ## 安全与隐私
 
 - 仓库和脚本不硬编码任何 API Key、token 或私钥；语音与画布鉴权只从环境变量或本机 Codex 配置读取。
@@ -278,7 +293,7 @@ Get-ChildItem scripts\tests -Filter *.test.mjs | ForEach-Object {
 }
 ```
 
-当前版本离线测试共 41 组，覆盖状态机、画布注册表、Codex MCP 配置、渠道与风格闸门、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
+当前版本离线测试共 43 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型源、渠道与风格闸门、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
 
 ## 可迁移部署
 
