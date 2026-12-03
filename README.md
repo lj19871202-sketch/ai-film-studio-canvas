@@ -4,10 +4,10 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.10.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.11.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
-[![Tests](https://img.shields.io/badge/tests-43%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Tests](https://img.shields.io/badge/tests-44%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Codex Skill](https://img.shields.io/badge/Codex-Skill-6f42c1.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 
 [快速开始](#快速开始) · [13 阶段](#13-阶段工作流) · [画布接入](#画布接入) · [项目结构](#项目结构) · [测试](#测试) · [部署](DEPLOYMENT.md)
@@ -227,6 +227,21 @@ node $s/model_source.mjs --project $p --status <任务ID>
 
 如果候选里只有 `draft`、`catalog` 或 `limited`，说明当前没有可用画布，画布阶段不能开始。不要绕过闸门，改用 `ai-film-studio` 的本地/首帧运镜保底路线，或先在 Codex 配置完整画布 MCP，再重新运行 `canvas_registry.mjs --menu` 选择。
 
+## MCP 不能提交生成时：Computer Use
+
+有些画布 MCP 能建节点、配提示词、读状态，但没有 `node:generateImage` / `node:generateVideo`。把项目设为 `canvas.generation_submit: "computer-use"`，工作流会只配置节点并停在 `awaiting_ui`，不提交、不计费：
+
+```powershell
+node $s/canvas_workflow.mjs --project $p --stage assets --detach
+node $s/ui_generation.mjs --project $p --status
+node $s/ui_generation.mjs --project $p --begin --stage assets --allow-paid --from-user --budget-note "<额度与范围>"
+node $s/ui_generation.mjs --project $p --mark C01 --status submitted --evidence 08_records/ui-generation/evidence/assets-C01-submitted.png
+node $s/ui_generation.mjs --project $p --reconcile --stage assets
+node $s/canvas_workflow.mjs --project $p --stage assets --detach
+```
+
+Computer Use 只点击计划内节点的生成按钮；提示词、模型和比例不得在界面临时改写。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。
+
 ## 安全与隐私
 
 - 仓库和脚本不硬编码任何 API Key、token 或私钥；语音与画布鉴权只从环境变量或本机 Codex 配置读取。
@@ -293,7 +308,7 @@ Get-ChildItem scripts\tests -Filter *.test.mjs | ForEach-Object {
 }
 ```
 
-当前版本离线测试共 43 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型源、渠道与风格闸门、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
+当前版本离线测试共 44 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型源、Computer Use 界面提交、渠道与风格闸门、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
 
 ## 可迁移部署
 

@@ -103,6 +103,7 @@ export function addCanvas(entry) {
     workspace: String(entry.workspace || "toonflow").trim(),
     board: String(entry.board || "ai-film-studio-canvas").trim(),
     mcp: sanitizeMcpConfig(entry.mcp || {}).mcp,
+    ...(entry.generation_submit ? { generation_submit: String(entry.generation_submit) } : {}),
     ...(entry.role ? { role: String(entry.role) } : {}),
     created_at: entry.created_at || new Date().toISOString(),
     last_used_at: entry.last_used_at || null,
@@ -207,6 +208,13 @@ export function canvasSelectionProblems(project) {
       `画布选择留痕与当前项目不一致：mcp.server 记录=${recordedServer || "(空)"}，项目=${currentServer || "(空)"}。重新执行 --apply。`,
     );
   }
+  const recordedGeneration = String(record.generation_submit || "mcp").trim();
+  const currentGeneration = String(canvas.generationSubmit || "mcp").trim();
+  if (recordedGeneration !== currentGeneration) {
+    problems.push(
+      `画布选择留痕与当前项目不一致：generation_submit 记录=${recordedGeneration}，项目=${currentGeneration}。重新执行 --apply。`,
+    );
+  }
   if (!record.applied_at && !record.selected_at) {
     problems.push("画布选择留痕缺少 selected_at/applied_at，无法证明本次加载已选择画布。重新执行 --apply。");
   }
@@ -254,6 +262,7 @@ export function applySelection(project, { force = false } = {}) {
       provider: selection.provider,
       workspace: selection.workspace,
       board: selection.board,
+      generation_submit: selection.generation_submit || current.generationSubmit || "mcp",
       ...(Object.keys(safeMcp).length ? { mcp: safeMcp } : {}),
     },
     toonflow: {

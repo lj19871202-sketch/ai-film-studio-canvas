@@ -94,7 +94,7 @@ export function updateJob(project, id, patch = {}) {
     next.finished_at = null;
     delete next.error;
   }
-  if (["passed", "failed", "timeout", "interrupted", "awaiting_approval", "configured"].includes(next.status) && !patch.heartbeat_at) {
+  if (["passed", "failed", "timeout", "interrupted", "awaiting_approval", "awaiting_ui", "configured"].includes(next.status) && !patch.heartbeat_at) {
     next.finished_at ||= new Date().toISOString();
   }
   writeJson(jobFile(project, id), next);

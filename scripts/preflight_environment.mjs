@@ -41,8 +41,9 @@ const canvasCheckName = canvasConfig.provider === "toonflow" ? "toonflow-mcp" : 
 if (canvasConfig.codexServer && !canvasConfig.codexServerResolved) {
   add("canvas-server", "failed", `Codex 配置中找不到 MCP 服务 "${canvasConfig.codexServer}"；检查 ~/.codex/config.toml 的 [mcp_servers.${canvasConfig.codexServer}]`);
 }
+let canvasContract = null;
 if (canvasConfig.provider !== "toonflow") {
-  const contract = await probeCanvasContract(canvasConfig);
+  const contract = canvasContract = await probeCanvasContract(canvasConfig);
   add(
     "canvas-contract",
     contract.role === "full" ? "passed" : "failed",
@@ -50,6 +51,25 @@ if (canvasConfig.provider !== "toonflow") {
       ? `${canvasConfig.provider} 是完整画布`
       : `${canvasConfig.provider} 的角色是 ${contract.role}，缺少画布工具：${(contract.missing || []).join("、") || "未知"}。有限 MCP 请配置为 model_source，画布改用完整画布。`,
     { provider: canvasConfig.provider, role: contract.role, missing: contract.missing || [] },
+  );
+}
+if (canvasConfig.provider === "toonflow") {
+  add("canvas-generation", "passed", "Toonflow 内置 node:generateImage / node:generateVideo 提交");
+} else if (canvasConfig.generationSubmit === "computer-use") {
+  add("canvas-generation", "passed", "生成提交方式：Computer Use；必须先用 ui_generation.mjs --begin 取得本轮付费授权并留痕");
+} else if (canvasContract?.generation === "mcp") {
+  add("canvas-generation", "passed", "MCP 声明了图片/视频生成提交工具");
+} else if (canvasContract?.generation === "ui") {
+  add(
+    "canvas-generation",
+    "warning",
+    "MCP 缺少 node:generateImage / node:generateVideo；若界面可提交生成，请在 canvas 中设置 generation_submit: \"computer-use\"。",
+  );
+} else {
+  add(
+    "canvas-generation",
+    "warning",
+    "无法从 tools/list 判断生成提交能力；若该 MCP 不能提交生成，请设置 generation_submit: \"computer-use\"。",
   );
 }
 if (args["skip-toonflow"] || args["skip-canvas"]) add(canvasCheckName, "skipped", "用户指定跳过；完整画布制作必须另行通过");

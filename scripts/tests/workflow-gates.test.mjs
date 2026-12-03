@@ -12,6 +12,7 @@ import { storyboardDigestOf } from "../lib/channel-gate.mjs";
 import { continuityGateProblems } from "../lib/directing-gates.mjs";
 import { confirmStyle } from "../lib/style-gate.mjs";
 import { searchStyles } from "../lib/style-library.mjs";
+import { WorkflowState } from "../lib/workflow-state.mjs";
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const roots = [];
@@ -195,6 +196,12 @@ try {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /已移除/);
   }
+  const uiStateProject = makeProject();
+  const uiState = new WorkflowState(uiStateProject.root);
+  uiState.start("intake");
+  uiState.finish("intake", "awaiting_ui", { reason: "等待 Computer Use 提交" });
+  assert.equal(uiState.inspect().stages.intake.status, "awaiting_ui");
+  assert.equal(uiState.inspect().next, "intake");
   console.log("workflow-gates.test：全部通过");
 } finally {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });

@@ -1,0 +1,448 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { canvasConfigOf } from "./canvas-provider.mjs";
+import { CanvasRuntime } from "./canvas-runtime.mjs";
+import { isPaidAllowed } from "./budget.mjs";
+import { syncAssetManifest } from "./asset-manifest.mjs";
+import { cropSceneGrid } from "./scene-grid.mjs";
+import { GRID_PRESETS } from "./style-library.mjs";
+
+export const UI_TASK_STATUSES = ["pending_ui_submit", "submitted", "succeeded", "failed", "reconciled"];
+export const UI_STAGES = ["assets", "frames", "videos"];
+
+const digest = (value) => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+function readJson(file, fallback = null) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  fs.renameSync(temp, file);
+}
+
+export function uiPlanFile(project) {
+  return path.join(project, "00_producer/ui-generation-plan.json");
+}
+
+export function uiApprovalFile(project) {
+  return path.join(project, "00_producer/ui-generation-approval.json");
+}
+
+export function uiEvidenceDir(project) {
+  return path.join(project, "08_records/ui-generation/evidence");
+}
+
+function invalidateUiApproval(project) {
+  fs.rmSync(uiApprovalFile(project), { force: true });
+}
+
+export function readUiPlan(project) {
+  return readJson(uiPlanFile(project), null);
+}
+
+export function planDigest(plan) {
+  return digest({
+    version: plan.version,
+    stage: plan.stage,
+    canvas: plan.canvas,
+    tasks: (plan.tasks || []).map((task) => ({
+      id: task.id,
+      kind: task.kind,
+      label: task.label,
+      node_id: task.node_id,
+      expected_output: task.expected_output,
+      prompt_sha256: task.prompt_sha256 || null,
+    })),
+  });
+}
+
+export function uiPlanProblems(plan) {
+  if (!plan || !Array.isArray(plan.tasks)) return ["缺少 Computer Use 生成计划；先运行 ui_generation.mjs --plan。"];
+  const problems = [];
+  const pending = plan.tasks.filter((task) => !["succeeded", "reconciled"].includes(task.status));
+  if (pending.length) problems.push(`还有 ${pending.length} 个节点未完成界面提交/回填：${pending.map((task) => task.label || task.id).join("、")}`);
+  const missing = plan.tasks.filter((task) => task.node_id && !task.label);
+  if (missing.length) problems.push(`计划中有 ${missing.length} 个节点缺少标签，无法在界面定位。`);
+  return problems;
+}
+
+export function uiApprovalProblems(project, plan) {
+  const approval = readJson(uiApprovalFile(project), null);
+  if (!approval) {
+    return ["缺少本轮 Computer Use 付费授权：先运行 ui_generation.mjs --begin --allow-paid --from-user --budget-note \"<额度说明>\"。"];
+  }
+  const problems = [];
+  if (approval.approved !== true || approval.source !== "user-confirmed") {
+    problems.push("Computer Use 授权记录不是用户确认来源。");
+  }
+  if (!String(approval.budget_note || "").trim()) problems.push("Computer Use 授权记录缺少预算说明。");
+  if (approval.plan_sha256 !== planDigest(plan)) {
+    problems.push("Computer Use 授权与当前计划不一致（计划已变化），必须重新确认。");
+  }
+  return problems;
+}
+
+function ledgerOf(project, stage) {
+  if (stage === "assets") return { file: path.join(project, "05_assets/asset-tasks.json"), key: "tasks" };
+  if (stage === "frames") return { file: path.join(project, "05_assets/frame-tasks.json"), key: "tasks" };
+  if (stage === "videos") return { file: path.join(project, "06_video/video-tasks.json"), key: "tasks" };
+  return null;
+}
+
+function readLedger(project, stage) {
+  const info = ledgerOf(project, stage);
+  const data = readJson(info.file, null);
+  return { ...info, data, tasks: Array.isArray(data?.tasks) ? data.tasks : Array.isArray(data) ? data : [] };
+}
+
+function writeLedger(project, stage, ledger, tasks) {
+  const payload = Array.isArray(ledger.data) ? tasks : { ...(ledger.data || {}), [ledger.key]: tasks };
+  writeJson(ledger.file, payload);
+}
+
+function labelOf(stage, task) {
+  if (stage === "assets") return `资产 · ${task.id} · ${task.asset_type}`;
+  if (stage === "frames") return `${task.shot_id} · 首帧生成`;
+  if (stage === "videos") return `${task.shot_id} · 视频`;
+  return null;
+}
+
+function expectedOutputOf(stage, task) {
+  if (stage === "assets") return task.output || task.file || null;
+  if (stage === "frames") return task.frame_file || `05_assets/frames/${task.shot_id}.png`;
+  if (stage === "videos") return task.output_file || `06_video/clips/${task.shot_id}.mp4`;
+  return null;
+}
+
+function pendingOf(stage, task) {
+  if (stage === "assets") return !["exists", "generated", "skipped"].includes(task.status);
+  if (stage === "frames") return task.frame_ready !== true;
+  if (stage === "videos") return !["success", "exists"].includes(task.status) && !task.output_file;
+  return false;
+}
+
+async function nodesByLabel(runtime, target) {
+  const nodes = (await runtime.client.call("findCanvasNodes", { limit: 100 }, target)).nodes || [];
+  return {
+    byLabel: new Map(nodes.map((node) => [node.label, node])),
+    byId: new Map(nodes.map((node) => [node.id, node])),
+  };
+}
+
+export async function buildUiPlan({ project, stage, skillDir }) {
+  if (!UI_STAGES.includes(stage)) throw new Error(`--plan 的 --stage 只能是 ${UI_STAGES.join(" / ")}。`);
+  const canvas = canvasConfigOf(project);
+  if (canvas.generationSubmit !== "computer-use") {
+    throw new Error(
+      `当前画布 generation_submit=${canvas.generationSubmit}，不需要 Computer Use 提交。` +
+        "只有 MCP 不能提交生成的画布才运行本命令。",
+    );
+  }
+  const ledger = readLedger(project, stage);
+  if (!ledger.data) throw new Error(`找不到 ${stage} 台账：${path.relative(project, ledger.file)}。先运行对应的配置步骤。`);
+  const pending = ledger.tasks.filter((task) => pendingOf(stage, task));
+  if (!pending.length) {
+    const plan = {
+      version: 1,
+      stage,
+      canvas: { provider: canvas.provider, workspace: canvas.workspace, board: canvas.board },
+      generation_submit: "computer-use",
+      created_at: new Date().toISOString(),
+      tasks: [],
+    };
+    plan.plan_sha256 = planDigest(plan);
+    invalidateUiApproval(project);
+    writeJson(uiPlanFile(project), plan);
+    return plan;
+  }
+  const runtime = new CanvasRuntime({ project, skillDir });
+  try {
+    const target = await runtime.openCanvas();
+    const { byLabel, byId } = await nodesByLabel(runtime, target);
+    const previous = readUiPlan(project);
+    const tasks = pending.map((task) => {
+      const label = labelOf(stage, task);
+      const found = byLabel.get(label) || (task.node_id ? byId.get(task.node_id) : null);
+      if (!found?.id) {
+        throw new Error(
+          `${label}：画布上找不到对应节点。先用配置步骤创建节点并保留（assets 加 --keep-nodes，frames 加 --keep-frame-nodes），再生成计划。`,
+        );
+      }
+      if (task.node_id && found.id !== task.node_id) {
+        throw new Error(
+          `${label}：台账节点 ${task.node_id} 与画布当前节点 ${found.id} 不一致。先重新配置节点，不能按旧节点提交。`,
+        );
+      }
+      // 视频台账里的 prompt 是最终适配后的提示词；资产/首帧的台账只存基础提示词，
+      // 画布节点还可能拼接参考说明，不能拿它当界面核对依据。
+      const prompt = stage === "videos" ? String(task.prompt || "").trim() : "";
+      const id = stage === "assets" ? `asset:${task.asset_type}:${task.id}` : stage === "frames" ? `frame:${task.shot_id}` : `video:${task.shot_id}`;
+      const expected = expectedOutputOf(stage, task);
+      if (!expected) throw new Error(`${label}：台账缺少输出路径，无法生成界面提交计划。`);
+      const prior = previous?.stage === stage
+        ? (previous.tasks || []).find((item) => item.id === id && item.node_id === found.id && item.expected_output === expected)
+        : null;
+      return {
+        id,
+        task_id: task.id || null,
+        shot_id: task.shot_id || null,
+        kind: stage === "assets" ? "image" : stage === "frames" ? "image" : "video",
+        label,
+        node_id: found.id,
+        expected_output: expected,
+        ...(prompt ? { prompt, prompt_sha256: digest(prompt) } : {}),
+        status: prior?.status || "pending_ui_submit",
+        events: prior?.events || [],
+      };
+    });
+    const plan = {
+      version: 1,
+      stage,
+      canvas: { provider: canvas.provider, workspace: canvas.workspace, board: canvas.board },
+      generation_submit: "computer-use",
+      created_at: new Date().toISOString(),
+      tasks,
+    };
+    plan.plan_sha256 = planDigest(plan);
+    invalidateUiApproval(project);
+    writeJson(uiPlanFile(project), plan);
+    return plan;
+  } finally {
+    await runtime.close();
+  }
+}
+
+export function beginUiGeneration({ project, stage, budgetNote, fromUser = false }) {
+  const plan = readUiPlan(project);
+  if (!plan) throw new Error("还没有 Computer Use 生成计划；先运行 ui_generation.mjs --plan。");
+  if (stage && plan.stage !== stage) throw new Error(`当前计划属于 ${plan.stage}，与 --stage ${stage} 不一致。`);
+  if (!fromUser) throw new Error("界面提交属于付费动作，必须由用户确认后加 --from-user。");
+  const note = String(budgetNote || "").trim();
+  if (!note) throw new Error("--begin 需要 --budget-note，记录本轮界面提交的额度与范围。");
+  const config = readJson(path.join(project, "00_producer/project.json"), {});
+  if (!isPaidAllowed(config.budget || {})) {
+    throw new Error("当前项目未授权付费；先在立项 brief 中确认 budget.paid_allowed，再重新提交计划。");
+  }
+  const approval = {
+    version: 1,
+    stage: plan.stage,
+    plan_sha256: planDigest(plan),
+    approved: true,
+    source: "user-confirmed",
+    budget_note: note,
+    approved_at: new Date().toISOString(),
+  };
+  writeJson(uiApprovalFile(project), approval);
+  return approval;
+}
+
+export function markUiTask({ project, id, status, note = "", evidence = "" }) {
+  if (!UI_TASK_STATUSES.includes(status) || ["pending_ui_submit", "reconciled"].includes(status)) {
+    throw new Error(`--status 只能是 submitted / succeeded / failed。`);
+  }
+  if (status !== "failed" && !String(evidence || "").trim()) {
+    throw new Error(`--status ${status} 必须提供 --evidence <项目内截图>，证明本轮界面操作。`);
+  }
+  const plan = readUiPlan(project);
+  if (!plan) throw new Error("还没有 Computer Use 生成计划；先运行 ui_generation.mjs --plan。");
+  const task = (plan.tasks || []).find((item) => item.id === id || item.task_id === id || item.shot_id === id);
+  if (!task) throw new Error(`计划中找不到任务 "${id}"。`);
+  if (status !== "failed") {
+    const problems = uiApprovalProblems(project, plan);
+    if (problems.length) throw new Error(problems.join("\n"));
+  }
+  let evidenceRel = "";
+  if (evidence) {
+    const absolute = path.resolve(project, evidence);
+    const projectRoot = fs.realpathSync(project);
+    if (!absolute.startsWith(`${path.resolve(project)}${path.sep}`)) {
+      throw new Error("--evidence 必须是项目目录内的相对路径。");
+    }
+    if (!fs.existsSync(absolute)) throw new Error(`证据文件不存在：${evidence}`);
+    if (!fs.realpathSync(absolute).startsWith(`${projectRoot}${path.sep}`)) {
+      throw new Error("--evidence 的真实路径必须位于项目目录内。");
+    }
+    evidenceRel = path.relative(project, absolute).replaceAll("\\", "/");
+  }
+  task.status = status;
+  task.events = Array.isArray(task.events) ? task.events : [];
+  task.events.push({
+    status,
+    at: new Date().toISOString(),
+    actor: "computer-use",
+    ...(note ? { note: String(note).trim() } : {}),
+    ...(evidenceRel ? { evidence: evidenceRel } : {}),
+  });
+  plan.updated_at = new Date().toISOString();
+  plan.plan_sha256 = planDigest(plan);
+  writeJson(uiPlanFile(project), plan);
+  return task;
+}
+
+function collectPaths(value, output = []) {
+  if (typeof value === "string") {
+    if (/^[^:]+\.(png|jpe?g|webp|mp4|mov|webm|mkv)$/i.test(value)) output.push(value);
+    return output;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectPaths(item, output);
+    return output;
+  }
+  if (value && typeof value === "object") {
+    for (const item of Object.values(value)) collectPaths(item, output);
+  }
+  return output;
+}
+
+function existingMedia(workspace, candidates) {
+  const root = path.resolve(workspace);
+  for (const candidate of candidates) {
+    const absolute = path.isAbsolute(candidate) ? candidate : path.resolve(workspace, candidate);
+    if (!absolute.startsWith(`${root}${path.sep}`)) continue;
+    if (fs.existsSync(absolute) && fs.statSync(absolute).isFile()) {
+      return { file: absolute, mtimeMs: fs.statSync(absolute).mtimeMs };
+    }
+  }
+  return null;
+}
+
+async function mediaFor(runtime, target, workspace, entry) {
+  const nodeId = entry.node_id;
+  const kind = entry.kind === "video" ? "video" : "image";
+  const status = await runtime.client
+    .call("nodeTools", { nodeId, name: "node:getGenerationStatus", args: {} }, target)
+    .catch(() => null);
+  if (status?.status === "succeeded") {
+    const candidates = collectPaths(status.outputs || {});
+    const found = existingMedia(workspace, candidates);
+    if (found) return { ...found, status: "succeeded" };
+  }
+  if (status?.status === "failed") return { file: null, status: "failed", error: status.error || "界面任务失败" };
+  const node = (await runtime.client.call("findCanvasNodes", { limit: 100 }, target)).nodes?.find((item) => item.id === nodeId);
+  if (node?.outputs) {
+    const found = existingMedia(workspace, collectPaths(node.outputs));
+    if (found) return { ...found, status: "succeeded" };
+  }
+  const dir = path.join(workspace, "assets", nodeId);
+  if (fs.existsSync(dir)) {
+    const ext = kind === "video" ? /\.(mp4|mov|webm|mkv)$/i : /\.(png|jpe?g|webp)$/i;
+    const file = fs.readdirSync(dir).filter((name) => ext.test(name)).sort().at(-1);
+    if (file) {
+      const absolute = path.join(dir, file);
+      return { file: absolute, mtimeMs: fs.statSync(absolute).mtimeMs, status: "succeeded" };
+    }
+  }
+  return { file: null, status: status?.status || "pending" };
+}
+
+export async function reconcileUiGeneration({ project, stage, skillDir }) {
+  const plan = readUiPlan(project);
+  if (!plan) throw new Error("还没有 Computer Use 生成计划；先运行 ui_generation.mjs --plan。");
+  if (stage && plan.stage !== stage) throw new Error(`当前计划属于 ${plan.stage}，与 --stage ${stage} 不一致。`);
+  const needsWork = (plan.tasks || []).some((task) => task.status !== "reconciled");
+  const approval = readJson(uiApprovalFile(project), {});
+  const approvalProblems = needsWork ? uiApprovalProblems(project, plan) : [];
+  if (approvalProblems.length) throw new Error(approvalProblems.join("\n"));
+  const approvalAt = Date.parse(approval.approved_at || "");
+  if (needsWork && !Number.isFinite(approvalAt)) throw new Error("Computer Use 授权记录缺少有效 approved_at，重新执行 --begin。");
+  const earliestMediaAt = approvalAt - 2000;
+  const ledger = readLedger(project, plan.stage);
+  const runtime = new CanvasRuntime({ project, skillDir });
+  const canvas = canvasConfigOf(project);
+  const workspace = path.resolve(project, canvas.workspace);
+  let ready = 0;
+  let failed = 0;
+  let pending = 0;
+  try {
+    const target = await runtime.openCanvas();
+    for (const entry of plan.tasks || []) {
+      if (entry.status === "reconciled") { ready += 1; continue; }
+      if (entry.status === "failed") { failed += 1; continue; }
+      const submitted = (entry.events || []).some((event) => ["submitted", "succeeded"].includes(event.status));
+      if (!submitted) {
+        entry.reconcile_note = "缺少界面提交留痕；先运行 --mark submitted 并保存截图。";
+        pending += 1;
+        continue;
+      }
+      const expected = path.resolve(project, entry.expected_output);
+      if (!expected.startsWith(`${path.resolve(project)}${path.sep}`)) {
+        entry.status = "failed";
+        entry.error = "计划输出路径越出项目目录";
+        failed += 1;
+        continue;
+      }
+      const media = await mediaFor(runtime, target, workspace, entry);
+      if (media.status === "failed") {
+        entry.status = "failed";
+        entry.error = media.error;
+        failed += 1;
+        continue;
+      }
+      if (!media.file) { pending += 1; continue; }
+      if (Number(media.mtimeMs) < earliestMediaAt) {
+        entry.reconcile_note = "找到的媒体早于本轮授权，不能作为本次界面生成结果；重新提交本节点。";
+        pending += 1;
+        continue;
+      }
+      fs.mkdirSync(path.dirname(expected), { recursive: true });
+      fs.copyFileSync(media.file, expected);
+      entry.status = "reconciled";
+      delete entry.reconcile_note;
+      entry.file = entry.expected_output;
+      ready += 1;
+    }
+  } finally {
+    await runtime.close();
+  }
+  const tasks = ledger.tasks.map((task) => {
+    const entry = (plan.tasks || []).find(
+      (item) => (item.task_id && item.task_id === task.id) || (item.shot_id && item.shot_id === task.shot_id),
+    );
+    if (!entry || entry.status !== "reconciled") return task;
+    const now = new Date().toISOString();
+    if (plan.stage === "assets") {
+      const next = { ...task, status: "generated", file: entry.expected_output, generated_at: now, last_checked_at: now };
+      if (next.asset_type === "sceneGrid" && Array.isArray(next.masters) && next.masters.length) {
+        const preset = GRID_PRESETS[next.grid] || GRID_PRESETS["2x2"];
+        try {
+          next.cropped_cells = cropSceneGrid({
+            project,
+            gridFile: path.resolve(project, entry.expected_output),
+            locations: next.masters,
+            cols: preset.cols,
+            rows: preset.rows,
+          });
+        } catch (error) {
+          next.crop_error = error.message;
+        }
+      }
+      return next;
+    }
+    if (plan.stage === "frames") {
+      return {
+        ...task,
+        status: "frame-configured",
+        frame_ready: true,
+        frame_configured: true,
+        frame_file: entry.expected_output,
+        generated_at: now,
+      };
+    }
+    return { ...task, status: "success", output_file: entry.expected_output, generated_at: now };
+  });
+  writeLedger(project, plan.stage, ledger, tasks);
+  if (plan.stage === "assets") syncAssetManifest({ project, tasks, quiet: true });
+  plan.updated_at = new Date().toISOString();
+  plan.plan_sha256 = planDigest(plan);
+  writeJson(uiPlanFile(project), plan);
+  if (plan.tasks?.length && pending === 0 && failed === 0) invalidateUiApproval(project);
+  return { stage: plan.stage, total: (plan.tasks || []).length, ready, pending, failed };
+}

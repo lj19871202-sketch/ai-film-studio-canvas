@@ -43,6 +43,8 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 只有模型清单、草稿准备和任务查询能力的 MCP 不能当画布。用 `node scripts/model_source.mjs --project <项目> --set-server <Codex MCP 服务名>` 登记为 `model_source`；预检的 `canvas-contract` 会拒绝把这类服务绑定为 canvas。`prepare_creation` 只准备站内草稿，`canvas/assets/frames/videos` 仍要使用完整画布。
 
+画布结构完整但 MCP 不能提交生成时，把 `00_producer/project.json` 的 `canvas.generation_submit` 设为 `"computer-use"`（或登记画布时加 `--generation-submit computer-use`）。此时 `assets/frames/videos` 只配置节点并停在 `awaiting_ui`；必须用 `ui_generation.mjs --begin --allow-paid --from-user` 取得本轮授权，Computer Use 点击后 `--reconcile` 回填，再重跑阶段。迁移到新环境时保留 `00_producer/ui-generation-plan.json` 与 `00_producer/ui-generation-approval.json` 可恢复进度，但换环境后必须重新核对计划与画布节点是否一致。
+
 新建项目会写 `00_producer/canvas-selection.json`；`canvas_workflow.mjs` 在进入 `canvas` 及后续画布阶段前会硬校验该记录与 `project.json` 的 `provider/workspace/board` 一致。默认值、缺失记录或绑定不一致都会退出 2，旧项目必须先执行一次 `canvas_registry.mjs --apply --project <项目>`。
 
 模型配置仅缓存在当前共享会话内，不写回可迁移项目。换环境、换供应商或新会话会重新读取真实模型清单；仍须在制作前由用户确认路线、模型和风格。

@@ -1,8 +1,8 @@
 ---
 name: ai-film-studio-canvas
-description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入。用户要求在画布内一站式制作或返工影片时使用。
+description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.10.0"
+  version: "1.11.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -61,6 +61,25 @@ node $s/canvas_registry.mjs --apply --project $p
 - 画布工具至少要实现 `getCanvas`、`addCanvas`、`switchCanvas`、`findCanvasNodes`、`addNode`、`deleteNodes`、`moveNodes`、`connectNodes`、`deleteEdges`、`nodeTools`，以及 `node:setText`、`node:getConfig`、`node:setConfig`、`node:setPrompt`。不同工具名通过 `canvas.tools` 映射，参数默认直传；Toonflow 使用 `envelope: "toonflow"`。
 - 任何画布工具都不能只靠“文件存在”冒充阶段完成；本技能的 13 阶段闸门和人工验收留痕不变。
 
+## 生成提交：MCP 或 Computer Use
+
+画布结构完整，不等于 MCP 能提交生成。项目在 `canvas.generation_submit` 声明提交方式：
+
+| 取值 | 含义 | 适用 |
+| --- | --- | --- |
+| `mcp` | 由 `node:generateImage` / `node:generateVideo` 提交 | Toonflow 及实现生成工具的完整画布 |
+| `computer-use` | MCP 只建节点、配提示词；生成按钮由 Computer Use 在画布界面点击 | 有界面、但 MCP 没有生成提交工具的画布 |
+
+`computer-use` 的硬流程：
+
+1. 先跑 `canvas_workflow.mjs --stage assets|frames|videos --detach`。脚本只配置节点，阶段停在 `awaiting_ui`，并写 `00_producer/ui-generation-plan.json`；不会调用生成接口，也不会计费。
+2. 读取计划，逐项核对节点标签、模型、比例和提示词。计划与画布不一致时停止，先修配置，不能边点边改提示词。
+3. 界面提交是付费动作。取得用户明确授权后运行 `ui_generation.mjs --begin --allow-paid --from-user --budget-note "<额度与范围>"`；没有这份授权，`--mark submitted/succeeded` 会被拒绝。
+4. 用 Computer Use 打开画布，按计划点击生成；每次提交/完成用 `ui_generation.mjs --mark <任务ID> --status submitted|succeeded|failed --evidence <项目内截图>` 留痕。没有 Computer Use 工具时停在 `awaiting_ui`，让用户手动提交后记录同样的证据。
+5. 运行 `ui_generation.mjs --reconcile --stage <阶段>` 从画布节点回填媒体、更新台账和资产清单，再重跑 `canvas_workflow.mjs --stage <阶段>`。回填只接受本轮授权后、有 `submitted` 留痕的节点媒体；计划输出路径里的旧文件不算完成，媒体时间早于授权也会保持待完成。回填不通过时阶段仍是 `awaiting_ui`，不能进入联系表或人工验收。
+
+Computer Use 只能执行计划内的界面操作：不得代替用户做资产/首帧/内容验收，不得跳过授权，不得把“已点击”写成“已生成”，不得用截图代替真实媒体文件。详细步骤见 [canvas-computer-use](references/canvas-computer-use.md)。
+
 布局按固定区域阅读：
 
 | 区域 | 内容 | 权威记录 |
@@ -92,7 +111,7 @@ node $s/canvas_registry.mjs --apply --project $p
 
 首帧免费干跑只配置节点与参考，不写空联系表。配置结果写入 `05_assets/frame-tasks.json`，缺图时阶段停在 `00_producer/frame-config.json` 并列出待生成镜头；必须另行取得首帧付费授权，实际出图并完成联系表与逐镜验收后才可审批。
 
-`00_producer/canvas-workflow.json` 是唯一的 13 阶段状态台账，依次为 `intake → spec → channels → style → script → storyboard → canvas → assets → frames → videos → render → review → publish`。每次只执行第一个未通过阶段；未通过前置时退出码 2，不能用 `--prepare`、`--deliver` 或 `--stage` 越级。`pending/running/failed/awaiting_approval/stale/passed/blocked` 分别表达未开始、执行中、失败、待人工、已失效、通过和被前置阻断。旧版 `canvas-runtime.json` 中的 `publish/deliver=passed` 不会升级为本流程通过。
+`00_producer/canvas-workflow.json` 是唯一的 13 阶段状态台账，依次为 `intake → spec → channels → style → script → storyboard → canvas → assets → frames → videos → render → review → publish`。每次只执行第一个未通过阶段；未通过前置时退出码 2，不能用 `--prepare`、`--deliver` 或 `--stage` 越级。`pending/running/failed/awaiting_approval/awaiting_ui/stale/passed/blocked` 分别表达未开始、执行中、失败、待人工、待界面提交、已失效、通过和被前置阻断。旧版 `canvas-runtime.json` 中的 `publish/deliver=passed` 不会升级为本流程通过。
 
 **文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。待审批阶段在执行完成到人工确认之间若输入或验收对象变化，也会直接失效，不能继续用旧结果审批。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；内容验收仍为 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
 
@@ -294,6 +313,10 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 | `model_source.mjs --list` | 读取模型源的模型清单 | 只读 |
 | `model_source.mjs --prepare --mode text\|image\|video --prompt <提示词>` | 准备站内草稿并记录路径 | 创建草稿记录，不等于生成或验收 |
 | `model_source.mjs --status <任务ID>` | 查询模型源任务状态 | 只读 |
+| `ui_generation.mjs --plan --stage <阶段>` | 生成 Computer Use 界面提交计划 | 只配置，不提交、不计费 |
+| `ui_generation.mjs --begin --allow-paid --from-user --budget-note <说明>` | 登记本轮界面提交的用户付费授权 | 缺少授权时拒绝记录提交成功 |
+| `ui_generation.mjs --mark <任务ID> --status <状态> --evidence <截图>` | 记录界面提交/结果证据 | `submitted/succeeded` 必须带项目内截图 |
+| `ui_generation.mjs --reconcile --stage <阶段>` | 从画布节点回填媒体并更新台账 | 未完成时退出码 3，阶段保持 awaiting_ui |
 
 ## 运行边界
 

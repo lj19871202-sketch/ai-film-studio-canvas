@@ -342,10 +342,10 @@ export class WorkflowState {
       if (status === "running" && this.interrupted.includes(definition.id)) { status = "failed"; reason = "上次执行中断，未完成本阶段；请重跑。"; }
       else if (blockedBy) { status = "blocked"; reason = `前置阶段 ${blockedBy} 未通过。`; }
       else if (status === "passed" && previous.input_sha256 !== fingerprint) { status = "stale"; reason = "本阶段输入或已验收对象发生变化。"; }
-      else if (status === "awaiting_approval" && previous.observed_input_sha256 && previous.observed_input_sha256 !== fingerprint) { status = "stale"; reason = "执行完成后、人工确认前输入或验收对象发生变化，须重跑本阶段。"; }
+      else if (["awaiting_approval", "awaiting_ui"].includes(status) && previous.observed_input_sha256 && previous.observed_input_sha256 !== fingerprint) { status = "stale"; reason = "执行完成后、人工确认或界面提交前输入或验收对象发生变化，须重跑本阶段。"; }
       else if (status === "passed" && (!previous.finished_at || (definition.manual && !previous.approval?.note))) { status = "stale"; reason = "缺少本阶段执行完成或独立人工通过留痕。"; }
-      else if (["running", "failed", "awaiting_approval", "stale"].includes(status)) reason = previous.error || previous.reason || "本阶段尚未通过。";
-      if (["stale", "failed", "awaiting_approval", "pending"].includes(status)) blockedBy = definition.id;
+      else if (["running", "failed", "awaiting_approval", "awaiting_ui", "stale"].includes(status)) reason = previous.error || previous.reason || "本阶段尚未通过。";
+      if (["stale", "failed", "awaiting_approval", "awaiting_ui", "pending"].includes(status)) blockedBy = definition.id;
       stages[definition.id] = { ...definition, ...previous, status, reason, current_input_sha256: fingerprint };
     }
     return { version: WORKFLOW_VERSION, stages, next: WORKFLOW_STAGES.find((stage) => stages[stage.id].status !== "passed")?.id || null };
@@ -375,7 +375,10 @@ export class WorkflowState {
   finish(id, result, details = {}) {
     const current = this.state.stages[id];
     if (current?.status !== "running") throw new Error(`${id} 没有本阶段执行记录，不能登记结果。`);
-    const status = result === "passed" ? "passed" : result === "awaiting_approval" ? "awaiting_approval" : "failed";
+    const status = result === "passed" ? "passed"
+      : result === "awaiting_approval" ? "awaiting_approval"
+        : result === "awaiting_ui" ? "awaiting_ui"
+          : "failed";
     const observedInputSha256 = compatibleInputFingerprint(this.project, id, current, this.state);
     const inputSha256 = status === "passed" ? observedInputSha256 : current.input_sha256;
     this.state.stages[id] = { ...current, status, input_sha256: inputSha256, observed_input_sha256: observedInputSha256, finished_at: new Date().toISOString(), ...details };

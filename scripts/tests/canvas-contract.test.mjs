@@ -90,6 +90,20 @@ try {
     classifyCanvasTools([{ name: "list_models" }]).role,
     "catalog",
   );
+  const nodeTools = ["node:setText", "node:getConfig", "node:setConfig", "node:setPrompt"];
+  const toolMode = { nodeToolMode: "tool" };
+  assert.equal(
+    classifyCanvasTools([...fullTools, ...nodeTools, "node:generateImage", "node:generateVideo"].map((name) => ({ name })), toolMode).generation,
+    "mcp",
+  );
+  assert.equal(
+    classifyCanvasTools([...fullTools, ...nodeTools].map((name) => ({ name })), toolMode).generation,
+    "ui",
+  );
+  assert.equal(
+    classifyCanvasTools(fullTools.map((name) => ({ name })), { generationSubmit: "computer-use" }).generation,
+    "ui",
+  );
   console.log("canvas-contract：完整画布、草稿模型源与能力分类均通过");
 } finally {
   fullServer.close();

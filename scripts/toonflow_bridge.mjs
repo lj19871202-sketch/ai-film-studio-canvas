@@ -1710,6 +1710,7 @@ async function generateFrame(
       configured: true,
       references,
       referenceNodes,
+      nodeId,
     };
   }
 
@@ -2061,6 +2062,7 @@ async function runFramesOnly() {
       frame_file: done.generated ? job.frameRel.replaceAll("\\", "/") : null,
       frame_ready: done.generated,
       frame_configured: true,
+      node_id: job.nodeId || null,
       references: (done.references || []).map((item) => ({
         kind: item.kind,
         id: item.id,
@@ -2116,6 +2118,7 @@ async function runFramesOnly() {
     let hasFrame = hasFrameFile;
     const staleFrameRetained = hasFrameFile;
     let frameConfigured = false;
+    let frameResultNodeId = null;
     let frameReferences = [];
     const needFrame = (forceFrames || !hasFrameFile) && !noFrameGen && IMAGE_GEN_TYPE;
     if (needFrame) {
@@ -2165,6 +2168,7 @@ async function runFramesOnly() {
       if (allowPaid) generated -= 1;
       frameConfigured = frameResult.configured;
       frameReferences = frameResult.references || [];
+      if (frameResult.nodeId) frameResultNodeId = frameResult.nodeId;
     }
     // --force-frames 表示“按当前提示词与参考重新生成”。未付费时只配置，
     // 旧图可以保留作历史证据，但不能继续算作当前版本已就绪，否则会在
@@ -2188,6 +2192,7 @@ async function runFramesOnly() {
       frame_file: frameReady ? frameRel.replaceAll("\\", "/") : null,
       frame_ready: frameReady,
       frame_configured: frameConfigured,
+      ...(frameResultNodeId ? { node_id: frameResultNodeId } : {}),
       references: frameReferences.map((item) => ({
         kind: item.kind,
         id: item.id,

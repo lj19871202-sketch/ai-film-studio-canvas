@@ -3,6 +3,7 @@ import path from "node:path";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import { codexMcpServerConfig, listCodexMcpServers, readCodexMcpServer } from "./lib/codex-mcp-config.mjs";
 import {
+  GENERATION_SUBMIT_MODES,
   plaintextCredentialPaths,
   readProviderProfiles,
   sanitizeMcpConfig,
@@ -21,7 +22,7 @@ if (args.help) {
   console.log(`用法：
   node scripts/canvas_registry.mjs --menu [--json]
   node scripts/canvas_registry.mjs --select <ID或序号>
-  node scripts/canvas_registry.mjs --add --id <ID> --label <名称> --provider <提供商> --workspace <目录> --board <画布名> --codex-server <Codex MCP 服务名> [--allow-stdio-command]
+  node scripts/canvas_registry.mjs --add --id <ID> --label <名称> --provider <提供商> --workspace <目录> --board <画布名> --codex-server <Codex MCP 服务名> [--generation-submit mcp|computer-use] [--allow-stdio-command]
   node scripts/canvas_registry.mjs --add ... [--transport http|stdio] [--url <URL>|--command <命令> --args '<JSON数组>'] [--token-env <环境变量名>]
   node scripts/canvas_registry.mjs --apply --project <项目目录> [--force]
 
@@ -30,6 +31,7 @@ if (args.help) {
 优先用 --codex-server 引用 ~/.codex/config.toml 已配置的 MCP 服务；项目只保存服务名，不保存地址和凭据。
 登记前会探测 MCP 画布契约：只有实现完整画布工具的 MCP 才能登记为画布；
 只有模型清单/草稿能力的 MCP 请改用 model_source.mjs --set-server 登记为模型源。
+--generation-submit computer-use 表示画布 MCP 不能提交生成，生成按钮由 Computer Use 点击。
 直接填写 URL/命令时才会用到 tokenEnv；token 不写入注册表。
 stdio 画布会启动本地命令，只有确认画布来源可信时才加 --allow-stdio-command。`);
   process.exit(0);
@@ -73,7 +75,7 @@ function mcpFromArgs() {
   return mcp;
 }
 
-async function assertFullCanvas(mcp, provider, label) {
+async function assertFullCanvas(mcp, provider, label, generationSubmit = "") {
   if (provider === "toonflow") return { role: "full", builtin: true };
   const profiles = readProviderProfiles();
   const profile = profiles[provider] || {};
@@ -89,6 +91,7 @@ async function assertFullCanvas(mcp, provider, label) {
     tools: { ...(profile.tools || {}) },
     nodeTools: { ...(profile.nodeTools || {}) },
     nodeToolMode: profile.nodeToolMode || "subcommand",
+    generationSubmit: generationSubmit || profile.generation_submit || profile.generationSubmit || "mcp",
   });
   if (contract.role === "full") return contract;
   if (["draft", "catalog"].includes(contract.role)) {
@@ -154,6 +157,13 @@ try {
     const serverConfig = mcp.server ? readCodexMcpServer(mcp.server) : null;
     const provider = String(args.provider || "toonflow").trim();
     const label = String(args.label || args.id || provider).trim();
+    const profile = readProviderProfiles()[provider] || {};
+    const generationSubmit = String(
+      args["generation-submit"] || profile.generation_submit || profile.generationSubmit || "mcp",
+    ).trim();
+    if (!GENERATION_SUBMIT_MODES.includes(generationSubmit)) {
+      throw new Error(`--generation-submit 只能是 ${GENERATION_SUBMIT_MODES.join(" / ")}，收到 "${generationSubmit}"。`);
+    }
     const usesStdio =
       String(mcp.transport || "") === "stdio" || Boolean(mcp.command) || Boolean(serverConfig?.command);
     if (usesStdio) {
@@ -164,7 +174,7 @@ try {
       }
       mcp.allowCommand = true;
     }
-    const contract = await assertFullCanvas(mcp, provider, label);
+    const contract = await assertFullCanvas(mcp, provider, label, generationSubmit);
     const warnings = plaintextCredentialPaths(mcp);
     const added = addCanvas({
       id: args.id,
@@ -173,6 +183,7 @@ try {
       workspace: args.workspace,
       board: args.board,
       mcp,
+      generation_submit: generationSubmit,
       role: "canvas",
     });
     if (warnings.length) {
@@ -185,6 +196,7 @@ try {
     } else {
       console.log(`已添加画布：${added.label} (${added.id})`);
       console.log(`契约检查：role=${contract.role}${contract.missing?.length ? ` 缺少=${contract.missing.join("、")}` : ""}`);
+      console.log(`生成提交：${added.generation_submit}`);
       console.log(`下一步：node scripts/canvas_registry.mjs --select ${added.id}`);
     }
   } else if (args.apply) {
@@ -192,7 +204,12 @@ try {
     if (!args.project) throw new Error("--apply 需要 --project <项目目录>");
     const selection = currentSelection();
     if (!selection) throw new Error("还没有选择画布。先运行 canvas_registry.mjs --menu 并选择或添加画布。");
-    await assertFullCanvas(selection.mcp || {}, selection.provider, selection.label || selection.provider);
+    await assertFullCanvas(
+      selection.mcp || {},
+      selection.provider,
+      selection.label || selection.provider,
+      selection.generation_submit || "",
+    );
     const applied = applySelection(project, { force: Boolean(args.force) });
     if (applied.credential_warnings?.length) {
       console.error(

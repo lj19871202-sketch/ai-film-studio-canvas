@@ -11,7 +11,7 @@ import {
   resolveCanvasName,
   resolveWorkspacePath,
 } from "./lib/canvas-binding.mjs";
-import { ensureDir, findFfmpeg, parseArgs, run } from "./lib/ffmpeg.mjs";
+import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
   channelGate,
@@ -32,6 +32,8 @@ import { ratioSupportProblem } from "./lib/output-spec.mjs";
 import { updateJob } from "./lib/job.mjs";
 import { cancelInterruptedTask } from "./lib/generation-task.mjs";
 import { reclaimTemporaryWorkNode, sharedReferenceLabel } from "./lib/canvas-cleanup.mjs";
+import { syncAssetManifest } from "./lib/asset-manifest.mjs";
+import { cropSceneGrid } from "./lib/scene-grid.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const project = path.resolve(String(args.project || ""));
@@ -73,6 +75,7 @@ if (!args.project || !fs.existsSync(project)) {
   --no-user-reference    明确表示用户没有提供参考图；不传又不给 --reference 时会在生成前拦下
   --list                  只打印待生成清单与合成后的提示词
   --dry-run              跑通 Toonflow 连接与节点配置，不发起付费生成
+  --keep-nodes           dry-run 后保留生成节点（Computer Use 提交需要）
   --image-model <p/m>    图片模型，必填；未传时复用已确认渠道
   --character-board <方案>  角色参考图版式：four-panel（四格资产板，默认）| three-view | headshot
   --allow-paid           真正调用生图
@@ -876,8 +879,10 @@ if (listOnly) {
 
 const resumeStatuses = new Set(["failed", "timeout", "generating"]);
 const pendingAll = tasks.filter((task) => task.status === "pending" || (args.resume && !task.exists && resumeStatuses.has(task.status)));
-const pending = pendingAll.slice(0, maxAssets);
-const deferred = pendingAll.slice(maxAssets);
+// dry-run 只配置节点、不提交付费生成，因此不受单次生成上限约束；
+// 否则 Computer Use 模式每轮只能配置 1 个节点，计划永远不完整。
+const pending = dryRun ? pendingAll : pendingAll.slice(0, maxAssets);
+const deferred = dryRun ? [] : pendingAll.slice(maxAssets);
 
 // 生成前必须明确“有没有用户参考图”。没给又没显式声明“没有”，
 // 直接按纯文生图跑，就是过去角色造型漂移的根源。
@@ -1119,42 +1124,6 @@ async function waitGeneration(nodeId) {
   return { ok: false, status: null };
 }
 
-/**
- * 宫格图不能直接当场景参考：把每个格子裁成独立图片，
- * 首帧按 scene_id 取对应单格，避免把整张分格排版带进画面。
- */
-function cropSceneGrid({ gridFile, locations, cols, rows }) {
-  const ffmpeg = findFfmpeg();
-  const outDir = path.join(project, "05_assets/locations");
-  ensureDir(outDir);
-  const cells = [];
-  if (locations.length === 1) {
-    const out = path.join(outDir, `${locations[0].id}_v01.png`);
-    fs.copyFileSync(gridFile, out);
-    return [{ id: locations[0].id, name: locations[0].name, file: `05_assets/locations/${locations[0].id}_v01.png` }];
-  }
-  for (const [index, location] of locations.entries()) {
-    if (index >= cols * rows) break;
-    const col = index % cols;
-    const row = Math.floor(index / cols);
-    const out = path.join(outDir, `${location.id}_v01.png`);
-    const cellW = `iw/${cols}`;
-    const cellH = `ih/${rows}`;
-    run(ffmpeg, [
-      "-y",
-      "-i",
-      gridFile,
-      "-vf",
-      `crop=${cellW}:${cellH}:${col}*${cellW}:${row}*${cellH}`,
-      "-frames:v",
-      "1",
-      out,
-    ]);
-    cells.push({ id: location.id, name: location.name, file: `05_assets/locations/${location.id}_v01.png` });
-  }
-  return cells;
-}
-
 let modelChoice = null;
 let okCount = 0;
 let skipCount = 0;
@@ -1299,6 +1268,7 @@ async function collectGenerated(task, nodeId, modelChoice) {
   if (task.asset_type === "sceneGrid" && Array.isArray(task.masters) && task.masters.length) {
     try {
       const cells = cropSceneGrid({
+        project,
         gridFile: outAbs,
         locations: task.masters,
         cols: GRID_PRESETS[task.grid].cols,
@@ -1600,77 +1570,5 @@ if (allowPaid && args["budget-note"]) {
 
 /** 把已生成并存在的资产写回 asset-manifest.json，保留人工已有条目。 */
 function syncManifest() {
-  const manifest = readJson(manifestFile, { characters: [], locations: [], props: [] });
-  for (const key of ["characters", "locations", "props"]) {
-    if (!Array.isArray(manifest[key])) manifest[key] = [];
-  }
-  const matches = (item, id, aliases) =>
-    [item?.id, item?.name, item?.character_id, item?.location_id, item?.prop_id]
-      .filter(Boolean)
-      .some((value) => value === id || aliases.includes(value));
-  const upsert = (list, id, aliases, patch) => {
-    const index = list.findIndex((item) => matches(item, id, aliases));
-    if (index >= 0) {
-      const current = list[index];
-      const merged = [...new Set([...(current.aliases || []), current.name, ...aliases])].filter(
-        (value) => value && value !== id,
-      );
-      list[index] = { ...current, id, ...patch, ...(merged.length ? { aliases: merged } : {}) };
-      // 旧清单可能同时存在“中文名条目”和“新 ID 条目”，合并成一个，
-      // 否则首帧解析会优先命中没有 master 的旧条目。
-      const names = new Set([id, ...aliases, current.name].filter(Boolean));
-      const duplicates = list
-        .map((item, i) => ({ item, i }))
-        .filter(({ item, i }) => i !== index && item?.name && names.has(item.name))
-        .map(({ i }) => i)
-        .sort((a, b) => b - a);
-      for (const i of duplicates) list.splice(i, 1);
-    } else {
-      list.push({ id, ...(aliases.length ? { aliases } : {}), ...patch });
-    }
-  };
-  for (const task of tasks) {
-    if (!task.file || !fs.existsSync(path.resolve(project, task.file))) continue;
-    if (task.asset_type === "character") {
-      upsert(manifest.characters, task.id, task.aliases || [], {
-        name: task.name,
-        sheet: task.file,
-        ...(task.board ? { board: task.board } : {}),
-        ...(fs.existsSync(path.resolve(project, `05_assets/characters/${task.id}_master_v01.png`))
-          ? { master: `05_assets/characters/${task.id}_master_v01.png` }
-          : {}),
-      });
-    } else if (task.asset_type === "prop") {
-      upsert(manifest.props, task.id, task.aliases || [], {
-        name: task.name,
-        sheet: task.file,
-        ...(fs.existsSync(path.resolve(project, `05_assets/props/${task.id}_master_v01.png`))
-          ? { master: `05_assets/props/${task.id}_master_v01.png` }
-          : {}),
-      });
-    } else if (task.asset_type === "master" && task.subject_type === "character") {
-      upsert(manifest.characters, task.id, [], { name: task.name, master: task.file });
-    } else if (task.asset_type === "master" && task.subject_type === "prop") {
-      upsert(manifest.props, task.id, [], { name: task.name, master: task.file });
-    } else if (task.asset_type === "master" && task.subject_type === "location") {
-      upsert(manifest.locations, task.id, [], { name: task.name, master: task.file });
-    } else if (task.asset_type === "sceneGrid") {
-      for (const master of task.masters || []) {
-        const cell = (task.cropped_cells || []).find((item) => item.id === master.id);
-        const masterFile = `05_assets/locations/${master.id}_master_v01.png`;
-        upsert(manifest.locations, master.id, [], {
-          name: master.name,
-          grid: task.file,
-          cells: task.cells,
-          ...(cell ? { image: cell.file } : {}),
-          ...(fs.existsSync(path.resolve(project, masterFile)) ? { master: masterFile } : {}),
-        });
-      }
-    } else if (task.asset_type === "poster") {
-      manifest.poster = task.file;
-    }
-  }
-  ensureDir(path.dirname(manifestFile));
-  fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-  if (!quiet) console.log(`资产清单已更新：${path.relative(project, manifestFile)}`);
+  syncAssetManifest({ project, tasks, quiet });
 }

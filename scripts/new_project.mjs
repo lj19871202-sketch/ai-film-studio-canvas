@@ -67,6 +67,11 @@ const canvasWorkspace = String(
     (canvasProvider === "toonflow" ? "toonflow" : "canvas"),
 );
 const canvasBoard = String(args["canvas-board"] || registeredCanvas?.board || existingProject?.canvas?.board || "ai-film-studio-canvas");
+const canvasGeneration = String(
+  registeredCanvas?.generation_submit ||
+    existingProject?.canvas?.generation_submit ||
+    "mcp",
+).trim();
 const canvasMcp = registeredCanvas?.mcp && Object.keys(registeredCanvas.mcp).length ? registeredCanvas.mcp : null;
 const canvasExplicit =
   args["canvas-provider"] !== undefined ||
@@ -625,6 +630,7 @@ const project = {
     provider: canvasProvider,
     workspace: canvasWorkspace,
     board: canvasBoard,
+    generation_submit: canvasGeneration,
     ...(canvasMcp ? { mcp: canvasMcp } : {}),
   },
   model_source: null,
@@ -742,6 +748,7 @@ if (registeredCanvas || canvasExplicit || !fs.existsSync(selectionFile)) {
     provider: canvasProvider,
     workspace: canvasWorkspace,
     board: canvasBoard,
+    generation_submit: canvasGeneration,
     ...(canvasMcp ? { mcp: canvasMcp } : {}),
     source: registeredCanvas ? "registry" : canvasExplicit ? "explicit" : "default",
     selected_at: now,

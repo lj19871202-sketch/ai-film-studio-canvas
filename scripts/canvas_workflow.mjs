@@ -11,6 +11,10 @@ import { canvasConfigOf } from "./lib/canvas-provider.mjs";
 import { probeCanvasContract } from "./lib/canvas-mcp.mjs";
 import { writeHandoff } from "./lib/handoff.mjs";
 import {
+  readUiPlan,
+  reconcileUiGeneration,
+} from "./lib/ui-generation.mjs";
+import {
   createJob,
   guardActiveJob,
   isProcessAlive,
@@ -45,6 +49,8 @@ if (args.help || !args.project) {
 canvas/assets/frames/videos/render/review/publish 在 Codex 对话中必须用 --detach；
 前台等待超过 SSE 空闲阈值会断开，只有真实终端排障才加 --foreground。
 --job-status 只读批次摘要；--job-resume 先查未完成任务，再决定是否重提。
+generation_submit=computer-use 时，assets/frames/videos 只配置并停在 awaiting_ui；
+按 ui_generation.mjs 完成付费授权、界面提交与回填后再重跑本阶段。
 --prepare 依次执行画布至首帧，--deliver 依次执行渲染至发布，不绕过依赖。`);
   process.exit(args.project ? 0 : 1);
 }
@@ -280,6 +286,7 @@ if (runtime) {
 
 const configFile = "00_producer/project.json";
 const config = readJson(path.join(project, configFile), {});
+const uiGenerationMode = canvasConfigOf(project).generationSubmit === "computer-use";
 const paidArgs = args["allow-paid"] ? ["--allow-paid", "--budget-note", String(args["budget-note"] || "用户已确认本批生成")] : [];
 if (paidArgs.length && config.budget?.paid_allowed !== true) {
   console.error("当前项目未授权付费；请先通过 new_project.mjs --brief 确认 budget。");
@@ -359,6 +366,7 @@ function buildSummary(stageId, stageState, error) {
   const status = frameConfig ? "configured" : error ? "failed"
     : stageState?.status === "passed" ? "passed"
       : stageState?.status === "awaiting_approval" ? "awaiting_approval"
+        : stageState?.status === "awaiting_ui" ? "awaiting_ui"
         : "failed";
   const anomalies = counts?.anomalies || frames?.anomalies || [];
   if (error) anomalies.unshift({ id: "stage", kind: "error", message: error.message });
@@ -371,6 +379,8 @@ function buildSummary(stageId, stageState, error) {
       ? `首帧配置已完成；取得明确付费授权后重跑：node scripts/canvas_workflow.mjs --project <项目> --stage ${stageId} --detach --allow-paid --budget-note "<首帧批次与额度>"`
     : status === "awaiting_approval"
       ? `人工确认：node scripts/canvas_workflow.mjs --project <项目> --approve ${stageId} --note "<依据>"`
+      : status === "awaiting_ui"
+        ? `Computer Use：核对 00_producer/ui-generation-plan.json；取得用户授权后运行 ui_generation.mjs --begin --stage ${stageId} --allow-paid --from-user --budget-note "<额度>"，按计划点击并逐项 --mark --evidence；完成后运行 ui_generation.mjs --reconcile --stage ${stageId}，再重跑本阶段。`
       : stageId === "assets"
         ? `继续：node scripts/canvas_workflow.mjs --project <项目> --job-resume ${activeJob?.batch_id || "<批次ID>"}`
         : `重跑：node scripts/canvas_workflow.mjs --project <项目> --stage ${stageId}`;
@@ -468,6 +478,44 @@ async function execute(id) {
     }
     if (id === "assets") {
       if (["A", "B"].includes(config.channels?.route)) {
+        if (uiGenerationMode) {
+          const existingPlan = readUiPlan(project);
+          if (existingPlan?.stage === "assets") {
+            jobPhase("assets:ui-reconcile");
+            const reconciled = await reconcileUiGeneration({ project, stage: "assets", skillDir });
+            if (reconciled.pending > 0 || reconciled.failed > 0) {
+              workflow.finish(id, "awaiting_ui", {
+                evidence: "00_producer/ui-generation-plan.json",
+                reason: `Computer Use 提交未完成：待完成 ${reconciled.pending}，失败 ${reconciled.failed}。按计划提交后重新回填。`,
+                ui: reconciled,
+              });
+              return;
+            }
+          } else {
+            jobPhase("assets:ui-configure");
+            const assetArgs = [
+              "--concurrency", "3", "--dry-run", "--keep-nodes",
+              ...(args["max-assets"] ? ["--max-assets", String(args["max-assets"])] : []),
+              ...(args.timeout ? ["--timeout", String(args.timeout)] : []),
+              ...(args["image-model"] ? ["--image-model", String(args["image-model"])] : []),
+            ];
+            await runtime.run("gen_assets.mjs", ["--project", project, "--type", "master", ...assetArgs]);
+            await runtime.run("gen_assets.mjs", ["--project", project, "--type", "character,prop,sceneGrid", ...assetArgs]);
+            jobPhase("assets:ui-plan");
+            await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "assets"]);
+            const plan = readUiPlan(project);
+            if (!plan?.tasks?.length) {
+              console.log("资产已齐全，无需 Computer Use 提交。");
+            } else {
+            workflow.finish(id, "awaiting_ui", {
+              evidence: "00_producer/ui-generation-plan.json",
+              reason: `已配置 ${plan?.tasks?.length || 0} 个资产节点，等待 Computer Use 在画布界面提交生成。`,
+            });
+            return;
+            }
+          }
+        }
+        if (!uiGenerationMode) {
         const tasks = readJson(tasksFile, {});
         const unfinished = (tasks.tasks || []).filter((task) => !["exists", "generated", "skipped"].includes(task.status)).map((task) => ({ id: task.id, type: task.asset_type, status: task.status, output: task.output || task.file || null }));
         const recovery = args["resume-assets"] && unfinished.length && unfinished.every((task) => task.type !== "master");
@@ -493,6 +541,7 @@ async function execute(id) {
           const record = { version: 1, recovered_at: new Date().toISOString(), previous_started_at: previous.started_at, previous_error: previous.error, unfinished, note: "只恢复流程，不重试付费任务；补充板未完成，资产仍须人工看图验收。" };
           fs.writeFileSync(path.join(project, "00_producer/asset-recovery.json"), `${JSON.stringify(record, null, 2)}\n`);
         }
+        }
       }
       jobPhase("assets:inventory");
       try {
@@ -506,6 +555,44 @@ async function execute(id) {
     }
     if (id === "frames") {
       if (["A", "B"].includes(config.channels?.route)) {
+        if (uiGenerationMode) {
+          const existingPlan = readUiPlan(project);
+          if (existingPlan?.stage === "frames") {
+            jobPhase("frames:ui-reconcile");
+            const reconciled = await reconcileUiGeneration({ project, stage: "frames", skillDir });
+            if (reconciled.pending > 0 || reconciled.failed > 0) {
+              workflow.finish(id, "awaiting_ui", {
+                evidence: "00_producer/ui-generation-plan.json",
+                reason: `Computer Use 首帧提交未完成：待完成 ${reconciled.pending}，失败 ${reconciled.failed}。`,
+                ui: reconciled,
+              });
+              return;
+            }
+          } else {
+            jobPhase("frames:ui-configure");
+            await runtime.run("toonflow_bridge.mjs", [
+              "--project", project,
+              "--frames-only",
+              "--keep-frame-nodes",
+              ...(args.shots ? ["--shots", String(args.shots)] : []),
+              ...(args["max-shots"] ? ["--max-shots", String(args["max-shots"])] : []),
+              ...(args["force-frames"] ? ["--force-frames"] : []),
+            ]);
+            jobPhase("frames:ui-plan");
+            await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "frames"]);
+            const plan = readUiPlan(project);
+            if (!plan?.tasks?.length) {
+              console.log("首帧已齐全，无需 Computer Use 提交。");
+            } else {
+            workflow.finish(id, "awaiting_ui", {
+              evidence: "00_producer/ui-generation-plan.json",
+              reason: `已配置 ${plan?.tasks?.length || 0} 个首帧节点，等待 Computer Use 在画布界面提交生成。`,
+            });
+            return;
+            }
+          }
+        }
+        if (!uiGenerationMode) {
         jobPhase("frames:generate");
         await runtime.run("toonflow_bridge.mjs", [
           "--project", project,
@@ -533,6 +620,7 @@ async function execute(id) {
           workflow.finish(id, "failed", { evidence: "00_producer/frame-config.json", configuration_pending: true, error: `首帧配置完成，待生成 ${pendingFrames.length} 张；尚未生成联系表，不能验收。` });
           return;
         }
+        }
         jobPhase("frames:sheets");
         await runtime.run("make_review_sheets.mjs", ["--project", project, "--input", "05_assets/frames", "--out", "05_assets/review/ai"]);
         jobPhase("frames:audit");
@@ -558,11 +646,44 @@ async function execute(id) {
     }
     if (id === "videos") {
       if (config.channels?.route === "A") {
-        if (!args["allow-paid"]) throw Object.assign(new Error("视频生成须单独授权：重跑本阶段并传 --allow-paid --budget-note。"), { code: 2 });
-        jobPhase("videos:tasks");
-        await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
-        jobPhase("videos:generate");
-        await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...paidArgs]);
+        if (uiGenerationMode) {
+          const existingPlan = readUiPlan(project);
+          if (existingPlan?.stage === "videos") {
+            jobPhase("videos:ui-reconcile");
+            const reconciled = await reconcileUiGeneration({ project, stage: "videos", skillDir });
+            if (reconciled.pending > 0 || reconciled.failed > 0) {
+              workflow.finish(id, "awaiting_ui", {
+                evidence: "00_producer/ui-generation-plan.json",
+                reason: `Computer Use 视频提交未完成：待完成 ${reconciled.pending}，失败 ${reconciled.failed}。`,
+                ui: reconciled,
+              });
+              return;
+            }
+          } else {
+            jobPhase("videos:ui-configure");
+            await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
+            await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1"]);
+            jobPhase("videos:ui-plan");
+            await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "videos"]);
+            const plan = readUiPlan(project);
+            if (!plan?.tasks?.length) {
+              console.log("视频片段已齐全，无需 Computer Use 提交。");
+            } else {
+            workflow.finish(id, "awaiting_ui", {
+              evidence: "00_producer/ui-generation-plan.json",
+              reason: `已配置 ${plan?.tasks?.length || 0} 个视频节点，等待 Computer Use 在画布界面提交生成。`,
+            });
+            return;
+            }
+          }
+        }
+        if (!uiGenerationMode) {
+          if (!args["allow-paid"]) throw Object.assign(new Error("视频生成须单独授权：重跑本阶段并传 --allow-paid --budget-note。"), { code: 2 });
+          jobPhase("videos:tasks");
+          await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
+          jobPhase("videos:generate");
+          await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...paidArgs]);
+        }
       } else if (config.channels?.route === "B") {
         if (stageProblems(project, id).length) await runtime.run("auto_film.mjs", ["--project", project, "--b-sample", "--no-derivatives"]);
       } else await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);

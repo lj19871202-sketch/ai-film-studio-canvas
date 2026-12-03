@@ -58,7 +58,8 @@
   "canvas": {
     "provider": "toonflow",
     "workspace": "toonflow",
-    "board": "ai-film-studio-canvas"
+    "board": "ai-film-studio-canvas",
+    "generation_submit": "mcp"
   },
   "model_source": null,
   "toonflow": {

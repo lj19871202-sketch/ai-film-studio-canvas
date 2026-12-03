@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "./lib/ffmpeg.mjs";
+import {
+  beginUiGeneration,
+  buildUiPlan,
+  markUiTask,
+  readUiPlan,
+  reconcileUiGeneration,
+  uiPlanProblems,
+} from "./lib/ui-generation.mjs";
+
+const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const args = parseArgs(process.argv.slice(2));
+if (args.help) {
+  console.log(`用法：node scripts/ui_generation.mjs --project <项目> <命令>
+
+适用于画布 MCP 只能建节点/配提示词、不能在 MCP 内提交生成的画布。
+提交由 Computer Use 在画布界面点击，脚本只负责计划、授权留痕和结果回填。
+
+  --plan --stage assets|frames|videos   扫描已配置节点，生成界面提交计划
+  --begin --stage <阶段> --allow-paid --from-user --budget-note "<说明>"
+                                        登记本轮界面提交的用户付费授权
+  --mark <任务ID> --status submitted|succeeded|failed --evidence <截图> [--note <说明>]
+                                        记录 Computer Use 提交/结果证据
+  --reconcile [--stage <阶段>]          从画布节点回填已完成的媒体并更新台账
+  --status                              只读查看计划进度
+
+计划文件：00_producer/ui-generation-plan.json
+授权文件：00_producer/ui-generation-approval.json
+没有授权时 --mark submitted/succeeded 会被拒绝；submitted/succeeded 必须带项目内截图，失败记录可以先写。`);
+  process.exit(0);
+}
+
+const project = path.resolve(String(args.project || ""));
+if (!args.project) {
+  console.error("必须指定 --project <项目目录>");
+  process.exit(1);
+}
+
+function printStatus(plan) {
+  if (!plan) {
+    console.log("还没有 Computer Use 生成计划。");
+    return;
+  }
+  const count = (status) => (plan.tasks || []).filter((task) => task.status === status).length;
+  console.log(`计划阶段：${plan.stage}  画布：${plan.canvas?.provider}/${plan.canvas?.board}`);
+  console.log(`总数 ${(plan.tasks || []).length}；待提交 ${count("pending_ui_submit")}；已提交 ${count("submitted")}；成功 ${count("succeeded")}；失败 ${count("failed")}；已回填 ${count("reconciled")}`);
+  for (const task of plan.tasks || []) {
+    console.log(`- ${task.id} [${task.status}] ${task.label} → ${task.expected_output}`);
+  }
+}
+
+try {
+  if (args.plan) {
+    const stage = String(args.stage || "").trim();
+    if (!stage) throw new Error("--plan 需要 --stage assets|frames|videos");
+    const plan = await buildUiPlan({ project, stage, skillDir });
+    if (args.json) console.log(JSON.stringify(plan, null, 2));
+    else {
+      console.log(`已生成 Computer Use 计划：${plan.tasks.length} 个节点。`);
+      console.log("下一步：核对节点后取得用户付费授权，再运行 --begin --allow-paid --from-user --budget-note \"<额度>\"。");
+      for (const task of plan.tasks) console.log(`- ${task.id} ${task.label} (${task.node_id}) → ${task.expected_output}`);
+    }
+  } else if (args.begin) {
+    if (!args["allow-paid"]) throw new Error("--begin 需要 --allow-paid，表示用户已授权本轮界面提交计费。");
+    const approval = beginUiGeneration({
+      project,
+      stage: args.stage ? String(args.stage) : "",
+      budgetNote: args["budget-note"],
+      fromUser: Boolean(args["from-user"]),
+    });
+    console.log(args.json ? JSON.stringify(approval, null, 2) : `已登记界面提交授权：${approval.budget_note}`);
+  } else if (args.mark) {
+    const status = String(args.status || "").trim();
+    const task = markUiTask({
+      project,
+      id: String(args.mark),
+      status,
+      note: args.note ? String(args.note) : "",
+      evidence: args.evidence ? String(args.evidence) : "",
+    });
+    console.log(args.json ? JSON.stringify(task, null, 2) : `已记录 ${task.id} → ${task.status}`);
+  } else if (args.reconcile) {
+    const result = await reconcileUiGeneration({
+      project,
+      stage: args.stage ? String(args.stage) : "",
+      skillDir,
+    });
+    if (args.json) console.log(JSON.stringify(result, null, 2));
+    else console.log(`回填完成：就绪 ${result.ready}/${result.total}，待完成 ${result.pending}，失败 ${result.failed}。`);
+    if (result.pending > 0 || result.failed > 0) process.exitCode = 3;
+  } else {
+    const plan = readUiPlan(project);
+    if (args.json) console.log(JSON.stringify({ plan, problems: uiPlanProblems(plan) }, null, 2));
+    else printStatus(plan);
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exit(2);
+}

@@ -181,6 +181,15 @@ node scripts/preflight_environment.mjs --project <项目> --report <报告.json>
 | `limited` | 工具不足且没有草稿能力 | 不能作为画布或模型源 |
 | `unreachable` | 无法连接 | 先修配置或启动服务 |
 
+结构完整不等于能提交生成。`canvas.generation_submit` 单独声明提交方式：
+
+| 取值 | 判定 | 用途 |
+| --- | --- | --- |
+| `mcp` | 默认；`node:generateImage` / `node:generateVideo` 可提交 | MCP 直接生成 |
+| `computer-use` | MCP 只建节点/配提示词，界面按钮提交 | 用 Computer Use 点击生成并回填 |
+
+`nodeToolMode: "tool"` 时，契约探测会检查独立的生成工具；缺少生成工具时提示改用 `computer-use`。`nodeToolMode: "subcommand"` 无法从 `tools/list` 看到子命令，需按实际能力显式声明。Computer Use 流程、授权和回填命令见 [canvas-computer-use](canvas-computer-use.md)。
+
 完整画布至少需要：
 
 ```text

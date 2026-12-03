@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { createClient as createToonflowClient } from "./toonflow-mcp.mjs";
 import {
   canvasConfigOf,
+  MEDIA_NODE_TOOLS,
   mcpTokenOf,
   providerNodeToolName,
   providerToolName,
@@ -405,23 +406,43 @@ export function classifyCanvasTools(tools = [], canvasConfig = {}) {
     required.push(...REQUIRED_NODE_TOOLS.map((name) => providerNodeToolName(canvasConfig, name)));
   }
   const missing = required.filter((name) => !names.has(name));
-  if (!missing.length) return { role: "full", missing: [], tools: [...names] };
-  if (names.has("list_models") && names.has("prepare_creation")) {
-    return { role: "draft", missing, tools: [...names] };
+  const declared = String(canvasConfig.generationSubmit || canvasConfig.generation_submit || "").trim();
+  let generation = "unknown";
+  let generationMissing = [];
+  if (declared === "computer-use") {
+    generation = "ui";
+  } else if (canvasConfig.nodeToolMode === "tool") {
+    generationMissing = MEDIA_NODE_TOOLS.map((name) => providerNodeToolName(canvasConfig, name))
+      .filter((name) => !names.has(name));
+    generation = generationMissing.length ? "ui" : "mcp";
+  } else if (declared === "mcp") {
+    generation = "mcp";
   }
-  if (names.has("list_models")) return { role: "catalog", missing, tools: [...names] };
-  return { role: "limited", missing, tools: [...names] };
+  const generationInfo = {
+    generation,
+    generationMissing,
+    generationSubmit: declared || (generation === "ui" ? "computer-use" : generation === "mcp" ? "mcp" : "unknown"),
+  };
+  if (!missing.length) return { role: "full", missing: [], tools: [...names], ...generationInfo };
+  if (names.has("list_models") && names.has("prepare_creation")) {
+    return { role: "draft", missing, tools: [...names], ...generationInfo };
+  }
+  if (names.has("list_models")) return { role: "catalog", missing, tools: [...names], ...generationInfo };
+  return { role: "limited", missing, tools: [...names], ...generationInfo };
 }
 
 export async function probeCanvasContract(canvasConfig) {
   if (!canvasConfig || canvasConfig.provider === "toonflow") {
-    return { role: "full", missing: [], builtin: true };
+    return { role: "full", missing: [], builtin: true, generation: "mcp", generationMissing: [], generationSubmit: "mcp" };
   }
   const mcp = canvasConfig.mcp || {};
   if (!mcp.url && !mcp.command) {
     return {
       role: "unconfigured",
       missing: REQUIRED_CANVAS_TOOLS.map((name) => providerToolName(canvasConfig, name)),
+      generation: "unknown",
+      generationMissing: [],
+      generationSubmit: "unknown",
       error: "未配置 MCP 地址或启动命令",
     };
   }
@@ -432,6 +453,7 @@ export async function probeCanvasContract(canvasConfig) {
     args: mcp.args || null,
     tools: canvasConfig.tools || null,
     nodeToolMode: canvasConfig.nodeToolMode || null,
+    generationSubmit: canvasConfig.generationSubmit || null,
   });
   if (contractCache.has(key)) return contractCache.get(key);
   const client = new GenericMcpCanvas({
@@ -450,7 +472,7 @@ export async function probeCanvasContract(canvasConfig) {
     contractCache.set(key, result);
     return result;
   } catch (error) {
-    return { role: "unreachable", missing: [], error: error.message };
+    return { role: "unreachable", missing: [], generation: "unknown", generationMissing: [], generationSubmit: "unknown", error: error.message };
   } finally {
     await client.close();
   }

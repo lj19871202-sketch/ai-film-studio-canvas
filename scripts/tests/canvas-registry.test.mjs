@@ -282,11 +282,14 @@ try {
     "board-codex",
     "--codex-server",
     "mock-codex",
+    "--generation-submit",
+    "computer-use",
   ]);
   assert.equal(codexAdded.status, 0, `${codexAdded.stdout}\n${codexAdded.stderr}`);
   const codexEntry = readRegistry().canvases.find((item) => item.id === "codex-canvas");
   assert.equal(codexEntry.mcp.server, "mock-codex");
   assert.equal(codexEntry.role, "canvas");
+  assert.equal(codexEntry.generation_submit, "computer-use");
   assert.equal(codexEntry.mcp.url, undefined);
   assert.equal(JSON.stringify(codexEntry).includes("test-token"), false);
 

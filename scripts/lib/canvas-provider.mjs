@@ -35,6 +35,11 @@ export const MEDIA_NODE_TOOLS = [
   "node:generateVideo",
 ];
 
+// 生成提交方式：
+// - mcp：由 MCP 的 node:generateImage / node:generateVideo 提交；
+// - computer-use：MCP 只负责建节点和配置，提交由 Computer Use 在画布界面点击。
+export const GENERATION_SUBMIT_MODES = ["mcp", "computer-use"];
+
 const SECRET_KEY_PATTERN =
   /(^|[-_.])(token|secret|password|passwd|credential|authorization|auth[-_]?token|access[-_]?token|api[-_]?key|apikey|cookie)([-_.]|$)/i;
 const SECRET_VALUE_PATTERN =
@@ -212,6 +217,15 @@ export function canvasConfigOf(project) {
     nodeToolMode: String(own.nodeToolMode || base.nodeToolMode || "subcommand"),
     envelope: String(own.envelope || base.envelope || (provider === "toonflow" ? "toonflow" : "direct")),
     targetMode: String(own.targetMode || base.targetMode || (provider === "toonflow" ? "toonflow" : "flat")),
+    generationSubmit: String(
+      own.generation_submit ||
+        own.generationSubmit ||
+        base.generation_submit ||
+        base.generationSubmit ||
+        own.capabilities?.generation_submit ||
+        base.capabilities?.generation_submit ||
+        "mcp",
+    ),
     requiresProjectOpen: own.requiresProjectOpen ?? base.requiresProjectOpen ?? provider === "toonflow",
     capabilities: { ...(base.capabilities || {}), ...(own.capabilities || {}) },
   };
@@ -250,6 +264,7 @@ export function describeCanvasProvider(project) {
     server: safeMcp.server || null,
     transport: String(safeMcp.transport || "http"),
     endpoint: safeMcp.url || safeMcp.command || null,
+    generation_submit: canvas.generationSubmit,
     capabilities: canvas.capabilities,
   };
 }

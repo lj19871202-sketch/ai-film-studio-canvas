@@ -73,6 +73,7 @@ try {
   const config = canvasConfigOf(root);
   assert.equal(config.provider, "mock-canvas");
   assert.equal(config.board, "ai-film-studio-canvas");
+  assert.equal(config.generationSubmit, "mcp");
   const client = createCanvasClient({ project: root });
   assert.ok(client instanceof GenericMcpCanvas);
   const target = await client.ensureProject(path.join(root, "canvas"));
