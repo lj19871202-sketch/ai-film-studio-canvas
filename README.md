@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.8.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.8.1-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-40%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -94,8 +94,8 @@ flowchart TB
 把整个 `ai-film-studio-canvas/` 复制到 Codex 技能目录，或保留在任意独立目录用绝对路径运行：
 
 ```powershell
-$s = "D:\codex多媒体\.codex\skills\ai-film-studio-canvas\scripts"
-$p = "D:\codex多媒体\outputs\片名"
+$s = "<SKILL_DIR>\scripts"
+$p = "<PROJECT_DIR>"
 ```
 
 ### 2. 选择画布
@@ -211,6 +211,15 @@ node:setText / node:getConfig / node:setConfig / node:setPrompt
 
 完整契约、工具映射和示例见 [references/canvas-providers.md](references/canvas-providers.md)。
 
+## 安全与隐私
+
+- 仓库和脚本不硬编码任何 API Key、token 或私钥；语音与画布鉴权只从环境变量或本机 Codex 配置读取。
+- 画布 HTTP 鉴权使用 `mcp.tokenEnv` 保存环境变量名。注册表、`project.json` 和 `canvas-selection.json` 发现明文 `token`、`Authorization`、API Key 或同类凭据时会被脱敏；预检和画布阶段会直接阻断，要求迁移到环境变量。
+- stdio 画布会启动本地命令。只有确认画布来源可信后，才能设置 `canvas.mcp.allowCommand: true`（或用 `canvas_registry.mjs --add --allow-stdio-command` 显式授权）；未授权时不会执行命令。
+- 只接入可信的 MCP 服务。不要把 `~/.codex/config.toml`、`~/.codex/canvas-providers.json`、含凭据的项目目录或生成日志提交到公开仓库。
+- 媒体默认只在本机和已配置的画布/模型服务之间传路径，不写入 Base64，也不向其他端点上报项目内容。
+- 公开分发或商用前请阅读 [LICENSE](LICENSE)，并自行确认所用模型、素材、肖像与音乐授权。
+
 ## 设计原则
 
 ### 1. 不以文件存在代替阶段完成
@@ -291,7 +300,7 @@ node $s/verify_deployment.mjs --report "$p\00_producer\deployment.json" --live
 
 ## 许可证
 
-当前仓库未附带 `LICENSE` 文件，默认不授予额外开源许可。若计划公开分发或商用，请先补充明确的许可证。
+本项目使用 [MIT License](LICENSE)。第三方模型、画布工具、素材和字体仍受各自许可证约束。
 
 ## 贡献
 

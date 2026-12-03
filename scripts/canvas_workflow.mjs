@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./lib/workflow-state.mjs";
-import { canvasSelectionProblems } from "./lib/canvas-registry.mjs";
+import { canvasCredentialProblems, canvasSelectionProblems } from "./lib/canvas-registry.mjs";
 import { writeHandoff } from "./lib/handoff.mjs";
 import {
   createJob,
@@ -53,7 +53,7 @@ const CANVAS_STAGES = new Set(["canvas", "assets", "frames", "videos", "render",
 
 function assertCanvasSelection(stage) {
   if (!CANVAS_STAGES.has(stage)) return;
-  const problems = canvasSelectionProblems(project);
+  const problems = [...canvasSelectionProblems(project), ...canvasCredentialProblems(project)];
   if (problems.length) {
     console.error(`画布启动闸门未通过：\n${problems.join("\n")}`);
     process.exit(2);
@@ -215,7 +215,7 @@ const planned = activeJob ? [activeJob.stage]
       : args.deliver ? ["render", "review", "publish"]
         : [workflow.inspect().next].filter(Boolean);
 if (args.check) {
-  console.log(JSON.stringify({ project, canvas_selection_problems: canvasSelectionProblems(project), ...workflow.inspect() }, null, 2));
+  console.log(JSON.stringify({ project, canvas_selection_problems: canvasSelectionProblems(project), canvas_credential_problems: canvasCredentialProblems(project), ...workflow.inspect() }, null, 2));
   process.exit(0);
 }
 if (args.approve) {

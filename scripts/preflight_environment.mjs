@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { discoverMediaBinaries, fromPath, parseArgs, run, toonflowDataRoots } from "./lib/ffmpeg.mjs";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import { canvasConfigOf, missingCanvasCapabilities } from "./lib/canvas-provider.mjs";
-import { canvasSelectionProblems } from "./lib/canvas-registry.mjs";
+import { canvasCredentialProblems, canvasSelectionProblems } from "./lib/canvas-registry.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = parseArgs(process.argv.slice(2));
@@ -34,6 +34,8 @@ const canvasConfig = canvasConfigOf(preflightProject);
 if (preflightProject) {
   const selectionProblems = canvasSelectionProblems(preflightProject);
   add("canvas-selection", selectionProblems.length ? "failed" : "passed", selectionProblems.length ? selectionProblems.join("；") : "已记录本次画布选择，且与项目绑定一致");
+  const credentialProblems = canvasCredentialProblems(preflightProject);
+  add("canvas-credentials", credentialProblems.length ? "failed" : "passed", credentialProblems.length ? credentialProblems.join("；") : "项目未持久化明文凭据");
 }
 const canvasCheckName = canvasConfig.provider === "toonflow" ? "toonflow-mcp" : `canvas-mcp:${canvasConfig.provider}`;
 if (canvasConfig.provider !== "toonflow") {

@@ -53,6 +53,12 @@ if (args["canvas-from-registry"] && !registeredCanvas) {
   console.error("registry 中还没有画布选择。先运行 canvas_registry.mjs --menu 并选择或添加画布。");
   process.exit(1);
 }
+if (registeredCanvas?.credential_warnings?.length) {
+  console.error(
+    `⚠ 注册表中的明文凭据已被忽略：${registeredCanvas.credential_warnings.join("、")}。` +
+      "请改用 tokenEnv 指向环境变量，否则画布鉴权会失败。",
+  );
+}
 const canvasProvider = String(args["canvas-provider"] || registeredCanvas?.provider || existingProject?.canvas?.provider || "toonflow");
 const canvasWorkspace = String(
   args["canvas-workspace"] ||

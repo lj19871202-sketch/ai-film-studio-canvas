@@ -94,6 +94,7 @@ try {
       board: "ai-film-studio-canvas",
       mcp: {
         transport: "stdio",
+        allowCommand: true,
         command: process.execPath,
         args: [path.join(here, "fixtures/mcp-stdio-canvas.mjs")],
       },
@@ -110,8 +111,29 @@ try {
   const stdioCanvases = await stdioClient.call("getCanvas", { include: ["canvases"] }, stdioTarget);
   assert.equal(stdioCanvases.canvases[0].id, "board-1");
   await stdioClient.close();
+
+  const blockedProject = path.join(root, "stdio-blocked");
+  fs.mkdirSync(path.join(blockedProject, "00_producer"), { recursive: true });
+  fs.writeFileSync(path.join(blockedProject, "00_producer/project.json"), JSON.stringify({
+    canvas: {
+      provider: "stdio-canvas",
+      workspace: "canvas",
+      board: "ai-film-studio-canvas",
+      mcp: {
+        transport: "stdio",
+        command: process.execPath,
+        args: [path.join(here, "fixtures/mcp-stdio-canvas.mjs")],
+      },
+    },
+  }, null, 2));
+  assert.throws(
+    () => createCanvasClient({ project: blockedProject }),
+    /未显式授权|allowCommand/,
+    "未显式授权的 stdio 命令必须被拒绝",
+  );
+
   await client.close();
-  console.log("canvas-provider：HTTP/stdio MCP 适配、工具映射与参数直传均通过");
+  console.log("canvas-provider：HTTP/stdio MCP 适配、工具映射、stdio 授权与参数直传均通过");
 } finally {
   server.close();
   fs.rmSync(root, { recursive: true, force: true });

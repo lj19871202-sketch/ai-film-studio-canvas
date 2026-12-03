@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { parseArgs } from "./lib/ffmpeg.mjs";
+import { plaintextCredentialPaths, sanitizeMcpConfig } from "./lib/canvas-provider.mjs";
 import {
   addCanvas,
   applySelection,
   currentSelection,
   listCandidates,
-  readRegistry,
   selectCanvas,
 } from "./lib/canvas-registry.mjs";
 
@@ -15,12 +15,13 @@ if (args.help) {
   console.log(`用法：
   node scripts/canvas_registry.mjs --menu [--json]
   node scripts/canvas_registry.mjs --select <ID或序号>
-  node scripts/canvas_registry.mjs --add --id <ID> --label <名称> --provider <提供商> --workspace <目录> --board <画布名> [--transport http|stdio] [--url <URL>|--command <命令> --args '<JSON数组>'] [--token-env <环境变量名>]
+  node scripts/canvas_registry.mjs --add --id <ID> --label <名称> --provider <提供商> --workspace <目录> --board <画布名> [--transport http|stdio] [--url <URL>|--command <命令> --args '<JSON数组>'] [--token-env <环境变量名>] [--allow-stdio-command]
   node scripts/canvas_registry.mjs --apply --project <项目目录> [--force]
 
 每次加载技能后先运行 --menu，把候选原样交给用户选择；用户选“添加新画布”时用 --add。
 注册表默认在 ~/.codex/canvas-registry.json，可用 AI_FILM_CANVAS_REGISTRY 覆盖。
-token 不写入注册表；只记录 tokenEnv 环境变量名。`);
+token 不写入注册表；只记录 tokenEnv 环境变量名。
+stdio 画布会启动本地命令，只有确认画布来源可信时才加 --allow-stdio-command。`);
   process.exit(0);
 }
 
@@ -58,6 +59,9 @@ function printMenu() {
       console.log(`    mcp=${item.mcp.url || item.mcp.command}`);
     }
     if (item.last_used_at) console.log(`    上次使用=${item.last_used_at} 次数=${item.use_count}`);
+    if (item.credential_warnings?.length) {
+      console.log(`    ⚠ 已忽略注册表中的明文凭据：${item.credential_warnings.join("、")}；请改用 tokenEnv。`);
+    }
   }
   console.log("\n[0] 添加新画布");
   console.log("\n选择序号或 ID 后运行：node scripts/canvas_registry.mjs --select <序号|ID>");
@@ -67,6 +71,12 @@ function printMenu() {
 try {
   if (args.select !== undefined) {
     const selected = selectCanvas(args.select);
+    if (selected.credential_warnings?.length) {
+      console.error(
+        `⚠ 注册表中的明文凭据已被移除：${selected.credential_warnings.join("、")}。` +
+          "请改用 --token-env 指向环境变量后重新添加该画布。",
+      );
+    }
     if (args.json) {
       console.log(JSON.stringify({ selected }, null, 2));
     } else {
@@ -74,14 +84,30 @@ try {
       console.log(`provider=${selected.provider} workspace=${selected.workspace} board=${selected.board}`);
     }
   } else if (args.add) {
+    const mcp = mcpFromArgs();
+    const usesStdio = String(mcp.transport || "") === "stdio" || Boolean(mcp.command);
+    if (usesStdio) {
+      if (!args["allow-stdio-command"]) {
+        throw new Error(
+          "新增 stdio 画布会启动本地命令，必须确认真实来源可信后显式加 --allow-stdio-command。",
+        );
+      }
+      mcp.allowCommand = true;
+    }
+    const warnings = plaintextCredentialPaths(mcp);
     const added = addCanvas({
       id: args.id,
       label: args.label,
       provider: args.provider,
       workspace: args.workspace,
       board: args.board,
-      mcp: mcpFromArgs(),
+      mcp,
     });
+    if (warnings.length) {
+      console.error(
+        `⚠ 已忽略明文凭据：${warnings.join("、")}。请改用 --token-env 指向环境变量。`,
+      );
+    }
     if (args.json) {
       console.log(JSON.stringify({ added }, null, 2));
     } else {
@@ -92,6 +118,12 @@ try {
     const project = path.resolve(String(args.project || ""));
     if (!args.project) throw new Error("--apply 需要 --project <项目目录>");
     const applied = applySelection(project, { force: Boolean(args.force) });
+    if (applied.credential_warnings?.length) {
+      console.error(
+        `⚠ 已从项目持久化配置中移除明文凭据：${applied.credential_warnings.join("、")}。` +
+          "请改用 tokenEnv，否则画布鉴权会失败。",
+      );
+    }
     if (args.json) {
       console.log(JSON.stringify({ applied }, null, 2));
     } else {
@@ -101,7 +133,14 @@ try {
   } else {
     if (args.json) {
       const { registry, candidates } = listCandidates();
-      console.log(JSON.stringify({ registry: readRegistry(), selection: currentSelection(), candidates: candidates.map(({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin }) => ({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin })) }, null, 2));
+      const registryView = {
+        ...registry,
+        canvases: registry.canvases.map((item) => ({
+          ...item,
+          mcp: sanitizeMcpConfig(item.mcp || {}).mcp,
+        })),
+      };
+      console.log(JSON.stringify({ registry: registryView, selection: currentSelection(), candidates: candidates.map(({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin, credential_warnings }) => ({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin, ...(credential_warnings?.length ? { credential_warnings } : {}) })) }, null, 2));
     } else {
       printMenu();
     }

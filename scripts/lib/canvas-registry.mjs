@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { canvasConfigOf, readProviderProfiles } from "./canvas-provider.mjs";
+import {
+  canvasConfigOf,
+  plaintextCredentialPaths,
+  readProviderProfiles,
+  sanitizeMcpConfig,
+} from "./canvas-provider.mjs";
 
 const BUILTIN_ID = "toonflow-default";
 
@@ -39,17 +44,6 @@ export function writeRegistry(registry) {
   return file;
 }
 
-function sanitizeMcp(mcp = {}) {
-  const clean = { ...mcp };
-  delete clean.token;
-  if (clean.headers && typeof clean.headers === "object") {
-    clean.headers = { ...clean.headers };
-    delete clean.headers.Authorization;
-    delete clean.headers.authorization;
-  }
-  return clean;
-}
-
 function builtinCandidate() {
   return {
     id: BUILTIN_ID,
@@ -71,14 +65,18 @@ export function listCandidates() {
   const registry = readRegistry();
   const byId = new Map(registry.canvases.map((item) => [item.id, item]));
   if (!byId.has(BUILTIN_ID)) byId.set(BUILTIN_ID, builtinCandidate());
-  const candidates = [...byId.values()].map((item, index) => ({
-    ...item,
-    label: item.label || profileLabel(item.provider),
-    mcp: sanitizeMcp(item.mcp || {}),
-    index: index + 1,
-    last_used_at: item.last_used_at || null,
-    use_count: Number(item.use_count || 0),
-  }));
+  const candidates = [...byId.values()].map((item, index) => {
+    const { mcp, removed } = sanitizeMcpConfig(item.mcp || {});
+    return {
+      ...item,
+      label: item.label || profileLabel(item.provider),
+      mcp,
+      ...(removed.length ? { credential_warnings: removed } : {}),
+      index: index + 1,
+      last_used_at: item.last_used_at || null,
+      use_count: Number(item.use_count || 0),
+    };
+  });
   candidates.sort((left, right) => {
     const leftTime = left.last_used_at ? Date.parse(left.last_used_at) : 0;
     const rightTime = right.last_used_at ? Date.parse(right.last_used_at) : 0;
@@ -104,7 +102,7 @@ export function addCanvas(entry) {
     provider: String(entry.provider || "toonflow").trim(),
     workspace: String(entry.workspace || "toonflow").trim(),
     board: String(entry.board || "ai-film-studio-canvas").trim(),
-    mcp: sanitizeMcp(entry.mcp || {}),
+    mcp: sanitizeMcpConfig(entry.mcp || {}).mcp,
     created_at: entry.created_at || new Date().toISOString(),
     last_used_at: entry.last_used_at || null,
     use_count: Number(entry.use_count || 0),
@@ -130,18 +128,48 @@ export function selectCanvas(idOrIndex) {
   };
   delete entry.index;
   delete entry.builtin;
+  delete entry.credential_warnings;
   const index = registry.canvases.findIndex((item) => item.id === entry.id);
   if (index >= 0) registry.canvases[index] = entry;
   else registry.canvases.push(entry);
   registry.selection = { id: entry.id, selected_at: now };
   writeRegistry(registry);
-  return entry;
+  const warnings = selected.credential_warnings || [];
+  return { ...entry, ...(warnings.length ? { credential_warnings: warnings } : {}) };
 }
 
 export function currentSelection() {
   const registry = readRegistry();
   if (!registry.selection?.id) return null;
-  return registry.canvases.find((item) => item.id === registry.selection.id) || null;
+  const item = registry.canvases.find((canvas) => canvas.id === registry.selection.id);
+  if (!item) return null;
+  const { mcp, removed } = sanitizeMcpConfig(item.mcp || {});
+  return {
+    ...item,
+    mcp,
+    ...(removed.length ? { credential_warnings: removed } : {}),
+  };
+}
+
+/**
+ * 检查项目里是否落盘了明文凭据。tokenEnv 只保存环境变量名，不算凭据。
+ */
+export function canvasCredentialProblems(project) {
+  if (!project) return [];
+  const problems = [];
+  const inspect = (label, mcp) => {
+    for (const item of plaintextCredentialPaths(mcp || {})) {
+      problems.push(
+        `${label} 存在明文凭据 ${item}。请改用 mcp.tokenEnv 指向环境变量，或把凭据放到本机提供商配置/环境变量中；不要写入项目文件。`,
+      );
+    }
+  };
+  const config = readJson(path.join(project, "00_producer/project.json"), null);
+  inspect("project.json 的 canvas.mcp", config?.canvas?.mcp);
+  inspect("project.json 的 toonflow.mcp", config?.toonflow?.mcp);
+  const record = readJson(path.join(project, "00_producer/canvas-selection.json"), null);
+  inspect("canvas-selection.json 的 mcp", record?.mcp);
+  return [...new Set(problems)];
 }
 
 /**
@@ -180,6 +208,8 @@ export function canvasSelectionProblems(project) {
 export function applySelection(project, { force = false } = {}) {
   const selection = currentSelection();
   if (!selection) throw new Error("还没有选择画布。先运行 canvas_registry.mjs --menu 并选择或添加画布。");
+  const { mcp: safeMcp, removed } = sanitizeMcpConfig(selection.mcp || {});
+  const credentialWarnings = [...new Set([...(selection.credential_warnings || []), ...removed])];
   const file = path.join(project, "00_producer/project.json");
   if (!fs.existsSync(file)) throw new Error(`找不到项目配置：${file}`);
   const config = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
@@ -216,7 +246,7 @@ export function applySelection(project, { force = false } = {}) {
       provider: selection.provider,
       workspace: selection.workspace,
       board: selection.board,
-      ...(selection.mcp && Object.keys(selection.mcp).length ? { mcp: selection.mcp } : {}),
+      ...(Object.keys(safeMcp).length ? { mcp: safeMcp } : {}),
     },
     toonflow: {
       ...(config.toonflow || {}),
@@ -226,10 +256,17 @@ export function applySelection(project, { force = false } = {}) {
   };
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf8");
   fs.mkdirSync(path.join(project, "00_producer"), { recursive: true });
+  const record = {
+    ...selection,
+    mcp: safeMcp,
+    source: "registry-apply",
+    applied_at: new Date().toISOString(),
+    ...(credentialWarnings.length ? { credential_warnings: credentialWarnings } : {}),
+  };
   fs.writeFileSync(
     path.join(project, "00_producer/canvas-selection.json"),
-    `${JSON.stringify({ ...selection, source: "registry-apply", applied_at: new Date().toISOString() }, null, 2)}\n`,
+    `${JSON.stringify(record, null, 2)}\n`,
     "utf8",
   );
-  return { ...selection, workspace_absolute: workspace };
+  return { ...record, workspace_absolute: workspace };
 }

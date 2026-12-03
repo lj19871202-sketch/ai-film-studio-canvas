@@ -39,6 +39,8 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 每次重新加载技能后先运行 `node scripts/canvas_registry.mjs --menu`，由用户从历史画布中选择或添加新画布。选择写入 `~/.codex/canvas-registry.json`；新建项目可加 `--canvas-from-registry`，已有项目用 `canvas_registry.mjs --apply --project <项目>` 应用。注册表只保存 `tokenEnv` 环境变量名，不保存 token 明文。
 
+迁移旧配置时，若注册表或项目里仍有明文 `mcp.token`、`Authorization`、API Key 或同类凭据，脚本会在写入前脱敏并提示；预检的 `canvas-credentials` 检查和画布阶段会直接阻断，直到改为 `mcp.tokenEnv` 并在新环境设置对应环境变量。stdio 画布必须在 `canvas.mcp` 显式写 `"allowCommand": true`，或在 `canvas_registry.mjs --add` 时加 `--allow-stdio-command`；未授权时不会启动本地命令。只接入可信画布，不要把本机 Codex 配置或含凭据的项目目录提交到公开仓库。
+
 新建项目会写 `00_producer/canvas-selection.json`；`canvas_workflow.mjs` 在进入 `canvas` 及后续画布阶段前会硬校验该记录与 `project.json` 的 `provider/workspace/board` 一致。默认值、缺失记录或绑定不一致都会退出 2，旧项目必须先执行一次 `canvas_registry.mjs --apply --project <项目>`。
 
 模型配置仅缓存在当前共享会话内，不写回可迁移项目。换环境、换供应商或新会话会重新读取真实模型清单；仍须在制作前由用户确认路线、模型和风格。

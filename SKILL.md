@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.8.0"
+  version: "1.8.1"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -57,7 +57,7 @@ node $s/canvas_registry.mjs --apply --project $p
 ## 画布提供商（MCP）
 
 - 提供商配置写在 `00_producer/project.json` 的 `canvas` 块：`provider`、`workspace`、`board`、`mcp`、`tools`、`nodeTools`。旧项目的 `toonflow` 块继续兼容读取，新项目优先读 `canvas`。
-- 内置 `toonflow` 适配器；其他提供商使用 HTTP 或 stdio MCP。完整契约、字段和示例见 [canvas-providers](references/canvas-providers.md)。
+- 内置 `toonflow` 适配器；其他提供商使用 HTTP 或 stdio MCP。HTTP 鉴权只写 `mcp.tokenEnv`（环境变量名），不把 token 写进项目；stdio 命令必须显式设置 `mcp.allowCommand: true`。完整契约、字段和示例见 [canvas-providers](references/canvas-providers.md)。
 - 画布工具至少要实现 `getCanvas`、`addCanvas`、`switchCanvas`、`findCanvasNodes`、`addNode`、`deleteNodes`、`moveNodes`、`connectNodes`、`deleteEdges`、`nodeTools`，以及 `node:setText`、`node:getConfig`、`node:setConfig`、`node:setPrompt`。不同工具名通过 `canvas.tools` 映射，参数默认直传；Toonflow 使用 `envelope: "toonflow"`。
 - 任何画布工具都不能只靠“文件存在”冒充阶段完成；本技能的 13 阶段闸门和人工验收留痕不变。
 
@@ -298,7 +298,7 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 - 画布渲染进程（如 Toonflow）在 Windows 锁屏或屏幕休眠时可能被挂起；共享会话会在单次 `--timeout`（默认 60s）后失败并清理等待项，不会无限挂起。先恢复画布进程与会话唤醒；超时后旧控制命令可能仍在画布工具内收尾，先看日志 mtime 与节点状态，确认结束后再重跑，避免叠加重试。共享会话在大文本分包时必须逐块拼完整再执行；若仍卡住，先确认技能为最新版本，再查画布进程是否存活，而不是继续加大 `--timeout`。
 - 画布回写判定以 `.canvas-sync.json` 里的 `sha256` 为准：同一正文被编辑器自动保存或同内容重写只刷新 mtime，不再误报“画布有修改”；只有老清单缺少 `sha256` 时才退回 mtime 容差判断。`--push` 报“拒绝覆盖”前先跑 `--status`，内容确实不同才需要 `--pull` 或 `--force`。
 - 生成节点若残留 `mediaTask.state=interrupted`，直接重发会复用旧任务，表现为主图已改提示词却反复返回同一条错误。`gen_assets.mjs` 现在会在每次 `node:generateImage` 前调用 `node:cancelGeneration` 放弃旧任务；排障时先看节点状态，不要只换措辞重试。
-- 长批次中途出现 `fetch failed` 且 MCP 端口不再监听，通常是画布进程崩溃而非业务错误：按该提供商的启动方式恢复进程（Toonflow 默认用 `F:\toonflow\stable\bin\launcher.exe`）；续跑同一批剩余镜头即可，磁盘上已落盘的首帧会自动计为就绪，不要加 `--force` 重烧已完成的图。
+- 长批次中途出现 `fetch failed` 且 MCP 端口不再监听，通常是画布进程崩溃而非业务错误：按该提供商的启动方式恢复进程（Toonflow 默认用安装目录下的 `<TOONFLOW_HOME>\bin\launcher.exe`）；续跑同一批剩余镜头即可，磁盘上已落盘的首帧会自动计为就绪，不要加 `--force` 重烧已完成的图。
 - 生图返回 `HTTP 400` 且正文是“目前无法在此对话直接生成图片…”一类聊天式文字，属上游偶发把图像请求误路由到对话模型；原样重试同一镜通常一次即成功，不要因此改写分镜或换模型。
 - 画布 `canvas` 阶段在同步成功后还要发布 HUB 运行状态节点；该步骤偶发 `fetch failed` 不应否定已完成的同步。`canvas_workflow.mjs` 已将 `publishRuntimeNode` 改为非阻断（失败只告警），排障时以 `sync_canvas` 的同步结果为准。
 - 同一项目的后台批次互斥：启动新批次前必须先用 `--job-status` 检查；恢复当前 `--run-job` 不会被自己的批次锁误拦截。
@@ -308,6 +308,7 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 - 优化针对通信、重复读取和差量执行，不宣称模型生成速度提升，也不编造性能倍数。
 - 画布清理由 `cleanup_canvas.mjs` 统一预览和执行。只按技能固定标签、同步清单与任务台账识别，不按“看起来没用”删除；默认不改画布。执行前加 `--apply`，失败工位另加 `--failed`，已落盘工位加 `--settled`，零引用参考加 `--orphan-references`，失效看板另加 `--include-board`。清理记录写入 `08_records/canvas-cleanup.json`，不删除本地媒体或人工验收记录。
 - 同一资产的参考节点按“资产 ID＋源文件 SHA-256”共享复用；资产与首帧任务台账记录节点 ID，形成引用计数。生成成功并落盘、免费配置完成、明确失败时，本次临时工位默认回收；共享参考保留到不再被任何任务引用。活动、超时、状态未知或成功但未落盘的工位不自动删除。视频生成节点是正式结果与尾帧接力输入，不按临时工位自动回收。资产/首帧阶段收尾自动写只读分类预览，仍不绕过 `--apply` 扩大删除范围。
+- 安全边界：只接入可信画布。项目配置和选择留痕出现明文 `token`、`Authorization`、API Key 或同类凭据时，预检与画布阶段直接阻断；stdio 画布未显式授权时不会启动本地命令。不要把 `~/.codex/config.toml`、提供商档案或含凭据的项目目录提交到公开仓库。
 
 ## 可选中枢插件
 

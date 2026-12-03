@@ -209,6 +209,15 @@ export class GenericMcpCanvas {
     this.lastDirectory = null;
     const mcp = config.mcp || {};
     const transport = String(mcp.transport || (mcp.command ? "stdio" : "http"));
+    const stdioAllowed =
+      mcp.allowCommand === true || String(process.env.AI_FILM_CANVAS_ALLOW_STDIO || "") === "1";
+    if (transport === "stdio" && !stdioAllowed) {
+      throw new Error(
+        `画布 ${this.label} 配置了 stdio 启动命令，但未显式授权。` +
+          "确认该命令来自可信画布后，在 canvas.mcp 中加 \"allowCommand\": true，" +
+          "或设置 AI_FILM_CANVAS_ALLOW_STDIO=1。",
+      );
+    }
     this.transport =
       transport === "stdio"
         ? new StdioClient({

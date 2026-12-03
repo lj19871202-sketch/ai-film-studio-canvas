@@ -34,6 +34,109 @@ export const MEDIA_NODE_TOOLS = [
   "node:generateVideo",
 ];
 
+const SECRET_KEY_PATTERN =
+  /(^|[-_.])(token|secret|password|passwd|credential|authorization|auth[-_]?token|access[-_]?token|api[-_]?key|apikey|cookie)([-_.]|$)/i;
+const SECRET_VALUE_PATTERN =
+  /(sk-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._~+\/-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/;
+
+function normalizedKey(key) {
+  return String(key).replace(/([a-z0-9])([A-Z])/g, "$1-$2");
+}
+
+export function isSecretKey(key) {
+  if (/^(tokenEnv|token_env)$/i.test(key)) return false;
+  return SECRET_KEY_PATTERN.test(normalizedKey(key));
+}
+
+export function looksLikeSecretValue(value) {
+  return typeof value === "string" && SECRET_VALUE_PATTERN.test(value);
+}
+
+function redactUrl(value, removed, label) {
+  try {
+    const url = new URL(String(value));
+    let changed = false;
+    for (const key of [...url.searchParams.keys()]) {
+      const item = url.searchParams.get(key);
+      if (item && item !== "REDACTED" && (isSecretKey(key) || looksLikeSecretValue(item))) {
+        url.searchParams.set(key, "REDACTED");
+        removed.push(`${label}?${key}`);
+        changed = true;
+      }
+    }
+    return changed ? url.toString() : value;
+  } catch {
+    return value;
+  }
+}
+
+function redactArgs(args, removed) {
+  let previousWasSecretFlag = false;
+  return args.map((item, index) => {
+    const text = String(item);
+    if (previousWasSecretFlag) {
+      previousWasSecretFlag = false;
+      if (text !== "<REDACTED>") {
+        removed.push(`mcp.args[${index}]`);
+        return "<REDACTED>";
+      }
+      return text;
+    }
+    if (/^--?(token|api[-_]?key|apikey|authorization|secret|password)$/i.test(text)) {
+      previousWasSecretFlag = true;
+      return text;
+    }
+    const pair = text.match(/^((?:--?)?(?:token|api[-_]?key|apikey|authorization|secret|password)=)(.+)$/i);
+    if (pair) {
+      if (pair[2] === "<REDACTED>") return text;
+      removed.push(`mcp.args[${index}]`);
+      return `${pair[1]}<REDACTED>`;
+    }
+    return text;
+  });
+}
+
+/**
+ * 返回 mcp 配置中的明文凭据路径。只用于持久化前检查，不会读取环境变量的值。
+ */
+export function plaintextCredentialPaths(mcp = {}) {
+  return sanitizeMcpConfig(mcp).removed;
+}
+
+/**
+ * 持久化前去除明文凭据。tokenEnv 只保存环境变量名，可以安全落盘。
+ * 返回值中的 removed 用于提示用户把凭据迁移到环境变量。
+ */
+export function sanitizeMcpConfig(mcp = {}) {
+  const source = mcp && typeof mcp === "object" ? mcp : {};
+  const clean = { ...source };
+  const removed = [];
+  for (const key of Object.keys(clean)) {
+    if (["headers", "env", "url", "args"].includes(key)) continue;
+    if (clean[key] && clean[key] !== "REDACTED" && (isSecretKey(key) || looksLikeSecretValue(clean[key]))) {
+      removed.push(`mcp.${key}`);
+      delete clean[key];
+    }
+  }
+  if (typeof clean.url === "string") clean.url = redactUrl(clean.url, removed, "mcp.url");
+  for (const field of ["headers", "env"]) {
+    if (!clean[field] || typeof clean[field] !== "object") continue;
+    clean[field] = { ...clean[field] };
+    for (const key of Object.keys(clean[field])) {
+      if (
+        clean[field][key] &&
+        clean[field][key] !== "REDACTED" &&
+        (isSecretKey(key) || looksLikeSecretValue(clean[field][key]))
+      ) {
+        removed.push(`mcp.${field}.${key}`);
+        delete clean[field][key];
+      }
+    }
+  }
+  if (Array.isArray(clean.args)) clean.args = redactArgs(clean.args, removed);
+  return { mcp: clean, removed };
+}
+
 function readJsonFile(file) {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
@@ -128,13 +231,14 @@ export function missingCanvasCapabilities(canvasConfig) {
 
 export function describeCanvasProvider(project) {
   const canvas = canvasConfigOf(project);
+  const safeMcp = sanitizeMcpConfig(canvas.mcp).mcp;
   return {
     provider: canvas.provider,
     label: canvas.label,
     workspace: canvas.workspace,
     board: canvas.board,
-    transport: String(canvas.mcp.transport || "http"),
-    endpoint: canvas.mcp.url || canvas.mcp.command || null,
+    transport: String(safeMcp.transport || "http"),
+    endpoint: safeMcp.url || safeMcp.command || null,
     capabilities: canvas.capabilities,
   };
 }

@@ -7,12 +7,14 @@ import { fileURLToPath } from "node:url";
 import {
   addCanvas,
   applySelection,
+  canvasCredentialProblems,
   canvasSelectionProblems,
   currentSelection,
   listCandidates,
   readRegistry,
   registryFile,
   selectCanvas,
+  writeRegistry,
 } from "../lib/canvas-registry.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -32,12 +34,34 @@ try {
     provider: "mock",
     workspace: "canvas",
     board: "board-a",
-    mcp: { transport: "http", url: "http://127.0.0.1:9/mcp", token: "should-not-persist", tokenEnv: "MOCK_CANVAS_TOKEN" },
+    mcp: {
+      transport: "http",
+      url: "http://127.0.0.1:9/mcp?api_key=should-not-persist-url",
+      token: "should-not-persist",
+      tokenEnv: "MOCK_CANVAS_TOKEN",
+      headers: {
+        Authorization: "Bearer should-not-persist-header",
+        "X-Api-Key": "should-not-persist-key",
+        "X-Trace-Id": "trace-ok",
+      },
+      env: { CANVAS_TOKEN: "should-not-persist-env", SAFE_MODE: "1" },
+    },
   });
   const registryText = fs.readFileSync(registryFile(), "utf8");
-  assert.equal(registryText.includes("should-not-persist"), false);
+  for (const secret of [
+    "should-not-persist",
+    "should-not-persist-header",
+    "should-not-persist-key",
+    "should-not-persist-env",
+    "should-not-persist-url",
+  ]) {
+    assert.equal(registryText.includes(secret), false, `注册表不应包含 ${secret}`);
+  }
   selectCanvas("mock-canvas");
   assert.equal(currentSelection().id, "mock-canvas");
+  assert.equal(currentSelection().mcp.headers["X-Trace-Id"], "trace-ok");
+  assert.equal(currentSelection().mcp.env.SAFE_MODE, "1");
+  assert.equal(currentSelection().mcp.url.includes("REDACTED"), true);
   assert.equal(readRegistry().canvases.find((item) => item.id === "mock-canvas").use_count, 1);
 
   const project = path.join(root, "project");
@@ -50,8 +74,65 @@ try {
   assert.equal(config.canvas.workspace, "canvas");
   assert.equal(config.canvas.board, "board-a");
   assert.equal(config.canvas.mcp.tokenEnv, "MOCK_CANVAS_TOKEN");
+  assert.equal(config.canvas.mcp.headers["X-Trace-Id"], "trace-ok");
+  assert.equal(config.canvas.mcp.env.SAFE_MODE, "1");
+  const projectText = fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8");
+  const selectionText = fs.readFileSync(path.join(project, "00_producer/canvas-selection.json"), "utf8");
+  for (const text of [projectText, selectionText]) {
+    for (const secret of [
+      "should-not-persist",
+      "should-not-persist-header",
+      "should-not-persist-key",
+      "should-not-persist-env",
+      "should-not-persist-url",
+    ]) {
+      assert.equal(text.includes(secret), false, `项目文件不应包含 ${secret}`);
+    }
+  }
+  assert.deepEqual(canvasCredentialProblems(project), []);
   assert.equal(config.toonflow.canvas, "board-a");
   assert.ok(fs.existsSync(path.join(project, "00_producer/canvas-selection.json")));
+
+  const legacyRegistry = readRegistry();
+  legacyRegistry.canvases.push({
+    id: "legacy-canvas",
+    label: "旧版明文画布",
+    provider: "legacy",
+    workspace: "canvas",
+    board: "board-legacy",
+    mcp: {
+      transport: "http",
+      url: "http://127.0.0.1:9/mcp",
+      token: "legacy-plaintext-token",
+      headers: { "X-Api-Key": "legacy-header-secret" },
+      env: { CANVAS_TOKEN: "legacy-env-secret" },
+    },
+  });
+  legacyRegistry.selection = { id: "legacy-canvas", selected_at: new Date().toISOString() };
+  writeRegistry(legacyRegistry);
+  const legacySelection = currentSelection();
+  assert.ok(legacySelection.credential_warnings.length >= 3);
+  const legacyProject = path.join(root, "legacy-project");
+  fs.mkdirSync(path.join(legacyProject, "00_producer"), { recursive: true });
+  fs.writeFileSync(path.join(legacyProject, "00_producer/project.json"), JSON.stringify({ title: "旧项目" }, null, 2));
+  applySelection(legacyProject, { force: true });
+  const legacyProjectText = fs.readFileSync(path.join(legacyProject, "00_producer/project.json"), "utf8");
+  const legacySelectionText = fs.readFileSync(path.join(legacyProject, "00_producer/canvas-selection.json"), "utf8");
+  for (const text of [legacyProjectText, legacySelectionText]) {
+    for (const secret of ["legacy-plaintext-token", "legacy-header-secret", "legacy-env-secret"]) {
+      assert.equal(text.includes(secret), false, `旧版明文凭据不应写入项目：${secret}`);
+    }
+  }
+  assert.deepEqual(canvasCredentialProblems(legacyProject), []);
+
+  const dirtyProject = path.join(root, "dirty-project");
+  fs.mkdirSync(path.join(dirtyProject, "00_producer"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dirtyProject, "00_producer/project.json"),
+    JSON.stringify({ canvas: { provider: "mock", mcp: { transport: "http", token: "dirty-token" } } }, null, 2),
+  );
+  assert.match(canvasCredentialProblems(dirtyProject).join("\n"), /明文凭据|tokenEnv/);
+  selectCanvas("mock-canvas");
 
   const second = path.join(root, "second-project");
   const created = spawnSync(
@@ -77,6 +158,31 @@ try {
   );
   assert.equal(defaultCreated.status, 0, `${defaultCreated.stdout}\n${defaultCreated.stderr}`);
   assert.match(canvasSelectionProblems(defaultProject).join("\n"), /默认值|未经用户选择/);
+
+  const blockedStdio = spawnSync(
+    process.execPath,
+    [
+      path.join(scripts, "canvas_registry.mjs"),
+      "--add",
+      "--id",
+      "blocked-stdio",
+      "--label",
+      "未授权 stdio",
+      "--provider",
+      "blocked",
+      "--workspace",
+      "canvas",
+      "--board",
+      "board-blocked",
+      "--command",
+      process.execPath,
+      "--args",
+      "[]",
+    ],
+    { encoding: "utf8", windowsHide: true, env: { ...process.env } },
+  );
+  assert.notEqual(blockedStdio.status, 0);
+  assert.match(blockedStdio.stderr, /allow-stdio-command/);
   console.log("canvas-registry：历史候选、token 脱敏、选择、应用与新建项目均通过");
 } finally {
   delete process.env.AI_FILM_CANVAS_REGISTRY;
