@@ -22,6 +22,20 @@ const scripts = path.resolve(here, "..");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "film-canvas-registry-"));
 process.env.AI_FILM_CANVAS_REGISTRY = path.join(root, "registry.json");
 process.env.AI_FILM_CANVAS_PROVIDERS_FILE = path.join(root, "providers.json");
+const previousCodexHome = process.env.CODEX_HOME;
+process.env.CODEX_HOME = path.join(root, "codex-home");
+fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
+fs.writeFileSync(
+  path.join(process.env.CODEX_HOME, "config.toml"),
+  `[mcp_servers.mock-codex]
+url = "http://127.0.0.1:9/mcp"
+http_headers = { "Authorization" = "Bearer test-token" }
+
+[mcp_servers.mock-stdio-codex]
+command = "node"
+args = []
+`,
+);
 
 try {
   const empty = listCandidates();
@@ -183,9 +197,60 @@ try {
   );
   assert.notEqual(blockedStdio.status, 0);
   assert.match(blockedStdio.stderr, /allow-stdio-command/);
+
+  const codexAdded = spawnSync(
+    process.execPath,
+    [
+      path.join(scripts, "canvas_registry.mjs"),
+      "--add",
+      "--id",
+      "codex-canvas",
+      "--label",
+      "Codex 配置画布",
+      "--provider",
+      "codex-canvas",
+      "--workspace",
+      "canvas",
+      "--board",
+      "board-codex",
+      "--codex-server",
+      "mock-codex",
+    ],
+    { encoding: "utf8", windowsHide: true, env: { ...process.env } },
+  );
+  assert.equal(codexAdded.status, 0, `${codexAdded.stdout}\n${codexAdded.stderr}`);
+  const codexEntry = readRegistry().canvases.find((item) => item.id === "codex-canvas");
+  assert.equal(codexEntry.mcp.server, "mock-codex");
+  assert.equal(codexEntry.mcp.url, undefined);
+  assert.equal(JSON.stringify(codexEntry).includes("test-token"), false);
+
+  const blockedCodexStdio = spawnSync(
+    process.execPath,
+    [
+      path.join(scripts, "canvas_registry.mjs"),
+      "--add",
+      "--id",
+      "codex-stdio",
+      "--label",
+      "Codex stdio 画布",
+      "--provider",
+      "codex-stdio",
+      "--workspace",
+      "canvas",
+      "--board",
+      "board-codex-stdio",
+      "--codex-server",
+      "mock-stdio-codex",
+    ],
+    { encoding: "utf8", windowsHide: true, env: { ...process.env } },
+  );
+  assert.notEqual(blockedCodexStdio.status, 0);
+  assert.match(blockedCodexStdio.stderr, /allow-stdio-command/);
   console.log("canvas-registry：历史候选、token 脱敏、选择、应用与新建项目均通过");
 } finally {
   delete process.env.AI_FILM_CANVAS_REGISTRY;
   delete process.env.AI_FILM_CANVAS_PROVIDERS_FILE;
+  if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = previousCodexHome;
   fs.rmSync(root, { recursive: true, force: true });
 }

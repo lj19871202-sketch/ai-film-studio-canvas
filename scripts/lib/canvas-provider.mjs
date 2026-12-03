@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { codexMcpServerConfig, readCodexMcpServer } from "./codex-mcp-config.mjs";
 
 const DEFAULT_PROVIDER = "toonflow";
 const DEFAULT_WORKSPACE = "toonflow";
@@ -184,6 +185,13 @@ export function canvasConfigOf(project) {
   const provider = resolveCanvasProviderName(project);
   const profile = profileOf(provider);
   const base = provider === "toonflow" ? {} : profile;
+  const explicitMcp = { ...(base.mcp || {}), ...(own.mcp || {}) };
+  const serverName = String(explicitMcp.server || "").trim();
+  const codexServer = serverName ? readCodexMcpServer(serverName) : null;
+  const mcp = {
+    ...(codexServer ? codexMcpServerConfig(codexServer) || {} : {}),
+    ...explicitMcp,
+  };
   const tools = { ...(base.tools || {}), ...(own.tools || {}) };
   const nodeTools = { ...(base.nodeTools || {}), ...(own.nodeTools || {}) };
   return {
@@ -196,7 +204,9 @@ export function canvasConfigOf(project) {
       : Array.isArray(legacy.archived_canvases)
       ? legacy.archived_canvases.map((item) => String(item).trim()).filter(Boolean)
       : [],
-    mcp: { ...(base.mcp || {}), ...(own.mcp || {}) },
+    mcp,
+    codexServer: serverName || null,
+    codexServerResolved: serverName ? Boolean(codexServer) : null,
     tools,
     nodeTools,
     nodeToolMode: String(own.nodeToolMode || base.nodeToolMode || "subcommand"),
@@ -237,6 +247,7 @@ export function describeCanvasProvider(project) {
     label: canvas.label,
     workspace: canvas.workspace,
     board: canvas.board,
+    server: safeMcp.server || null,
     transport: String(safeMcp.transport || "http"),
     endpoint: safeMcp.url || safeMcp.command || null,
     capabilities: canvas.capabilities,
@@ -244,7 +255,7 @@ export function describeCanvasProvider(project) {
 }
 
 export function mcpTokenOf(mcp = {}) {
-  if (mcp.token) return String(mcp.token);
   if (mcp.tokenEnv) return String(process.env[mcp.tokenEnv] || "");
+  if (mcp.token) return String(mcp.token);
   return "";
 }

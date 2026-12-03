@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { parseArgs } from "./lib/ffmpeg.mjs";
+import { listCodexMcpServers, readCodexMcpServer } from "./lib/codex-mcp-config.mjs";
 import { plaintextCredentialPaths, sanitizeMcpConfig } from "./lib/canvas-provider.mjs";
 import {
   addCanvas,
@@ -15,12 +16,14 @@ if (args.help) {
   console.log(`用法：
   node scripts/canvas_registry.mjs --menu [--json]
   node scripts/canvas_registry.mjs --select <ID或序号>
-  node scripts/canvas_registry.mjs --add --id <ID> --label <名称> --provider <提供商> --workspace <目录> --board <画布名> [--transport http|stdio] [--url <URL>|--command <命令> --args '<JSON数组>'] [--token-env <环境变量名>] [--allow-stdio-command]
+  node scripts/canvas_registry.mjs --add --id <ID> --label <名称> --provider <提供商> --workspace <目录> --board <画布名> --codex-server <Codex MCP 服务名> [--allow-stdio-command]
+  node scripts/canvas_registry.mjs --add ... [--transport http|stdio] [--url <URL>|--command <命令> --args '<JSON数组>'] [--token-env <环境变量名>]
   node scripts/canvas_registry.mjs --apply --project <项目目录> [--force]
 
 每次加载技能后先运行 --menu，把候选原样交给用户选择；用户选“添加新画布”时用 --add。
 注册表默认在 ~/.codex/canvas-registry.json，可用 AI_FILM_CANVAS_REGISTRY 覆盖。
-token 不写入注册表；只记录 tokenEnv 环境变量名。
+优先用 --codex-server 引用 ~/.codex/config.toml 已配置的 MCP 服务；项目只保存服务名，不保存地址和凭据。
+直接填写 URL/命令时才会用到 tokenEnv；token 不写入注册表。
 stdio 画布会启动本地命令，只有确认画布来源可信时才加 --allow-stdio-command。`);
   process.exit(0);
 }
@@ -35,8 +38,23 @@ function jsonValue(value, fallback) {
 }
 
 function mcpFromArgs() {
-  if (args["mcp-json"]) return jsonValue(args["mcp-json"], {});
-  const mcp = {};
+  const mcp = args["mcp-json"] ? jsonValue(args["mcp-json"], {}) : {};
+  if (mcp.server && !readCodexMcpServer(mcp.server)) {
+    const available = listCodexMcpServers();
+    throw new Error(
+      `Codex 配置中找不到 MCP 服务 "${mcp.server}"。可用服务：${available.length ? available.join("、") : "（无）"}`,
+    );
+  }
+  if (args["codex-server"]) {
+    const server = String(args["codex-server"]).trim();
+    if (!readCodexMcpServer(server)) {
+      const available = listCodexMcpServers();
+      throw new Error(
+        `Codex 配置中找不到 MCP 服务 "${server}"。可用服务：${available.length ? available.join("、") : "（无）"}`,
+      );
+    }
+    mcp.server = server;
+  }
   if (args.transport) mcp.transport = String(args.transport);
   if (args.url) mcp.url = String(args.url);
   if (args["token-env"]) mcp.tokenEnv = String(args["token-env"]);
@@ -57,6 +75,8 @@ function printMenu() {
     console.log(`    id=${item.id} provider=${item.provider} workspace=${item.workspace} board=${item.board}`);
     if (item.mcp?.url || item.mcp?.command) {
       console.log(`    mcp=${item.mcp.url || item.mcp.command}`);
+    } else if (item.mcp?.server) {
+      console.log(`    mcp=Codex 服务 ${item.mcp.server}`);
     }
     if (item.last_used_at) console.log(`    上次使用=${item.last_used_at} 次数=${item.use_count}`);
     if (item.credential_warnings?.length) {
@@ -85,7 +105,9 @@ try {
     }
   } else if (args.add) {
     const mcp = mcpFromArgs();
-    const usesStdio = String(mcp.transport || "") === "stdio" || Boolean(mcp.command);
+    const serverConfig = mcp.server ? readCodexMcpServer(mcp.server) : null;
+    const usesStdio =
+      String(mcp.transport || "") === "stdio" || Boolean(mcp.command) || Boolean(serverConfig?.command);
     if (usesStdio) {
       if (!args["allow-stdio-command"]) {
         throw new Error(

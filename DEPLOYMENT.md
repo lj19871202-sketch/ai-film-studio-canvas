@@ -10,7 +10,7 @@
 
 1. 把整个 `ai-film-studio-canvas/` 目录复制到 `${CODEX_HOME}/skills/`，未设置 `CODEX_HOME` 时复制到 `~/.codex/skills/`；也可以保留在任意独立目录，用绝对路径执行。
 2. 安装 Node.js 18+，准备 ffmpeg 与 ffprobe。脚本按“`FFMPEG_PATH` / `FFPROBE_PATH` 环境变量 → Toonflow 数据目录 → PATH”查找。可用 `TOONFLOW_DATA_DIR` 指向实际 Toonflow `data` 目录，或 `TOONFLOW_HOME` 指向其上级目录。
-3. 启动画布工具并确保其 MCP 可用。默认 Toonflow 适配器需要桌面端主窗口可见，默认地址是 `http://127.0.0.1:10590/mcp`；可用 `TOONFLOW_MCP_URL`、`TOONFLOW_MCP_TOKEN` 覆盖，也读取 `${CODEX_HOME}/config.toml` 的 `[mcp_servers.toonflow]`。其他画布在 `project.json` 的 `canvas.mcp` 或用 `~/.codex/canvas-providers.json` 配置 HTTP/stdio 端点。
+3. 启动画布工具并确保其 MCP 可用。默认 Toonflow 适配器需要桌面端主窗口可见，默认地址是 `http://127.0.0.1:10590/mcp`；可用 `TOONFLOW_MCP_URL`、`TOONFLOW_MCP_TOKEN` 覆盖，也读取 `${CODEX_HOME}/config.toml` 的 `[mcp_servers.toonflow]`。其他画布优先在 Codex `config.toml` 配好 MCP，再在 `project.json` 用 `canvas.mcp.server` 引用服务名；没有配置到 Codex 时才用 `canvas.mcp.url`/`command` 或 `~/.codex/canvas-providers.json`。
 4. 在画布工具内重新安装所需模型供应商、配置 API key、核对模型能力与余额。供应商授权不随技能目录迁移，不承诺沿用原机器的模型、音色或账号。
 5. 依次执行下面的预检和部署验收；全部通过后才把迁移部署标为通过。
 
@@ -37,9 +37,9 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 默认画布为 `ai-film-studio-canvas`，默认提供商为 `toonflow`，项目工作区为 `<项目>/toonflow/`。新建时可传 `--canvas-provider`、`--canvas-workspace`、`--canvas-board`。移动技能后无需改脚本；已有影片项目若显式绑定其他画布名，会保留该绑定，不自动覆盖。
 
-每次重新加载技能后先运行 `node scripts/canvas_registry.mjs --menu`，由用户从历史画布中选择或添加新画布。选择写入 `~/.codex/canvas-registry.json`；新建项目可加 `--canvas-from-registry`，已有项目用 `canvas_registry.mjs --apply --project <项目>` 应用。注册表只保存 `tokenEnv` 环境变量名，不保存 token 明文。
+每次重新加载技能后先运行 `node scripts/canvas_registry.mjs --menu`，由用户从历史画布中选择或添加新画布。选择写入 `~/.codex/canvas-registry.json`；新建项目可加 `--canvas-from-registry`，已有项目用 `canvas_registry.mjs --apply --project <项目>` 应用。注册表只保存 Codex MCP 服务名；直接连接时才保存 `tokenEnv` 环境变量名，不保存 token 明文。
 
-迁移旧配置时，若注册表或项目里仍有明文 `mcp.token`、`Authorization`、API Key 或同类凭据，脚本会在写入前脱敏并提示；预检的 `canvas-credentials` 检查和画布阶段会直接阻断，直到改为 `mcp.tokenEnv` 并在新环境设置对应环境变量。stdio 画布必须在 `canvas.mcp` 显式写 `"allowCommand": true`，或在 `canvas_registry.mjs --add` 时加 `--allow-stdio-command`；未授权时不会启动本地命令。只接入可信画布，不要把本机 Codex 配置或含凭据的项目目录提交到公开仓库。
+迁移旧配置时，若注册表或项目里仍有明文 `mcp.token`、`Authorization`、API Key 或同类凭据，脚本会在写入前脱敏并提示；预检的 `canvas-credentials` 检查和画布阶段会直接阻断，直到改为 `mcp.server` 引用 Codex MCP，或直接连接时改用 `mcp.tokenEnv` 并在新环境设置对应环境变量。stdio 画布必须在 `canvas.mcp` 显式写 `"allowCommand": true`，或在 `canvas_registry.mjs --add` 时加 `--allow-stdio-command`；未授权时不会启动本地命令。只接入可信画布，不要把本机 Codex 配置或含凭据的项目目录提交到公开仓库。
 
 新建项目会写 `00_producer/canvas-selection.json`；`canvas_workflow.mjs` 在进入 `canvas` 及后续画布阶段前会硬校验该记录与 `project.json` 的 `provider/workspace/board` 一致。默认值、缺失记录或绑定不一致都会退出 2，旧项目必须先执行一次 `canvas_registry.mjs --apply --project <项目>`。
 

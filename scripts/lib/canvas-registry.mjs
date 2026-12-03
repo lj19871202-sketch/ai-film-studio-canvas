@@ -199,6 +199,13 @@ export function canvasSelectionProblems(project) {
       problems.push(`画布选择留痕与当前项目不一致：${key} 记录=${recorded || "(空)"}，项目=${current || "(空)"}。重新执行 --apply 或修正项目绑定。`);
     }
   }
+  const recordedServer = String(record.mcp?.server || "").trim();
+  const currentServer = String(canvas.mcp?.server || "").trim();
+  if (recordedServer !== currentServer) {
+    problems.push(
+      `画布选择留痕与当前项目不一致：mcp.server 记录=${recordedServer || "(空)"}，项目=${currentServer || "(空)"}。重新执行 --apply。`,
+    );
+  }
   if (!record.applied_at && !record.selected_at) {
     problems.push("画布选择留痕缺少 selected_at/applied_at，无法证明本次加载已选择画布。重新执行 --apply。");
   }

@@ -7,6 +7,7 @@ import {
   mcpTokenOf,
   providerNodeToolName,
   providerToolName,
+  sanitizeMcpConfig,
 } from "./canvas-provider.mjs";
 
 const DEFAULT_TIMEOUT = Number(process.env.AI_FILM_CANVAS_MCP_TIMEOUT_MS || 120000);
@@ -43,7 +44,7 @@ function parseMessages(text) {
 
 class HttpClient {
   constructor({ url, token, headers = {}, label }) {
-    if (!url) throw new Error(`${label} 未配置 MCP URL；请在 project.json 的 canvas.mcp.url 或环境变量 AI_FILM_CANVAS_MCP_URL 中填写。`);
+    if (!url) throw new Error(`${label} 未配置 MCP URL；请在 project.json 的 canvas.mcp 中填写 server（Codex MCP 服务名）或 url。`);
     this.url = url;
     this.label = label;
     this.sessionId = null;
@@ -110,7 +111,7 @@ class HttpClient {
 
 class StdioClient {
   constructor({ command, args = [], cwd, env = {}, label }) {
-    if (!command) throw new Error(`${label} 未配置 MCP 启动命令；请在 project.json 的 canvas.mcp.command 中填写。`);
+    if (!command) throw new Error(`${label} 未配置 MCP 启动命令；请在 project.json 的 canvas.mcp 中填写 server（Codex MCP 服务名）或 command。`);
     this.command = command;
     this.args = args;
     this.cwd = cwd;
@@ -319,7 +320,8 @@ export class GenericMcpCanvas {
         }
         return { status: "at-home", provider: this.config.provider, state };
       }
-      return { status: "ready", provider: this.config.provider, endpoint: this.config.mcp?.url || this.config.mcp?.command };
+      const safeMcp = sanitizeMcpConfig(this.config.mcp || {}).mcp;
+      return { status: "ready", provider: this.config.provider, endpoint: safeMcp.url || safeMcp.command };
     } catch (error) {
       return { status: "unreachable", provider: this.config.provider, error: error.message, httpStatus: error.httpStatus };
     }

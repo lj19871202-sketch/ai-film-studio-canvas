@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.8.1"
+  version: "1.9.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -20,7 +20,7 @@ node $s/canvas_registry.mjs --menu
 
 把候选列表原样交给用户，候选至少包含：
 
-- 历史使用过的画布，按最近使用排序，显示 provider、workspace、board 和 MCP 端点
+- 历史使用过的画布，按最近使用排序，显示 provider、workspace、board 和 Codex MCP 服务名（或直接端点）
 - `添加新画布`
 
 用户没有明确选择前，不得创建项目、读取素材或发起生成。用户本轮已经直接点名某个画布时，视为已选择，但仍要执行 `--select` 写入选择留痕。
@@ -29,10 +29,9 @@ node $s/canvas_registry.mjs --menu
 # 选择已有画布
 node $s/canvas_registry.mjs --select <序号|ID>
 
-# 添加新画布：先收集名称、provider、MCP 连接方式、工作区、画布名
+# 添加新画布：先在 Codex config.toml 配好 MCP，再引用服务名
 node $s/canvas_registry.mjs --add --id <ID> --label "<名称>" --provider <提供商> `
-  --workspace <工作区目录> --board <画布名> --transport http --url <MCP_URL> `
-  --token-env <TOKEN环境变量名>
+  --workspace <工作区目录> --board <画布名> --codex-server <CODEX_SERVER_NAME>
 node $s/canvas_registry.mjs --select <ID>
 
 # 新建项目时直接套用本次选择
@@ -42,7 +41,7 @@ node $s/new_project.mjs --dir $p --title "片名" --canvas-from-registry
 node $s/canvas_registry.mjs --apply --project $p
 ```
 
-注册表默认是 `~/.codex/canvas-registry.json`，可用 `AI_FILM_CANVAS_REGISTRY` 覆盖。token 不写入注册表，只记录 `tokenEnv` 环境变量名。选择后先跑 `preflight_environment.mjs --project <项目>`；连接失败就回到候选菜单重选或补配置，不能跳过启动闸门。
+注册表默认是 `~/.codex/canvas-registry.json`，可用 `AI_FILM_CANVAS_REGISTRY` 覆盖。项目只记录 Codex MCP 服务名，不保存地址和 token；画布没有配置到 Codex 时，才回退到直接写 URL/命令和 `tokenEnv`。选择后先跑 `preflight_environment.mjs --project <项目>`；连接失败就回到候选菜单重选或补配置，不能跳过启动闸门。
 
 项目侧必须留下 `00_producer/canvas-selection.json`，且 `provider/workspace/board` 与 `project.json` 一致。`canvas_workflow.mjs` 在进入 `canvas` 及后续画布阶段前会硬校验该记录；默认值、缺失或与项目绑定不一致都会直接退出 2。旧项目先执行：
 
@@ -57,7 +56,7 @@ node $s/canvas_registry.mjs --apply --project $p
 ## 画布提供商（MCP）
 
 - 提供商配置写在 `00_producer/project.json` 的 `canvas` 块：`provider`、`workspace`、`board`、`mcp`、`tools`、`nodeTools`。旧项目的 `toonflow` 块继续兼容读取，新项目优先读 `canvas`。
-- 内置 `toonflow` 适配器；其他提供商使用 HTTP 或 stdio MCP。HTTP 鉴权只写 `mcp.tokenEnv`（环境变量名），不把 token 写进项目；stdio 命令必须显式设置 `mcp.allowCommand: true`。完整契约、字段和示例见 [canvas-providers](references/canvas-providers.md)。
+- 内置 `toonflow` 适配器；其他提供商优先用 `mcp.server` 引用 Codex 已配置的 MCP，项目只保存服务名，地址和 token 留在本机 `config.toml`。没有配置到 Codex 时才直接写 `url`/`command`，HTTP 鉴权用 `mcp.tokenEnv`。stdio 命令必须显式设置 `mcp.allowCommand: true`。完整契约、字段和示例见 [canvas-providers](references/canvas-providers.md)。
 - 画布工具至少要实现 `getCanvas`、`addCanvas`、`switchCanvas`、`findCanvasNodes`、`addNode`、`deleteNodes`、`moveNodes`、`connectNodes`、`deleteEdges`、`nodeTools`，以及 `node:setText`、`node:getConfig`、`node:setConfig`、`node:setPrompt`。不同工具名通过 `canvas.tools` 映射，参数默认直传；Toonflow 使用 `envelope: "toonflow"`。
 - 任何画布工具都不能只靠“文件存在”冒充阶段完成；本技能的 13 阶段闸门和人工验收留痕不变。
 

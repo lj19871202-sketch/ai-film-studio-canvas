@@ -38,6 +38,9 @@ if (preflightProject) {
   add("canvas-credentials", credentialProblems.length ? "failed" : "passed", credentialProblems.length ? credentialProblems.join("；") : "项目未持久化明文凭据");
 }
 const canvasCheckName = canvasConfig.provider === "toonflow" ? "toonflow-mcp" : `canvas-mcp:${canvasConfig.provider}`;
+if (canvasConfig.codexServer && !canvasConfig.codexServerResolved) {
+  add("canvas-server", "failed", `Codex 配置中找不到 MCP 服务 "${canvasConfig.codexServer}"；检查 ~/.codex/config.toml 的 [mcp_servers.${canvasConfig.codexServer}]`);
+}
 if (canvasConfig.provider !== "toonflow") {
   const missing = missingCanvasCapabilities(canvasConfig);
   add("canvas-provider-contract", missing.length ? "warning" : "passed", missing.length ? `canvas.tools 未显式列出：${missing.join("、")}；将按同名工具回退` : `${canvasConfig.provider} 工具映射完整`, { provider: canvasConfig.provider });

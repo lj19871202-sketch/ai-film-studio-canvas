@@ -4,10 +4,10 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.8.1-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.9.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
-[![Tests](https://img.shields.io/badge/tests-40%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Tests](https://img.shields.io/badge/tests-41%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Codex Skill](https://img.shields.io/badge/Codex-Skill-6f42c1.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 
 [快速开始](#快速开始) · [13 阶段](#13-阶段工作流) · [画布接入](#画布接入) · [项目结构](#项目结构) · [测试](#测试) · [部署](DEPLOYMENT.md)
@@ -107,16 +107,16 @@ node $s/canvas_registry.mjs --menu
 node $s/canvas_registry.mjs --select <序号|ID>
 ```
 
-“添加新画布”时，收集名称、provider、MCP 连接方式、工作区、画布名：
+“添加新画布”时，先在 Codex 的 `config.toml` 配好 MCP 服务，再用服务名引用；项目里不保存地址和凭据：
 
 ```powershell
 node $s/canvas_registry.mjs --add --id <ID> --label "<名称>" `
   --provider <提供商> --workspace <工作区> --board <画布名> `
-  --transport http --url <MCP_URL> --token-env <TOKEN环境变量名>
+  --codex-server <CODEX_SERVER_NAME>
 node $s/canvas_registry.mjs --select <ID>
 ```
 
-注册表默认写入 `~/.codex/canvas-registry.json`，只保存 `tokenEnv` 环境变量名，不保存 token 明文。
+注册表默认写入 `~/.codex/canvas-registry.json`，只保存 Codex MCP 服务名，不保存 token 明文。若画布没有配置到 Codex，才退回到 `--url` + `--token-env` 或 `--command` 的直接连接方式。
 
 ### 3. 创建项目
 
@@ -189,18 +189,19 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 ```json
 {
   "canvas": {
-    "provider": "toonflow",
-    "workspace": "toonflow",
+    "provider": "<CANVAS_PROVIDER>",
+    "workspace": "canvas",
     "board": "ai-film-studio-canvas",
     "mcp": {
-      "transport": "http",
-      "url": "http://127.0.0.1:10590/mcp"
+      "server": "<CODEX_SERVER_NAME>"
     }
   }
 }
 ```
 
-其他画布可以写在 `~/.codex/canvas-providers.json`，也可以直接在项目里配置 HTTP 或 stdio MCP。画布需要实现：
+`server` 对应 `~/.codex/config.toml` 里的 `[mcp_servers.<CODEX_SERVER_NAME>]`，脚本会自动读取 `url`、`command`、`args` 和鉴权配置。Toonflow 内置适配器默认读取 `[mcp_servers.toonflow]`，不需要手写 `server`。
+
+没有配置到 Codex 的画布，可以用 `~/.codex/canvas-providers.json`，或在项目里直接写 HTTP/stdio 连接参数。画布需要实现：
 
 ```text
 getCanvas / addCanvas / switchCanvas / findCanvasNodes
@@ -214,7 +215,7 @@ node:setText / node:getConfig / node:setConfig / node:setPrompt
 ## 安全与隐私
 
 - 仓库和脚本不硬编码任何 API Key、token 或私钥；语音与画布鉴权只从环境变量或本机 Codex 配置读取。
-- 画布 HTTP 鉴权使用 `mcp.tokenEnv` 保存环境变量名。注册表、`project.json` 和 `canvas-selection.json` 发现明文 `token`、`Authorization`、API Key 或同类凭据时会被脱敏；预检和画布阶段会直接阻断，要求迁移到环境变量。
+- 画布优先使用 `mcp.server` 引用 Codex 已配置的 MCP 服务，项目只保存服务名；实际地址和 token 留在本机 `config.toml`。直接用 `url` 连接时才使用 `mcp.tokenEnv` 保存环境变量名。注册表、`project.json` 和 `canvas-selection.json` 发现明文 `token`、`Authorization`、API Key 或同类凭据时会被脱敏；预检和画布阶段会直接阻断。
 - stdio 画布会启动本地命令。只有确认画布来源可信后，才能设置 `canvas.mcp.allowCommand: true`（或用 `canvas_registry.mjs --add --allow-stdio-command` 显式授权）；未授权时不会执行命令。
 - 只接入可信的 MCP 服务。不要把 `~/.codex/config.toml`、`~/.codex/canvas-providers.json`、含凭据的项目目录或生成日志提交到公开仓库。
 - 媒体默认只在本机和已配置的画布/模型服务之间传路径，不写入 Base64，也不向其他端点上报项目内容。
@@ -277,7 +278,7 @@ Get-ChildItem scripts\tests -Filter *.test.mjs | ForEach-Object {
 }
 ```
 
-当前版本离线测试共 40 组，覆盖状态机、画布注册表、渠道与风格闸门、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
+当前版本离线测试共 41 组，覆盖状态机、画布注册表、Codex MCP 配置、渠道与风格闸门、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
 
 ## 可迁移部署
 

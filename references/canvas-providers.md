@@ -16,7 +16,7 @@ node scripts/canvas_registry.mjs --menu
 node scripts/canvas_registry.mjs --select <序号|ID>
 ```
 
-注册表默认写入 `~/.codex/canvas-registry.json`，记录 provider、workspace、board、MCP 连接信息和 token 环境变量名，不保存 token 明文。新建项目用 `--canvas-from-registry` 套用；已有项目用 `--apply --project <项目>`，绑定不同画布时需用户确认后加 `--force`。
+注册表默认写入 `~/.codex/canvas-registry.json`，记录 provider、workspace、board 和 Codex MCP 服务名；不保存 token 明文。新建项目用 `--canvas-from-registry` 套用；已有项目用 `--apply --project <项目>`，绑定不同画布时需用户确认后加 `--force`。
 
 项目侧必须留下 `00_producer/canvas-selection.json`。`canvas_workflow.mjs` 进入 `canvas` 及后续画布阶段前会校验它存在、来源不是默认值，并且 `provider/workspace/board` 与 `project.json` 一致；缺失或不一致直接阻断，旧项目先补一次 `--apply`。
 
@@ -27,12 +27,11 @@ node scripts/canvas_registry.mjs --select <序号|ID>
 ```json
 {
   "canvas": {
-    "provider": "toonflow",
-    "workspace": "toonflow",
+    "provider": "<CANVAS_PROVIDER>",
+    "workspace": "canvas",
     "board": "ai-film-studio-canvas",
     "mcp": {
-      "transport": "http",
-      "url": "http://127.0.0.1:10590/mcp"
+      "server": "<CODEX_SERVER_NAME>"
     }
   }
 }
@@ -41,7 +40,9 @@ node scripts/canvas_registry.mjs --select <序号|ID>
 - `provider`：提供商名称。`toonflow` 使用内置适配器；其他名称按通用 MCP 客户端处理。
 - `workspace`：画布工作区目录，可写相对项目目录的路径或绝对路径。
 - `board`：单画布名称/ID；一个项目只绑定一张。
-- `mcp`：通用 MCP 连接参数。HTTP 用 `url`/`tokenEnv`/`headers`；stdio 用 `command`/`args`/`cwd`/`env`。`tokenEnv` 只保存环境变量名，禁止把 token、`Authorization` 或 API Key 明文写进项目。
+- `mcp.server`：推荐方式。引用 `~/.codex/config.toml` 里的 `[mcp_servers.<CODEX_SERVER_NAME>]`，脚本自动读取 `url`、`command`、`args`、`http_headers`、`env_http_headers` 和 `bearer_token_env_var`。项目只保存服务名。
+- `mcp.url` / `mcp.command`：可选。画布没有配置到 Codex 时，才直接在项目里写 HTTP 或 stdio 连接参数。
+- `mcp.tokenEnv`：仅用于直接连接 HTTP 端点的兼容方式，只保存环境变量名。禁止把 token、`Authorization` 或 API Key 明文写进项目。
 - `tools`：可选。把本技能的规范工具名映射到提供商实际工具名。
 - `nodeTools`：可选。把 `node:*` 子命令映射到提供商实际工具名（配合 `nodeToolMode: "tool"`）。
 - `envelope`：`toonflow` 表示调用参数包成 `{ target, args }`；`direct` 表示参数直接作为工具参数。
@@ -52,7 +53,23 @@ node scripts/canvas_registry.mjs --select <序号|ID>
 
 ## 二、提供商档案文件
 
-也可以把提供商连接信息集中放到 `~/.codex/canvas-providers.json`（或 `AI_FILM_CANVAS_PROVIDERS_FILE`），项目里只写名称：
+推荐先把画布 MCP 配置到 Codex 的 `~/.codex/config.toml`：
+
+```toml
+[mcp_servers.<CODEX_SERVER_NAME>]
+url = "https://<CANVAS_HOST>/api/mcp"
+http_headers = { "Authorization" = "Bearer <TOKEN>" }
+```
+
+也可以改用环境变量名，避免把 token 直接写在 Codex 配置里：
+
+```toml
+[mcp_servers.<CODEX_SERVER_NAME>]
+url = "https://<CANVAS_HOST>/api/mcp"
+bearer_token_env_var = "<TOKEN_ENV_NAME>"
+```
+
+然后在项目里只写 `"mcp": { "server": "<CODEX_SERVER_NAME>" }`。没有配置到 Codex 的画布，才使用提供商档案文件 `~/.codex/canvas-providers.json`（或 `AI_FILM_CANVAS_PROVIDERS_FILE`）：
 
 ```json
 {
@@ -60,11 +77,7 @@ node scripts/canvas_registry.mjs --select <序号|ID>
     "my-canvas": {
       "label": "My Canvas",
       "mcp": {
-        "transport": "stdio",
-        "allowCommand": true,
-        "command": "npx",
-        "args": ["-y", "@acme/canvas-mcp"],
-        "env": { "LOG_LEVEL": "info" }
+        "server": "<CODEX_SERVER_NAME>"
       },
       "envelope": "direct",
       "targetMode": "flat",
@@ -159,6 +172,7 @@ node scripts/preflight_environment.mjs --project <项目> --report <报告.json>
 ## 六、安全要求
 
 - 只接入可信画布。stdio 会启动本地命令，必须确认来源后显式设置 `"allowCommand": true`；用 `canvas_registry.mjs --add` 添加时加 `--allow-stdio-command`。未授权时连接阶段直接报错，不会执行命令。
-- HTTP 鉴权只写 `"tokenEnv": "变量名"`，由环境变量提供实际值；不要写 `"token"`、`"Authorization"` 或任何明文 API Key。注册表、`project.json` 和 `canvas-selection.json` 写入前会统一脱敏，预检和画布阶段会阻断残留明文凭据。
+- 优先用 `"server": "<CODEX_SERVER_NAME>"` 引用 Codex 已配置的 MCP；实际地址和 token 留在本机 `~/.codex/config.toml`，项目只保存服务名。`bearer_token_env_var` 应填环境变量名，不要填 token 值；兼容旧配置时，字面量 token 只在内存中使用，不会写回项目。
+- 直接连接 HTTP 端点时才使用 `"tokenEnv": "变量名"`。不要写 `"token"`、`"Authorization"` 或任何明文 API Key。注册表、`project.json` 和 `canvas-selection.json` 写入前会统一脱敏，预检和画布阶段会阻断残留明文凭据。
 - `headers` 和 `env` 同样会被检查。键名或值命中 token、API Key、Authorization、secret 等模式时会被移除并提示；需要鉴权的环境变量请在新环境的系统环境或 shell 中设置。
 - 提供商档案 `~/.codex/canvas-providers.json` 可能包含本机连接信息，不要提交到公开仓库；项目目录对外分享前先确认 `00_producer/project.json` 和 `00_producer/canvas-selection.json` 不含凭据。
