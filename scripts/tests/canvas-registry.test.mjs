@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   addCanvas,
   applySelection,
+  canvasSelectionProblems,
   currentSelection,
   listCandidates,
   readRegistry,
@@ -63,6 +64,19 @@ try {
   assert.equal(secondConfig.canvas.provider, "mock");
   assert.equal(secondConfig.canvas.workspace, "canvas");
   assert.equal(secondConfig.canvas.board, "board-a");
+  const secondSelection = JSON.parse(fs.readFileSync(path.join(second, "00_producer/canvas-selection.json"), "utf8"));
+  assert.equal(secondSelection.source, "registry");
+  assert.equal(secondSelection.provider, "mock");
+  assert.deepEqual(canvasSelectionProblems(second), []);
+
+  const defaultProject = path.join(root, "default-project");
+  const defaultCreated = spawnSync(
+    process.execPath,
+    [path.join(scripts, "new_project.mjs"), "--dir", defaultProject, "--title", "默认画布项目"],
+    { encoding: "utf8", windowsHide: true, env: { ...process.env } },
+  );
+  assert.equal(defaultCreated.status, 0, `${defaultCreated.stdout}\n${defaultCreated.stderr}`);
+  assert.match(canvasSelectionProblems(defaultProject).join("\n"), /默认值|未经用户选择/);
   console.log("canvas-registry：历史候选、token 脱敏、选择、应用与新建项目均通过");
 } finally {
   delete process.env.AI_FILM_CANVAS_REGISTRY;

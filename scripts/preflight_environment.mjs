@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { discoverMediaBinaries, fromPath, parseArgs, run, toonflowDataRoots } from "./lib/ffmpeg.mjs";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import { canvasConfigOf, missingCanvasCapabilities } from "./lib/canvas-provider.mjs";
+import { canvasSelectionProblems } from "./lib/canvas-registry.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = parseArgs(process.argv.slice(2));
@@ -30,6 +31,10 @@ if (process.platform === "win32") {
 } else add("local-tts", "skipped", "System.Speech 仅支持 Windows；请使用已授权语音 API 或提供音频");
 const preflightProject = args.project ? path.resolve(String(args.project)) : null;
 const canvasConfig = canvasConfigOf(preflightProject);
+if (preflightProject) {
+  const selectionProblems = canvasSelectionProblems(preflightProject);
+  add("canvas-selection", selectionProblems.length ? "failed" : "passed", selectionProblems.length ? selectionProblems.join("；") : "已记录本次画布选择，且与项目绑定一致");
+}
 const canvasCheckName = canvasConfig.provider === "toonflow" ? "toonflow-mcp" : `canvas-mcp:${canvasConfig.provider}`;
 if (canvasConfig.provider !== "toonflow") {
   const missing = missingCanvasCapabilities(canvasConfig);

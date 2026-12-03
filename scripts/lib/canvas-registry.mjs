@@ -144,6 +144,39 @@ export function currentSelection() {
   return registry.canvases.find((item) => item.id === registry.selection.id) || null;
 }
 
+/**
+ * 项目侧画布选择留痕。canvas 阶段必须能证明“这张画布是用户选过的”，
+ * 并且与 project.json 当前绑定一致；文件存在本身不算通过。
+ */
+export function canvasSelectionProblems(project) {
+  const file = path.join(project, "00_producer/canvas-selection.json");
+  const record = readJson(file, null);
+  if (!record || typeof record !== "object") {
+    return [
+      "缺少画布选择留痕 00_producer/canvas-selection.json：先运行 canvas_registry.mjs --menu 选择画布，再用 --apply 写入当前项目。",
+    ];
+  }
+  const source = String(record.source || "").trim();
+  if (source === "default") {
+    return [
+      "当前画布仍是默认值，未经用户选择：先运行 canvas_registry.mjs --menu 选择或添加画布，再执行 --apply --project <项目>。",
+    ];
+  }
+  const canvas = canvasConfigOf(project);
+  const problems = [];
+  for (const key of ["provider", "workspace", "board"]) {
+    const recorded = String(record[key] || "").trim();
+    const current = String(canvas[key] || "").trim();
+    if (recorded !== current) {
+      problems.push(`画布选择留痕与当前项目不一致：${key} 记录=${recorded || "(空)"}，项目=${current || "(空)"}。重新执行 --apply 或修正项目绑定。`);
+    }
+  }
+  if (!record.applied_at && !record.selected_at) {
+    problems.push("画布选择留痕缺少 selected_at/applied_at，无法证明本次加载已选择画布。重新执行 --apply。");
+  }
+  return problems;
+}
+
 export function applySelection(project, { force = false } = {}) {
   const selection = currentSelection();
   if (!selection) throw new Error("还没有选择画布。先运行 canvas_registry.mjs --menu 并选择或添加画布。");
@@ -195,7 +228,7 @@ export function applySelection(project, { force = false } = {}) {
   fs.mkdirSync(path.join(project, "00_producer"), { recursive: true });
   fs.writeFileSync(
     path.join(project, "00_producer/canvas-selection.json"),
-    `${JSON.stringify({ ...selection, applied_at: new Date().toISOString() }, null, 2)}\n`,
+    `${JSON.stringify({ ...selection, source: "registry-apply", applied_at: new Date().toISOString() }, null, 2)}\n`,
     "utf8",
   );
   return { ...selection, workspace_absolute: workspace };

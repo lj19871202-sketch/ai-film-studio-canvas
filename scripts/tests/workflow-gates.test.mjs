@@ -165,6 +165,31 @@ try {
   assert.equal(routeCReport.storyboard_digest, storyboardDigestOf(validBoard));
   assert.deepEqual(creationGateProblems(routeC.root, routeCConfig).problems, []);
 
+  const specProject = makeProject();
+  const specConfig = {
+    ...routeCConfig,
+    aspect: "9:16",
+    resolution: "1080P",
+    width: 1080,
+    height: 1920,
+    output_spec_status: "confirmed",
+  };
+  write(specProject.root, "00_producer/project.json", specConfig);
+  write(specProject.root, "04_storyboard/storyboard.json", {
+    aspect: "16:9",
+    width: 1920,
+    height: 1080,
+    shots: [{ shot_id: "S001" }],
+  });
+  const specResult = spawnSync(process.execPath, [
+    path.join(scripts, "plan_shot_prompts.mjs"), "--project", specProject.root,
+  ], { encoding: "utf8", windowsHide: true, timeout: 5000 });
+  assert.equal(specResult.status, 2, "分镜画幅与项目规格不一致必须阻断");
+  const specReport = JSON.parse(fs.readFileSync(path.join(specProject.root, "04_storyboard/shot-prompt-plan.json"), "utf8"));
+  assert.ok(specReport.project_issues.some((item) => item.message.includes("分镜画幅")), "项目级规格冲突必须写入报告");
+  assert.equal(specReport.output_spec.resolution, "1080P");
+  assert.match(specReport.platform_guidance, /9:16/);
+
   for (const flag of ["--allow-unplanned", "--no-rules"]) {
     const result = spawnSync(process.execPath, [path.join(scripts, "plan_continuity.mjs"), "--project", plain.root, flag], { encoding: "utf8", windowsHide: true });
     assert.equal(result.status, 1);

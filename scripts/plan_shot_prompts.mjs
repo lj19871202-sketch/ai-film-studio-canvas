@@ -21,6 +21,7 @@ import {
 } from "./lib/channel-gate.mjs";
 import { styleGateProblems } from "./lib/style-gate.mjs";
 import { modelPromptProfile, storyboardReferenceProblems } from "./lib/model-prompt-adapter.mjs";
+import { outputSpecOf, outputSpecProblems, platformPrompt } from "./lib/output-spec.mjs";
 
 /**
  * 按 production_profile 审计分镜，给出逐镜改写建议。
@@ -120,6 +121,13 @@ if (shots.length === 0) {
   console.error("storyboard.json 没有镜头。");
   process.exit(1);
 }
+const outputSpec = outputSpecOf(config, board);
+const requireResolution =
+  Object.hasOwn(config, "resolution") ||
+  ["user", "assumed"].includes(config.field_sources?.resolution);
+const projectIssues = outputSpecProblems(config, board, { requireResolution }).map((message) =>
+  record("output-spec-mismatch", message),
+);
 const outFile = path.resolve(
   project,
   args.out || "04_storyboard/shot-prompt-plan.json",
@@ -138,11 +146,15 @@ if (profileRoute === "C") {
     channel_contract_digest: channelContractOf(config, project).digest,
     storyboard_digest: storyboardDigestOf(board),
     script_digest: scriptDigest,
+    output_spec: outputSpec,
+    platform_guidance: platformPrompt(config),
+    project_issues: projectIssues,
     profile_source: config.production_profile ? "project" : "channel-plan",
     profile_warnings: [],
     summary: {
       shots: shots.length,
       shots_with_hard_issues: 0,
+      project_issues: projectIssues.length,
       suggestions: 0,
       estimated_beats: 0,
       shots_with_directing: 0,
@@ -155,6 +167,7 @@ if (profileRoute === "C") {
       route_model: null,
       keyframe_required: false,
       duration: shot.duration,
+      output_spec: outputSpec,
       directing_fields: 0,
       must_hit: [],
       issues: [],
@@ -165,7 +178,8 @@ if (profileRoute === "C") {
   ensureDir(path.dirname(outFile));
   fs.writeFileSync(outFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   console.log("路线 C 是实拍混剪：已记录免检报告，分镜与剧本摘要仍可被下游验真。");
-  process.exit(0);
+  for (const issue of projectIssues) console.error(`[${issue.code}] ${issue.message}`);
+  process.exit(projectIssues.length ? 2 : 0);
 }
 // 分镜必须先和已确认渠道对齐：没有封印就说明它是按模型选之前写的，
 // 时长、运镜与接力都可能是另一条路线的写法。
@@ -535,6 +549,7 @@ const reportShots = shots.map((shot, index) => {
   return {
     shot_id: shotId,
     scene_id: shot.scene_id || null,
+    output_spec: outputSpec,
     video_route: isStaticRoute ? null : route,
     route_reason: routeInfo.reason,
     route_model: isStaticRoute ? null : routeModel(route),
@@ -562,7 +577,8 @@ const reportShots = shots.map((shot, index) => {
   };
 });
 
-const hardCount = reportShots.filter((shot) => shot.issues.length > 0).length;
+const shotHardCount = reportShots.filter((shot) => shot.issues.length > 0).length;
+const hardCount = shotHardCount + (projectIssues.length ? 1 : 0);
 const suggestionCount = reportShots.reduce(
   (total, shot) => total + shot.suggestions.length,
   0,
@@ -576,11 +592,15 @@ const payload = {
   channel_contract_digest: channelContractOf(config, project).digest,
   storyboard_digest: storyboardDigestOf(board),
   script_digest: scriptDigest,
+  output_spec: outputSpec,
+  platform_guidance: platformPrompt(config),
+  project_issues: projectIssues,
   profile_source: config.production_profile ? "project" : "channel-plan",
   profile_warnings: profileWarnings,
   summary: {
     shots: reportShots.length,
-    shots_with_hard_issues: hardCount,
+    shots_with_hard_issues: shotHardCount,
+    project_issues: projectIssues.length,
     suggestions: suggestionCount,
     estimated_beats: reportShots.filter(
       (shot) => shot.action_beats_source === "estimated",
@@ -600,6 +620,8 @@ const md = `# 分镜提示词审计
 - 项目：\`${project}\`
 - 路线：${payload.route}（${payload.segment_link_mode}）
 - 约束来源：${payload.profile_source}
+- 画幅/分辨率：${payload.output_spec?.aspect || "未确认"} / ${payload.output_spec?.resolution || "未确认"}${payload.output_spec?.width ? `（${payload.output_spec.width}x${payload.output_spec.height}）` : ""}
+- 画幅提示词约束：${payload.platform_guidance || "未配置"}
 - 配置提醒：${profileWarnings.length ? profileWarnings.join("；") : "无"}
 - 镜头：${payload.summary.shots} 个；有硬问题 ${payload.summary.shots_with_hard_issues} 个；建议 ${payload.summary.suggestions} 条
 - 导演字段：${payload.summary.shots_with_directing}/${payload.summary.shots} 个镜头写了 directing
@@ -625,6 +647,8 @@ ${shot.suggestions.map((item) => `- [建议] ${item.message}`).join("\n")}`.trim
   )
   .join("\n\n")}
 
+${projectIssues.length ? `## 项目级硬问题\n\n${projectIssues.map((item) => `- [硬] ${item.message}`).join("\n")}` : ""}
+
 * 带 \\* 的节拍数由 action 文本估算；在分镜里写 \`action_beats\` 可直接覆盖。
 `;
 const mdFile = /\.json$/i.test(outFile)
@@ -638,7 +662,7 @@ if (args.json) {
   console.log(`分镜审计：${outFile}`);
   console.log(`可读报告：${mdFile}`);
   console.log(
-    `镜头 ${payload.summary.shots} 个；有硬问题 ${hardCount} 个；建议 ${suggestionCount} 条`,
+    `镜头 ${payload.summary.shots} 个；有硬问题 ${shotHardCount} 个；项目级硬问题 ${projectIssues.length} 个；建议 ${suggestionCount} 条`,
   );
   for (const shot of reportShots) {
     for (const item of shot.issues) {

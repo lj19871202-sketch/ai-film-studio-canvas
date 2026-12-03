@@ -14,6 +14,8 @@ import { findFrameFile } from "./timeline.mjs";
 import { sampleGateProblems } from "./route-b-sample.mjs";
 import { deliveryPlanOf } from "./delivery-plan.mjs";
 import { rightsGateProblems } from "./rights-gate.mjs";
+import { canvasSelectionProblems } from "./canvas-registry.mjs";
+import { readMediaReviews } from "./media-review.mjs";
 
 export const WORKFLOW_VERSION = 1;
 export const WORKFLOW_STAGES = [
@@ -119,8 +121,8 @@ export function stageInputs(project, id) {
     style: ["00_producer/project.json", "03_direction/visual-bible.json", "03_direction/style-choice.json"],
     script: ["00_producer/project.json", "01_story/structure.json", "01_story/structure-check.json", "02_script/script.json", "02_script/dialogue-fidelity.json"],
     storyboard: ["00_producer/project.json", "02_script/script.json", "03_direction/visual-bible.json", "03_direction/style-choice.json", "04_storyboard/storyboard.json", "04_storyboard/shot-prompt-plan.json", "04_storyboard/continuity-plan.json", "04_storyboard/storyboard-refinement.json", "04_storyboard/storyboard-refinement.applied.json"],
-    canvas: ["01_story", "02_script/script.json", "03_direction", "04_storyboard/storyboard.json", "04_storyboard/.canvas-sync.json"],
-    assets: ["04_storyboard/storyboard.json", "05_assets/asset-manifest.json", "05_assets/asset-tasks.json", "08_records/reference-audit.json"],
+    canvas: ["00_producer/canvas-selection.json", "01_story", "02_script/script.json", "03_direction", "04_storyboard/storyboard.json", "04_storyboard/.canvas-sync.json"],
+    assets: ["04_storyboard/storyboard.json", "05_assets/asset-manifest.json", "05_assets/asset-tasks.json", "08_records/reference-audit.json", "reviews"],
     frames: ["04_storyboard/storyboard.json", "04_storyboard/must-hit.json"],
     videos: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video/video-tasks.json", "06_edit/timeline.json", "06_edit/b-route-sample.json"],
     render: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json"],
@@ -164,7 +166,7 @@ function dependencyFingerprint(project, id, state = null) {
   return digest(dependencies);
 }
 
-export function stageProblems(project, id, { approval = false } = {}) {
+export function stageProblems(project, id, { approval = false, approving = false } = {}) {
   const config = configOf(project);
   const board = boardOf(project);
   const shots = shotsOf(project);
@@ -202,6 +204,8 @@ export function stageProblems(project, id, { approval = false } = {}) {
     ];
   }
   if (id === "canvas") {
+    const selection = canvasSelectionProblems(project);
+    if (selection.length) return selection;
     try {
       const state = canvasBoardState(project);
       if (!state.manifest) return ["尚无本次画布发布记录。"];
@@ -212,15 +216,30 @@ export function stageProblems(project, id, { approval = false } = {}) {
   if (id === "assets") {
     const rights = rightsGateProblems(project);
     if (route === "C") {
-      if (!approval) return rights;
+      const reviewProblems = [];
+      if (approving || approval) {
+        const reviews = readMediaReviews(project, { prefix: "05_assets" });
+        if (!reviews.items.length) {
+          reviewProblems.push("缺少资产看图登记：先用 review_media.mjs 登记本次实拍素材或素材联系表审查。");
+        }
+        reviewProblems.push(...reviews.problems);
+      }
+      if (!approval) return [...rights, ...reviewProblems];
       const record = readJson(file(project, "00_producer/asset-approval.json"));
       const problems = record?.subject_sha256 === stageFingerprint(project, id) && String(record.note || "").trim() && record.confirmed_at ? [] : ["缺少用户实拍素材来源与授权的人工确认。"];
-      return [...rights, ...problems];
+      return [...rights, ...reviewProblems, ...problems];
     }
     if (!readJson(file(project, "05_assets/asset-tasks.json"))) return ["缺少本阶段资产任务执行记录。"];
     if (!readJson(file(project, "05_assets/asset-manifest.json"))) return ["缺少资产清单，不能以免检方式通过资产验收。"];
     if (assetEvidence(project).some((item) => !item.sha256)) return ["资产清单引用的文件缺失，不能通过资产验收。"];
     const problems = referenceProblems(project, shots);
+    if (approving || approval) {
+      const reviews = readMediaReviews(project, { prefix: "05_assets" });
+      if (!reviews.items.length) {
+        problems.push("缺少资产看图登记：先用 make_review_sheets.mjs / make_review_thumbs.mjs 生成联系表或缩略图，再用 review_media.mjs 登记本次审查。");
+      }
+      problems.push(...reviews.problems);
+    }
     if (approval) {
       const record = readJson(file(project, "00_producer/asset-approval.json"));
       if (record?.subject_sha256 !== stageFingerprint(project, id) || !String(record.note || "").trim() || !record.confirmed_at) problems.push("缺少绑定当前资产、带说明的人工通过记录。");
@@ -283,7 +302,8 @@ export function frameApproval(project, note) {
 
 function assetApproval(project, note) {
   if (!String(note || "").trim()) throw Object.assign(new Error("资产人工验收必须填写 --note。"), { code: 2 });
-  return { version: 1, stage: "assets", result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: stageFingerprint(project, "assets"), assets: assetEvidence(project) };
+  const reviews = readMediaReviews(project, { prefix: "05_assets" });
+  return { version: 1, stage: "assets", result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: stageFingerprint(project, "assets"), assets: assetEvidence(project), reviews: { sessions: reviews.sessions, items: reviews.items } };
 }
 
 export class WorkflowState {
@@ -369,7 +389,7 @@ export class WorkflowState {
     if (!definition.manual) throw Object.assign(new Error(`${id} 不是人工确认阶段。`), { code: 2 });
     if (!String(note || "").trim()) throw Object.assign(new Error(`${definition.label}必须填写 --note，记录人工依据。`), { code: 2 });
     if (current.status !== "awaiting_approval") throw Object.assign(new Error(`${id} 尚未执行并生成本阶段待确认记录，不能直接登记通过。`), { code: 2 });
-    const problems = stageProblems(this.project, id);
+    const problems = stageProblems(this.project, id, { approving: true });
     if (problems.length) throw Object.assign(new Error(problems.join("\n")), { code: 2 });
     const approval = id === "assets" ? assetApproval(this.project, note) : id === "frames" ? frameApproval(this.project, note) : null;
     if (approval) {

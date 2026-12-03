@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WorkflowState, WORKFLOW_STAGES, stageProblems, stageFingerprint, deliveryUnits } from "../lib/workflow-state.mjs";
 import { digest } from "../lib/canvas-runtime.mjs";
+import { registerMediaReview } from "../lib/media-review.mjs";
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-state-"));
@@ -121,6 +122,15 @@ for (const id of ["intake", "spec", "channels", "style", "script", "storyboard"]
   outputState.start(id);
   outputState.finish(id, "passed", { approval: { note: "已确认" } });
 }
+fs.mkdirSync(path.join(outputRoot, "00_producer"), { recursive: true });
+fs.writeFileSync(path.join(outputRoot, "00_producer/canvas-selection.json"), JSON.stringify({
+  source: "registry",
+  provider: "toonflow",
+  workspace: "toonflow",
+  board: "ai-film-studio-canvas",
+  selected_at: new Date().toISOString(),
+  applied_at: new Date().toISOString(),
+}));
 outputState.start("canvas");
 fs.mkdirSync(path.join(outputRoot, "04_storyboard"), { recursive: true });
 fs.writeFileSync(path.join(outputRoot, "04_storyboard/.canvas-sync.json"), JSON.stringify({ synchronized_at: "2026-11-26T01:18:24.000Z" }));
@@ -158,6 +168,35 @@ assert.equal(stageProblems(root, "frames", { approval: true }).length, 0);
 write("05_assets/frames/S001.png", "changed-frame");
 assert.ok(stageProblems(root, "frames", { approval: true }).some((item) => item.includes("S001")));
 assert.equal(new WorkflowState(root).inspect().stages.frames.status, "stale");
+
+const assetRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-assets-"));
+fs.mkdirSync(path.join(assetRoot, "00_producer"), { recursive: true });
+fs.mkdirSync(path.join(assetRoot, "04_storyboard"), { recursive: true });
+fs.mkdirSync(path.join(assetRoot, "05_assets/master"), { recursive: true });
+fs.writeFileSync(path.join(assetRoot, "00_producer/project.json"), JSON.stringify({ channels: { route: "A" } }));
+fs.writeFileSync(path.join(assetRoot, "04_storyboard/storyboard.json"), JSON.stringify({ shots: [{ shot_id: "S001" }] }));
+fs.writeFileSync(path.join(assetRoot, "05_assets/asset-tasks.json"), JSON.stringify({ tasks: [{ id: "master", status: "generated" }] }));
+fs.writeFileSync(path.join(assetRoot, "05_assets/asset-manifest.json"), JSON.stringify({ master: "05_assets/master/a.png" }));
+fs.writeFileSync(path.join(assetRoot, "05_assets/master/a.png"), "asset-one");
+assert.match(
+  stageProblems(assetRoot, "assets", { approving: true }).join("\n"),
+  /缺少资产看图登记/,
+  "资产审批必须有 review_media 看图登记",
+);
+registerMediaReview({ project: assetRoot, file: "05_assets/master/a.png", task: "master", note: "核对主图造型与文字", session: "asset-review-1" });
+assert.deepEqual(stageProblems(assetRoot, "assets", { approving: true }), []);
+const assetBefore = stageFingerprint(assetRoot, "assets");
+fs.writeFileSync(path.join(assetRoot, "05_assets/master/a.png"), "asset-two");
+assert.notEqual(stageFingerprint(assetRoot, "assets"), assetBefore, "资产或看图台账变化必须使审批失效");
+
+const canvasRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-canvas-selection-"));
+fs.mkdirSync(path.join(canvasRoot, "00_producer"), { recursive: true });
+fs.writeFileSync(path.join(canvasRoot, "00_producer/project.json"), JSON.stringify({ canvas: { provider: "toonflow", workspace: "toonflow", board: "ai-film-studio-canvas" } }));
+assert.match(stageProblems(canvasRoot, "canvas").join("\n"), /缺少画布选择留痕/);
+fs.writeFileSync(path.join(canvasRoot, "00_producer/canvas-selection.json"), JSON.stringify({ source: "default", provider: "toonflow", workspace: "toonflow", board: "ai-film-studio-canvas" }));
+assert.match(stageProblems(canvasRoot, "canvas").join("\n"), /默认值|未经用户选择/);
+fs.writeFileSync(path.join(canvasRoot, "00_producer/canvas-selection.json"), JSON.stringify({ source: "registry", provider: "toonflow", workspace: "toonflow", board: "ai-film-studio-canvas", applied_at: new Date().toISOString() }));
+assert.doesNotMatch(stageProblems(canvasRoot, "canvas").join("\n"), /缺少画布选择留痕|默认值|未经用户选择/);
 
 const directoryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-directory-"));
 fs.mkdirSync(path.join(directoryRoot, "00_producer"), { recursive: true });
@@ -212,6 +251,8 @@ for (const id of ["intake", "spec", "channels", "style", "script", "storyboard"]
   alias.start(id);
   alias.finish(id, "passed", { approval: { note: "已确认" } });
 }
+fs.mkdirSync(path.join(aliasRoot, "00_producer"), { recursive: true });
+fs.writeFileSync(path.join(aliasRoot, "00_producer/canvas-selection.json"), JSON.stringify({ source: "registry", provider: "toonflow", workspace: "toonflow", board: "ai-film-studio-canvas", applied_at: new Date().toISOString() }));
 const aliasRun = spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", aliasRoot, "--prepare"], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
 assert.doesNotMatch(aliasRun.stderr, /assets 不能执行：前置阶段 canvas 未通过/, "别名不能把自己的后续阶段误判为越级");
 

@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.7.0"
+  version: "1.8.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -43,6 +43,12 @@ node $s/canvas_registry.mjs --apply --project $p
 ```
 
 注册表默认是 `~/.codex/canvas-registry.json`，可用 `AI_FILM_CANVAS_REGISTRY` 覆盖。token 不写入注册表，只记录 `tokenEnv` 环境变量名。选择后先跑 `preflight_environment.mjs --project <项目>`；连接失败就回到候选菜单重选或补配置，不能跳过启动闸门。
+
+项目侧必须留下 `00_producer/canvas-selection.json`，且 `provider/workspace/board` 与 `project.json` 一致。`canvas_workflow.mjs` 在进入 `canvas` 及后续画布阶段前会硬校验该记录；默认值、缺失或与项目绑定不一致都会直接退出 2。旧项目先执行：
+
+```powershell
+node $s/canvas_registry.mjs --apply --project $p
+```
 
 ## 单画布契约
 
@@ -174,7 +180,7 @@ node $s/refine_storyboard.mjs --project $p --apply --confirm-reviewed "已逐镜
 
 分镜的 `references` 显式控制角色与场景时，`shot.props` 和 `scene_id` 仍会补齐参考；同一角色、道具或场景只连接一次。单场景定向返工直接复用该场景主图，不生成单格宫格。
 
-分镜定稿按模型真实能力经过 `scripts/lib/model-prompt-adapter.mjs`：强首尾帧、仅参考图和多模态参考使用不同提示词结构，具名模板仅来自模型声明的 `prompt_profile`。每个实际图片、视频、音频参考必须有明确用途、保留内容和禁止带入内容，统一写入 `reference_manifest`；缺用途、超模型预算或参考职责不完整时阻断，不能静默丢素材。旧项目须给角色、场景、道具显式补 `references[].use` 后重新审计封印。
+分镜定稿按模型真实能力经过 `scripts/lib/model-prompt-adapter.mjs`：强首尾帧、仅参考图和多模态参考使用不同提示词结构，具名模板仅来自模型声明的 `prompt_profile`。每个实际图片、视频、音频参考必须有明确用途、保留内容和禁止带入内容，统一写入 `reference_manifest`；缺用途、超模型预算或参考职责不完整时阻断，不能静默丢素材。旧项目须给角色、场景、道具显式补 `references[].use` 后重新审计封印。`plan_shot_prompts.mjs` 同时把已确认的画幅、分辨率与 `platformPrompt` 写入报告，并校验分镜画幅/尺寸；不一致按硬问题阻断，不能只靠生成阶段兜底。
 
 首帧提示词按 MUST-HIT 选择关键帧落点：硬约束命中结束态或中段态时，直接生成该完成瞬间，不能同时要求起始悬空态；纯白/纯黑满屏转场必须生成无主体纯色帧。试片失败先改命中镜头的提示词，不批量放大未验证批次。`--force-frames` 未付费时只重配节点与参考；旧图即使仍在磁盘上也必须标记为未就绪，不能进入联系表或 MUST-HIT 通过。生成失败同样保留旧图作历史证据，但就绪状态以 `05_assets/frame-tasks.json` 的 `frame_ready` 为准，不能只看文件存在。重配后旧图的 `pass/fail` 会按新素材退回 `pending`，需对新图重新验收；`pending` 不等于“从未生成”，汇报时要区分返工与首批未生成。`--max-shots` 按“已提交请求”计数：HTTP 4xx/5xx 或等待失败也可能已接单/计费，不能把额度退回；因此一批 20 次请求可能只有不到 20 张成图。批次摘要必须分别报告 ready 与 failed，不能用 `failed: 0` 掩盖失败请求。
 
@@ -203,9 +209,12 @@ node $s/canvas_workflow.mjs --project $p --stage assets --detach
 # 用户确认本批付费后执行
 node $s/canvas_workflow.mjs --project $p --stage assets --detach --allow-paid --budget-note "资产板已获本批授权"
 # 资产与首帧分别看图、分别审批；没有 MUST-HIT 的镜头也不能免除整体首帧审批。
+# 资产审批前必须至少有一条 review_media 登记（联系表或缩略图均可）。
 node $s/canvas_workflow.mjs --project $p --approve assets --note "已核对当前角色、道具、场景与参考绑定"
 node $s/canvas_workflow.mjs --project $p --approve frames --note "已逐张核对当前全部首帧与分镜动作"
 ```
+
+资产看图台账在 `reviews/*.json`，会纳入 `assets` 阶段指纹；登记文件缺失、SHA 变化或没有登记时，资产审批直接拒绝。只写审批说明不能替代看图登记。
 
 `--prepare` 和 `--deliver` 只用于真实终端手动串阶段，不在 Codex 对话中使用。一次只启动一个阶段：
 

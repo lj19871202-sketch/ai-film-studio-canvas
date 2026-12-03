@@ -18,6 +18,8 @@ node scripts/canvas_registry.mjs --select <序号|ID>
 
 注册表默认写入 `~/.codex/canvas-registry.json`，记录 provider、workspace、board、MCP 连接信息和 token 环境变量名，不保存 token 明文。新建项目用 `--canvas-from-registry` 套用；已有项目用 `--apply --project <项目>`，绑定不同画布时需用户确认后加 `--force`。
 
+项目侧必须留下 `00_producer/canvas-selection.json`。`canvas_workflow.mjs` 进入 `canvas` 及后续画布阶段前会校验它存在、来源不是默认值，并且 `provider/workspace/board` 与 `project.json` 一致；缺失或不一致直接阻断，旧项目先补一次 `--apply`。
+
 ## 一、配置位置
 
 项目级配置写在 `00_producer/project.json` 的 `canvas` 块：

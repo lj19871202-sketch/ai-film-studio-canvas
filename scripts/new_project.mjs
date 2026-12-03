@@ -62,6 +62,10 @@ const canvasWorkspace = String(
 );
 const canvasBoard = String(args["canvas-board"] || registeredCanvas?.board || existingProject?.canvas?.board || "ai-film-studio-canvas");
 const canvasMcp = registeredCanvas?.mcp && Object.keys(registeredCanvas.mcp).length ? registeredCanvas.mcp : null;
+const canvasExplicit =
+  args["canvas-provider"] !== undefined ||
+  args["canvas-workspace"] !== undefined ||
+  args["canvas-board"] !== undefined;
 const rawFps = args.fps ?? existingProject?.fps ?? 30;
 const fps = Number(rawFps);
 if (!Number.isFinite(fps) || fps < 12 || fps > 120) {
@@ -720,6 +724,25 @@ if (brief || assumeAll || hasCliInput) {
   created.push(`${existed ? "更新" : "创建"}：00_producer/project.json`);
 } else if (writeIfMissing("00_producer/project.json", `${JSON.stringify(project, null, 2)}\n`)) {
   created.push("00_producer/project.json");
+}
+// 画布选择留痕：canvas 阶段会硬校验此文件，默认值不能冒充用户选择。
+const selectionFile = path.join(root, "00_producer/canvas-selection.json");
+if (registeredCanvas || canvasExplicit || !fs.existsSync(selectionFile)) {
+  const selection = {
+    version: 1,
+    id: registeredCanvas?.id || (canvasProvider === "toonflow" ? "toonflow-default" : canvasProvider),
+    label: registeredCanvas?.label || (canvasProvider === "toonflow" ? "Toonflow 本地（默认）" : canvasProvider),
+    provider: canvasProvider,
+    workspace: canvasWorkspace,
+    board: canvasBoard,
+    ...(canvasMcp ? { mcp: canvasMcp } : {}),
+    source: registeredCanvas ? "registry" : canvasExplicit ? "explicit" : "default",
+    selected_at: now,
+    applied_at: now,
+  };
+  fs.mkdirSync(path.dirname(selectionFile), { recursive: true });
+  fs.writeFileSync(selectionFile, `${JSON.stringify(selection, null, 2)}\n`, "utf8");
+  created.push("00_producer/canvas-selection.json");
 }
 if (writeIfMissing("06_edit/timeline.json", `${JSON.stringify(timeline, null, 2)}\n`)) created.push("06_edit/timeline.json");
 // 片型从项目内容自动推导，写入 auto_profile；没有手工覆盖入口。

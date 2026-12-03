@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./lib/workflow-state.mjs";
+import { canvasSelectionProblems } from "./lib/canvas-registry.mjs";
 import { writeHandoff } from "./lib/handoff.mjs";
 import {
   createJob,
@@ -48,6 +49,16 @@ canvas/assets/frames/videos/render/review/publish 在 Codex 对话中必须用 -
 
 const project = path.resolve(String(args.project));
 const tasksFile = path.join(project, "05_assets/asset-tasks.json");
+const CANVAS_STAGES = new Set(["canvas", "assets", "frames", "videos", "render", "review", "publish"]);
+
+function assertCanvasSelection(stage) {
+  if (!CANVAS_STAGES.has(stage)) return;
+  const problems = canvasSelectionProblems(project);
+  if (problems.length) {
+    console.error(`画布启动闸门未通过：\n${problems.join("\n")}`);
+    process.exit(2);
+  }
+}
 
 function printJobStatus(projectPath, reference) {
   scanUnfinished(projectPath);
@@ -140,6 +151,7 @@ if (args.detach) {
       process.exit(2);
     }
   }
+  assertCanvasSelection(stage);
   guardActiveJob(project);
   const batchId = newBatchId(stage);
   const total = totalForStage(stage);
@@ -177,6 +189,7 @@ if (args["job-resume"]) {
     console.error("--job-resume 当前只支持 assets；首帧与视频将在下一阶段接入。");
     process.exit(2);
   }
+  assertCanvasSelection(job.stage);
   launchJob(job.batch_id, job.stage, { resume: true });
   console.log(`批次 ${job.batch_id} 已恢复。`);
   console.log(`查看状态：node scripts/canvas_workflow.mjs --project "${project}" --job-status ${job.batch_id}`);
@@ -202,7 +215,7 @@ const planned = activeJob ? [activeJob.stage]
       : args.deliver ? ["render", "review", "publish"]
         : [workflow.inspect().next].filter(Boolean);
 if (args.check) {
-  console.log(JSON.stringify({ project, ...workflow.inspect() }, null, 2));
+  console.log(JSON.stringify({ project, canvas_selection_problems: canvasSelectionProblems(project), ...workflow.inspect() }, null, 2));
   process.exit(0);
 }
 if (args.approve) {
@@ -233,6 +246,8 @@ if (!activeJob && !args.detach && !args.foreground && !args.prepare && !args.del
     process.exit(2);
   }
 }
+const canvasStage = selectedStages().find((id) => CANVAS_STAGES.has(id));
+if (canvasStage) assertCanvasSelection(canvasStage);
 const localOnly = selectedStages().every((id) => ["intake", "spec", "channels", "style", "script", "storyboard"].includes(id));
 const runtime = localOnly ? null : new CanvasRuntime({ project, skillDir });
 if (runtime) {
