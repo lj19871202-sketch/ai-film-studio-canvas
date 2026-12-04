@@ -51,6 +51,7 @@ const SHOT_FIELDS = [
   "gen_duration",
   "printed_text",
   "in_image_text",
+  "prompt_i18n",
 ];
 
 function shotFieldsOf(shot = {}) {
@@ -72,6 +73,7 @@ export function clipFingerprint({
   audio_reference_files = [],
   lip_mode = null,
   prompt_adapter = PROMPT_ADAPTER_VERSION,
+  prompt_language = null,
 } = {}) {
   const payload = {
     shot: shotFieldsOf(shot),
@@ -84,6 +86,7 @@ export function clipFingerprint({
     audio_reference_files: (audio_reference_files || []).map(pick),
     lip_mode: pick(lip_mode),
     prompt_adapter: pick(prompt_adapter),
+    ...(prompt_language ? { prompt_language: pick(prompt_language) } : {}),
   };
   return {
     ...payload,

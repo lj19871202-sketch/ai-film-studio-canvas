@@ -89,6 +89,13 @@ import {
 } from "./lib/model-selection.mjs";
 import { aspectFromDimensions, imageSizeFor, outputSpecProblems, platformPrompt, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
 import { adaptFramePrompt, adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
+import {
+  promptLanguagePolicy,
+  promptLanguageRecord,
+  referencePromptOf,
+  resolvePromptLanguage,
+  submittedPromptOf,
+} from "./lib/prompt-language.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -2753,6 +2760,11 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   }
 
   const promptProfile = modelPromptProfile(routeModel, { route: shotVideoRoute });
+  const languageState = resolvePromptLanguage({
+    policy: promptLanguagePolicy(config),
+    profile: promptProfile,
+    shot,
+  });
   if (
     promptProfile.route_supported === false &&
     promptProfile.spec_source !== "missing"
@@ -3094,6 +3106,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       : [],
     lip_mode: lipSync.lip_mode,
     prompt_adapter: modelPromptProfile(model, { route: shotVideoRoute }).token,
+    prompt_language: languageState.mode,
   });
   await client.call(
     "nodeTools",
@@ -3136,6 +3149,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   }
   const renderedPrompt = promptProfile.renderer
     ? buildDedicatedPrompt(promptProfile, {
+        language: languageState.mode,
         shot: { ...shot, ratio },
         manifest: referenceManifest,
         subjectText: (shot.characters || []).map(characterOf).filter(Boolean).join("。"),
@@ -3156,11 +3170,17 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
         styleText: STYLE,
         styleNote: STYLE_NOTE,
         styleNegative: STYLE_NEGATIVE,
-        hints: storyboardPromptHints(storyboardRules, shot),
+        hints: storyboardPromptHints(storyboardRules, shot, { language: "zh" }),
+        hintsEn: storyboardPromptHints(storyboardRules, shot, { language: "en" }),
         printedText: shot.printed_text || "",
         textStrategyPrompt: textStrategyPromptLine(textStrategy, {
           printedText: shot.printed_text || "",
           planned: shot.in_image_text || "",
+        }),
+        textStrategyPromptEn: textStrategyPromptLine(textStrategy, {
+          printedText: shot.printed_text || "",
+          planned: shot.in_image_text || "",
+          language: "en",
         }),
         lipSync,
         soundDesign: String(shot.directing?.sound || "").trim(),
@@ -3175,7 +3195,14 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     : null;
   const builtPrompt = adaptShotPrompt(
     renderedPrompt
-      ? { profile: promptProfile, shot: { ...shot, ratio }, manifest: referenceManifest, renderedPrompt }
+      ? {
+          profile: promptProfile,
+          shot: { ...shot, ratio },
+          manifest: referenceManifest,
+          renderedPrompt,
+          language: languageState.mode,
+          submit: languageState.submit,
+        }
       : {
           profile: promptProfile,
           shot: { ...shot, ratio },
@@ -3187,9 +3214,12 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
                 endFrame: Boolean(endFrame),
                 lipSync,
               }).prompt],
+          language: languageState.mode,
+          submit: languageState.submit,
         },
   );
-  const prompt = builtPrompt;
+  const prompt = submittedPromptOf(builtPrompt, languageState.submit);
+  const promptReference = referencePromptOf(builtPrompt, languageState.submit);
   await client.call(
     "nodeTools",
     { nodeId: videoNodeId, name: "node:setPrompt", args: { prompt } },
@@ -3287,8 +3317,13 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     prompt_version: "v03",
     prompt_adapter: promptProfile.token,
     prompt_adapter_version: promptProfile.version,
+    prompt_language: promptLanguageRecord(languageState, {
+      chars: [...prompt].length,
+      referenceChars: promptReference ? [...promptReference].length : null,
+    }),
     reference_manifest: referenceManifest,
     prompt,
+    ...(promptReference ? { prompt_reference: promptReference } : {}),
     status: "configured",
     task_id: null,
     attempt_no: Number(taskMap.get(shotId)?.attempt_no || 0),

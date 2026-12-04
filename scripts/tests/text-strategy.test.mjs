@@ -28,4 +28,13 @@ assert.match(none, /不出现任何文字/);
 const inImage = textStrategyPromptLine("in_image", { planned: "29.40亿" });
 assert.match(inImage, /只允许出现「29\.40亿」/);
 
+const postEn = textStrategyPromptLine("post", { printedText: "德阳", language: "en" });
+assert.match(postEn, /apart from the pre-printed "德阳"/);
+assert.match(postEn, /no subtitles, titles, numbers/);
+assert.match(textStrategyPromptLine("none", { language: "en" }), /no words, numbers/);
+assert.match(
+  textStrategyPromptLine("in_image", { planned: "29.40亿", language: "en" }),
+  /only "29\.40亿" is allowed/,
+);
+
 console.log("text-strategy.test：全部通过");

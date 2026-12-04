@@ -44,6 +44,7 @@ for (const [label, patch] of [
   ["gen_duration", { gen_duration: 8 }],
   ["scene_id", { scene_id: "LOC02" }],
   ["native_dialogue", { native_dialogue: true }],
+  ["prompt_i18n", { prompt_i18n: { en: { action: "opens the envelope" } } }],
 ]) {
   assert.notEqual(
     clipFingerprint({ ...plan, shot: { ...shot, ...patch } }).digest,
@@ -61,6 +62,7 @@ for (const [label, patch] of [
   ["reference_video_from", { reference_video_from: "S002" }],
   ["audio_reference_files", { audio_reference_files: ["05_audio/line1.mp3"] }],
   ["lip_mode", { lip_mode: "sync" }],
+  ["prompt_language", { prompt_language: "bilingual" }],
 ]) {
   assert.notEqual(
     clipFingerprint({ ...plan, ...patch }).digest,

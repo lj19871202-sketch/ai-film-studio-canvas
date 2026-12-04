@@ -23,6 +23,12 @@ import { styleGateProblems } from "./lib/style-gate.mjs";
 import { modelPromptProfile, storyboardReferenceProblems } from "./lib/model-prompt-adapter.mjs";
 import { promptSpecProblemsForConfig } from "./lib/model-prompt-specs.mjs";
 import { outputSpecOf, outputSpecProblems, platformPrompt } from "./lib/output-spec.mjs";
+import {
+  promptI18nProblems,
+  promptLanguagePolicy,
+  promptLanguageRecord,
+  resolvePromptLanguage,
+} from "./lib/prompt-language.mjs";
 
 /**
  * 按 production_profile 审计分镜，给出逐镜改写建议。
@@ -130,6 +136,7 @@ const requireResolution =
 const promptSpec = promptSpecProblemsForConfig(config, {
   strict: Boolean(args["strict-prompt-specs"]),
 });
+const promptLanguagePolicyValue = promptLanguagePolicy(config);
 const projectIssues = [
   ...outputSpecProblems(config, board, { requireResolution }).map((message) =>
     record("output-spec-mismatch", message),
@@ -158,6 +165,7 @@ if (profileRoute === "C") {
     platform_guidance: platformPrompt(config),
     project_issues: projectIssues,
     prompt_specs: promptSpec,
+    prompt_language_policy: promptLanguagePolicyValue,
     profile_source: config.production_profile ? "project" : "channel-plan",
     profile_warnings: promptSpec.warnings.map((item) => `提示词规范：${item.message}`),
     summary: {
@@ -309,6 +317,13 @@ const reportShots = shots.map((shot, index) => {
   const route = isStaticRoute ? "static" : routeInfo.route;
   const modelDeclaration = isStaticRoute ? null : routeModelDeclaration(route);
   const promptProfile = modelDeclaration ? modelPromptProfile(modelDeclaration, { route }) : null;
+  const languageState = promptProfile
+    ? resolvePromptLanguage({
+        policy: promptLanguagePolicyValue,
+        profile: promptProfile,
+        shot,
+      })
+    : null;
   const referenceCheck = isStaticRoute ? { problems: [], intents: [] } : storyboardReferenceProblems(shot, { route, model: modelDeclaration });
   const previousShot = index > 0 ? shots[index - 1] : null;
   const outputUsage = isStaticRoute
@@ -324,6 +339,15 @@ const reportShots = shots.map((shot, index) => {
   const estBeats = explicitBeats ?? estimateActionBeats(shot.action);
   const issues = [];
   const suggestions = [];
+  if (languageState?.requires_i18n) {
+    for (const problem of promptI18nProblems({ profile: promptProfile, shot })) {
+      issues.push(record("prompt-i18n-missing", `${shotId}: ${problem}`));
+    }
+  } else if (languageState?.mode === "bilingual") {
+    for (const problem of promptI18nProblems({ profile: promptProfile, shot })) {
+      suggestions.push(record("prompt-i18n-incomplete", `${shotId}: ${problem}`));
+    }
+  }
   for (const problem of referenceCheck.problems) issues.push(record("reference-purpose-or-capability", problem));
   const keyframe = isStaticRoute
     ? { level: "required", reason: "路线 B 无视频模型，只能靠首帧运镜" }
@@ -576,6 +600,9 @@ const reportShots = shots.map((shot, index) => {
           digest: promptProfile.spec_digest,
         }
       : null,
+    prompt_language: languageState
+      ? promptLanguageRecord(languageState)
+      : null,
     reference_intent: referenceCheck.intents,
     keyframe_required: keyframe.level === "required",
     keyframe_reason: keyframe.reason,
@@ -618,6 +645,7 @@ const payload = {
   platform_guidance: platformPrompt(config),
   project_issues: projectIssues,
   prompt_specs: promptSpec,
+  prompt_language_policy: promptLanguagePolicyValue,
   profile_source: config.production_profile ? "project" : "channel-plan",
   profile_warnings: profileWarnings,
   summary: {

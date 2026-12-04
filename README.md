@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.13.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.14.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-47%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -31,7 +31,7 @@
 - **变更自动失效**：上游文件、分镜、资产、首帧或审批对象变化，下游旧通过自动变为 `stale` 或 `blocked`。
 - **画布可选**：每次重新加载技能先选择画布，历史画布作为候选，也可以注册新画布。
 - **生成源可选**：其他画布的 MCP 只能提交部分任务时，用 `--add-source` 登记为生成源；模型并入 `channels`，Computer Use 在网页端提交，结果回灌 Toonflow 节点。
-- **模型提示词规范**：按完整 `provider/modelId` 精确匹配提示词模板、参考标签、语言和长度上限；缺规范默认警告，`verified` 策略直接阻断。
+- **模型提示词规范**：按完整 `provider/modelId` 精确匹配提示词模板、参考标签、语言和长度上限；支持 `prompt_language=en|bilingual` 的中英对照，缺英文块在分镜阶段阻断。
 - **网页端模型探测（可选）**：MCP 模型清单缺少网页端模型时，用 Computer Use 只观察模型选择器并截图留痕；用户确认型号后才并入渠道清单，不绕过渠道闸门。
 - **减少往返**：共享 MCP 会话、差量同步、工作区路径引用，不通过 Base64 搬运媒体。
 - **可迁移部署**：不要求固定盘符，不要求在技能目录执行 `npm install`；依赖和验收方式见 [DEPLOYMENT.md](DEPLOYMENT.md)。
@@ -212,6 +212,12 @@ node scripts/prompt_specs.mjs --validate
 路线/媒体不匹配在任何策略下都阻断，模型规范没覆盖的线路不能靠通用模板兜底。
 `prompt_spec_policy: "verified"` 或命令加 `--strict-prompt-specs` 时，
 缺规范和 `provisional` 直接阻断。
+
+`channels.prompt_language` 控制交付语言：`auto` 保持老项目行为，分镜提供
+`prompt_i18n.en` 时自动出中英对照；`en` / `bilingual` 强制要求英文块。
+MiniMax H3 用结构化英文字段并只向节点提交英文版，Seedance 保持中文原生版；
+另一版写入 `prompt_reference`，脚本不做机器翻译。
+
 仓库内置条目均为 `provisional` + `capability-derived`，不是厂商文档核验过的私有规范；
 拿到官方文档、模型声明或可复现样例后再升级为 `verified`。详见
 [references/model-prompt-specs.md](references/model-prompt-specs.md)。

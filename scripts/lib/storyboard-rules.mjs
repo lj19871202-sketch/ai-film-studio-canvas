@@ -139,6 +139,14 @@ function intensityLabel(value) {
   return "夸张，短剧式强反应，表情与音量都推到最大";
 }
 
+function intensityLabelEn(value) {
+  if (value <= 2) return "restrained, carried by the eyes and pauses, with no amplified movement";
+  if (value <= 4) return "contained, with emotion pressed into the action and only one outward release";
+  if (value <= 6) return "natural, following the event without performing the emotion itself";
+  if (value <= 8) return "full, allowing widened eyes, clenched teeth, and rimmed eyes at the conflict, with the key line breaking out";
+  return "heightened short-drama reaction, with expression and volume pushed to the maximum";
+}
+
 function cameraLabel(value) {
   if (value <= 2) return "静态，固定机位为主，只在情绪高点轻推";
   if (value <= 4) return "稳定，固定机位与缓慢推拉，对话用正反打";
@@ -147,8 +155,33 @@ function cameraLabel(value) {
   return "强烈，镜头本身参与冲突，快速推拉摇移，不做无意义环绕";
 }
 
-export function storyboardPromptHints(rules = {}, shot = {}) {
+function cameraLabelEn(value) {
+  if (value <= 2) return "static, mostly locked off, with only a slight push at emotional peaks";
+  if (value <= 4) return "steady, locked-off shots and slow push-pull, with dialogue covered in shot-reverse-shot";
+  if (value <= 6) return "standard, following the action with clear start and end framing";
+  if (value <= 8) return "kinetic, allowing tracking, whip pans, and fast push-ins, but only in service of one action";
+  return "intense, with the camera participating in the conflict through fast push-pull-pan moves and no meaningless orbit";
+}
+
+export function storyboardPromptHints(rules = {}, shot = {}, { language = "zh" } = {}) {
   const normalized = normalizeStoryboardRules(rules);
+  if (language === "en") {
+    const transition =
+      shot.transition === "fade"
+        ? "Transition: fade through black."
+        : normalized.transition === "smart"
+          ? "Transition: hard cut by default; black fade for scene jumps; white flash for memory."
+          : {
+              cut: "Transition: hard cut.",
+              "fade-black": "Transition: fade through black.",
+              "flash-white": "Transition: white flash.",
+            }[normalized.transition];
+    return [
+      `Performance intensity ${normalized.performance_intensity}/10: ${intensityLabelEn(normalized.performance_intensity)}.`,
+      `Camera energy ${normalized.camera_energy}/10: ${cameraLabelEn(normalized.camera_energy)}.`,
+      transition,
+    ];
+  }
   const transition =
     shot.transition === "fade"
       ? "转场：黑场过渡"

@@ -1,5 +1,6 @@
 import { directingPromptLines } from "./directing-fields.mjs";
 import { continuousShotPromptLine, mustHitPromptLine } from "./shot-contract.mjs";
+import { bilingualPrompt } from "./prompt-language.mjs";
 
 const MEDIA_LABEL = {
   image: "@图片",
@@ -113,7 +114,7 @@ function propOrientationRule(propText) {
  * - 每个 @音频N 必须说明口型、音色或延续用途。
  * 渲染结果直接提交画布，不能再套通用 reference-slots 外壳。
  */
-export function buildSeedance2Prompt({
+function buildSeedance2ZhPrompt({
   shot = {},
   manifest,
   subjectText = "",
@@ -363,4 +364,39 @@ export function buildSeedance2Prompt({
   ]
     .filter((item) => item !== null && item !== undefined && item !== "")
     .join("\n");
+}
+
+/**
+ * Seedance 的中文骨架是模型原生写法，不套 H3 字段名。
+ * 英文版要求分镜提供 `prompt_i18n.en.prompt` 整段提示词；中文版仍由脚本装配，
+ * 双语模式下节点只提交中文版，英文版留作对照与复核。
+ */
+export function buildSeedance2Prompt(input = {}) {
+  const language = input.language || "mixed";
+  if (language === "en") {
+    const english = text(input.shot?.prompt_i18n?.en?.prompt);
+    if (!english) {
+      throw Object.assign(
+        new Error(
+          "Seedance 英文版需要 shot.prompt_i18n.en.prompt；脚本不翻译中文脚手架。",
+        ),
+        { code: 2 },
+      );
+    }
+    return english;
+  }
+  const zh = buildSeedance2ZhPrompt(input);
+  if (language === "bilingual") {
+    const english = text(input.shot?.prompt_i18n?.en?.prompt);
+    if (!english) {
+      throw Object.assign(
+        new Error(
+          "Seedance 双语版需要 shot.prompt_i18n.en.prompt；脚本不翻译中文脚手架。",
+        ),
+        { code: 2 },
+      );
+    }
+    return bilingualPrompt(english, zh);
+  }
+  return zh;
 }

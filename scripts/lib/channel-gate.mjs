@@ -183,6 +183,9 @@ export function channelContractOf(config, project = null) {
     video_model_ref2va: channels.video_model_ref2va || null,
     ...(config.aspect ? { aspect: config.aspect } : {}),
     ...(resolution ? { resolution } : {}),
+    ...(channels.prompt_language && channels.prompt_language !== "auto"
+      ? { prompt_language: channels.prompt_language }
+      : {}),
     max_shot_seconds_fl2va: profile.max_shot_seconds_fl2va ?? null,
     max_shot_seconds_ref2va: profile.max_shot_seconds_ref2va ?? null,
     prompt_adapter: promptAdapterContractOf({
@@ -268,6 +271,7 @@ export function contractDiff(sealed = {}, current = {}) {
   // 只在现有值里出现时才比较分辨率，避免老项目被误报。
   if (sealed.aspect || current.aspect) fields.push("aspect");
   if (sealed.resolution || current.resolution) fields.push("resolution");
+  if (sealed.prompt_language || current.prompt_language) fields.push("prompt_language");
   if (sealed.external_sources || current.external_sources) fields.push("external_sources");
   return fields
     .filter((field) => stable(sealed[field]) !== stable(current[field]))

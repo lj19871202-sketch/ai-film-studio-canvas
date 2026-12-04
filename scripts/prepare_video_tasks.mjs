@@ -43,6 +43,13 @@ import {
 } from "./lib/video-modes.mjs";
 import { aspectFromDimensions, outputSpecProblems, platformPrompt } from "./lib/output-spec.mjs";
 import { adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelDeclarationForTasks, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
+import {
+  promptLanguagePolicy,
+  promptLanguageRecord,
+  referencePromptOf,
+  resolvePromptLanguage,
+  submittedPromptOf,
+} from "./lib/prompt-language.mjs";
 import { promptSpecProblemsForConfig } from "./lib/model-prompt-specs.mjs";
 
 /**
@@ -587,6 +594,11 @@ const tasks = shots.map((shot, index) => {
   const declaration = modelDeclarationOf(routeModel.spec);
   const declaredModel = modelDeclarationForTasks(declaration);
   const promptProfile = modelPromptProfile(declaredModel || routeModel, { route });
+  const languageState = resolvePromptLanguage({
+    policy: promptLanguagePolicy(config),
+    profile: promptProfile,
+    shot,
+  });
   if (
     promptProfile.route_supported === false &&
     promptProfile.spec_source !== "missing"
@@ -755,6 +767,7 @@ const tasks = shots.map((shot, index) => {
   });
   const renderedPrompt = promptProfile.renderer
     ? buildDedicatedPrompt(promptProfile, {
+        language: languageState.mode,
         shot: { ...shot, ratio },
         manifest: referenceManifest,
         subjectText: characterText(shot.characters),
@@ -773,11 +786,17 @@ const tasks = shots.map((shot, index) => {
         styleText: STYLE_TEXT,
         styleNote: STYLE_NOTE,
         styleNegative: STYLE_NEGATIVE,
-        hints: storyboardPromptHints(storyboardRules, shot),
+        hints: storyboardPromptHints(storyboardRules, shot, { language: "zh" }),
+        hintsEn: storyboardPromptHints(storyboardRules, shot, { language: "en" }),
         printedText: shot.printed_text || "",
         textStrategyPrompt: textStrategyPromptLine(textStrategy, {
           printedText: shot.printed_text || "",
           planned: shot.in_image_text || "",
+        }),
+        textStrategyPromptEn: textStrategyPromptLine(textStrategy, {
+          printedText: shot.printed_text || "",
+          planned: shot.in_image_text || "",
+          language: "en",
         }),
         lipSync,
         soundDesign: String(shot.directing?.sound || "").trim(),
@@ -790,31 +809,40 @@ const tasks = shots.map((shot, index) => {
           : {}),
       })
     : null;
-  const prompt =
-    route === "ref2va"
+  const prompt = renderedPrompt
+    ? adaptShotPrompt({
+        profile: promptProfile,
+        shot: { ...shot, ratio },
+        manifest: referenceManifest,
+        renderedPrompt,
+        language: languageState.mode,
+        submit: languageState.submit,
+      })
+    : route === "ref2va"
       ? adaptShotPrompt({
           profile: promptProfile,
           shot: { ...shot, ratio },
           manifest: referenceManifest,
-          renderedPrompt,
-          contentLines: renderedPrompt
-            ? []
-            : [
-                buildRef2vaTaskPrompt(shot, {
-                  hasFrame: plannedHasFrame,
-                  hasEndFrame: plannedHasEndFrame,
-                  ratio,
-                  lipSync,
-                }),
-              ],
+          contentLines: [
+            buildRef2vaTaskPrompt(shot, {
+              hasFrame: plannedHasFrame,
+              hasEndFrame: plannedHasEndFrame,
+              ratio,
+              lipSync,
+            }),
+          ],
+          language: languageState.mode,
+          submit: languageState.submit,
         })
-      : renderedPrompt || buildFl2vaPrompt(shot, {
+      : buildFl2vaPrompt(shot, {
           hasFrame: frameReady,
           tailFrame: Boolean(tailFrameFrom),
           endFrame: useEndFrame,
           lipSync,
         });
-  const promptChars = [...prompt].length;
+  const submittedPrompt = submittedPromptOf(prompt, languageState.submit);
+  const referencePrompt = referencePromptOf(prompt, languageState.submit);
+  const promptChars = [...submittedPrompt].length;
   const seedancePrompt = promptProfile.renderer === "seedance2";
   const seedanceModel = seedancePrompt || /seedance/i.test(
     `${routeModel.spec || ""}/${routeModel.model_id || ""}`,
@@ -841,6 +869,7 @@ const tasks = shots.map((shot, index) => {
     reference_video_from: referenceVideoFrom,
     audio_reference_files: plannedAudioReferences.map((audio) => audio.rel),
     lip_mode: lipSync.lip_mode,
+    prompt_language: languageState.mode,
   });
   return {
     shot_id: shotId,
@@ -853,10 +882,15 @@ const tasks = shots.map((shot, index) => {
     prompt_route: route,
     prompt_adapter: promptProfile.token,
     prompt_adapter_version: promptProfile.version,
+    prompt_language: promptLanguageRecord(languageState, {
+      chars: promptChars,
+      referenceChars: referencePrompt ? [...referencePrompt].length : null,
+    }),
     prompt_chars: promptChars,
     prompt_limits: seedancePrompt ? { soft: 1900, hard: 2000 } : null,
     reference_manifest: referenceManifest,
-    prompt,
+    prompt: submittedPrompt,
+    ...(referencePrompt ? { prompt_reference: referencePrompt } : {}),
     duration,
     gen_duration: genDuration,
     handle_in: Number(handleIn.toFixed(3)),

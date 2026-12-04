@@ -113,8 +113,10 @@ node scripts/prompt_specs.mjs --detect --project "<项目>" --strict
 - `media`：`image` 或 `video`；图片只能覆盖 `frame`，视频只能覆盖 `fl2va` / `ref2va`。
 - `routes`：该条目覆盖的路线。一个模型同时支持 FL2VA 和 Ref2VA 时，用
   `route_styles` 为某条路线覆盖模板，而不是复制成两个模糊 key。
-- `language`：`zh` / `en` / `mixed`。当前适配器只输出语言约束，不自动翻译正文；
-  `en` 规范要求 Agent 在提交前把正文转写为自然英文。
+- `language`：`zh` / `en` / `mixed`，表示模型原生提示词的主语言。适配器不自动翻译正文；
+  项目 `channels.prompt_language` 另行决定交付语言（`auto / mixed / zh / en / bilingual`）。
+  `en` / `bilingual` 要求分镜提供 `prompt_i18n.en`：MiniMax H3 用结构化字段，Seedance
+  与通用模板用整段 `prompt`。节点只提交模型主语言，另一版写入 `prompt_reference`。
 - `max_chars`：可选。适配器按 Unicode 码点计数，超限直接退出 2，不静默截断。
 - `renderer`：可选。已实现 `seedance2`、`minimax-h3-fl2va`、`minimax-h3-ref2va`。
   声明了渲染器就必须由对应实现生成；通用模板会丢失该模型的字段、标签和素材职责，

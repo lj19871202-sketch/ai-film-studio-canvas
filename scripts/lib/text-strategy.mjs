@@ -39,10 +39,26 @@ export function textStrategyOf(config = {}, board = {}) {
  * `in_image`：允许模型写画面字，但只写 `shot.in_image_text` 明确列出的，
  *          不能让模型自由发挥。
  */
-export function textStrategyPromptLine(strategy, { printedText = "", planned = "" } = {}) {
+export function textStrategyPromptLine(
+  strategy,
+  { printedText = "", planned = "", language = "zh" } = {},
+) {
   const printed = String(printedText || "").trim();
   const plannedText = String(planned || "").trim();
   const mode = normalizeTextStrategy(strategy);
+  if (language === "en") {
+    if (mode === "none") {
+      return "On-screen text: no words, numbers, subtitles, watermarks, logos, UI labels, or data readouts anywhere; printed prop text is also handled in post, so do not add it.";
+    }
+    if (mode === "in_image") {
+      return plannedText
+        ? `On-screen text: only "${plannedText}" is allowed, reproduced exactly with complete letterforms and a stable position; do not add, rewrite, omit, or replace any other text, and do not generate subtitles, watermarks, or logos.`
+        : "On-screen text: do not add any text proactively; only scene text explicitly listed in the storyboard may appear, and everything else is added in post.";
+    }
+    return printed
+      ? `On-screen text: apart from the pre-printed "${printed}" on the prop itself, no subtitles, titles, numbers, watermarks, logos, UI labels, or data readouts may appear; keep that printed content exactly as-is, sharp, and stable, with no rewrite, omission, or additional text.`
+      : "On-screen text: no subtitles, titles, numbers, watermarks, logos, UI labels, or data readouts; all text is added in post.";
+  }
   if (mode === "none") {
     return "画面文字：本片不出现任何文字、数字、字幕、水印、logo、UI 标签或数据读数；道具上的印刷内容也由后期处理，不要自行补字。";
   }

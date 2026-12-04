@@ -200,6 +200,53 @@ node $s/sync_canvas.mjs --project $project --pull
 
 默认 `compatible` 策略允许缺规范时回退能力推导并警告；项目 `prompt_spec_policy: "verified"` 或命令加 `--strict-prompt-specs` 时，缺规范、`provisional`、路线/媒体不匹配都阻断。当前 `prompt_adapter` 的 ID、规范摘要与目录版本进入 `channel_contract`、视频任务指纹和任务台账；适配器或规范变化后须重新审计、封印和配置旧任务，不能继续沿用旧提示词生成的片段。完整 schema 与命令见 [model-prompt-specs.md](model-prompt-specs.md)。
 
+### 双语提示词（`prompt_i18n`）
+
+脚本不会把中文分镜机器翻译成英文。项目 `channels.prompt_language` 取 `auto / mixed / zh / en / bilingual`：
+
+- `auto`：没有英文块时沿用规范语言；分镜提供 `prompt_i18n.en` 时自动输出 EN/ZH 对照。
+- `en` / `bilingual`：`plan_shot_prompts.mjs` 要求每镜都有英文块，缺失按硬问题阻断，不能等到生成前才补。
+- 节点只提交一种语言：MiniMax H3 提交英文版，Seedance 提交中文原生版；另一版写入任务台账 `prompt_reference`，只作人工复核。脚本不把双语全文塞进画布节点。
+
+MiniMax H3 用结构化英文块，字段与本镜分镜对应；对话仍保留原文，由脚本包进 `<d>[Chinese] …</d>`：
+
+```json
+"prompt_i18n": {
+  "en": {
+    "style": "live-action, cinematic, cold desaturated palette",
+    "subject": "Lin Shen, short hair, dark grey coat",
+    "scene": "an old archive room with filing cabinets along the wall",
+    "props": "a paper file with a worn cover",
+    "start_state": "Lin Shen stands just inside the doorway",
+    "action": "he lifts his eyes toward the entrance",
+    "mid_state": "his fingers tighten around the file",
+    "camera_move": "locked-off camera, slow Push In",
+    "end_state": "he stops beside the door, gaze fixed on the entrance",
+    "focus": "his right hand on the door handle",
+    "framing": "medium close-up, subject on the right third",
+    "lighting": "cold window light from the left",
+    "performance": "his gaze stays low, then lifts on a half-beat",
+    "sound": "wind outside and a soft metallic rattle",
+    "must_hit": ["his right hand grips the door handle"],
+    "subjects": {
+      "C01": "short hair, dark grey coat, a scar through the left eyebrow"
+    }
+  }
+}
+```
+
+Seedance 2.0 / 2.5 的中文脚手架是模型原生写法，不套 H3 字段名；英文版改成整段覆盖：
+
+```json
+"prompt_i18n": {
+  "en": {
+    "prompt": "Full English Seedance prompt using @图片1 / @视频1 / @音频1 …"
+  }
+}
+```
+
+英文块只写英文描述，字段名、参考标签、关系标记、任务前缀和运镜词仍由渲染器统一生成。对话、歌词和画面可见文字保留原始语言，不要翻译。
+
 ## 逐镜 MUST-HIT
 
 段级 MUST-HIT 写在 `segment-plan.md`，保整段不丢关键事实；逐镜 `must_hit` 保这一镜真的被看见。

@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.13.0"
+  version: "1.14.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -165,6 +165,8 @@ Computer Use 只能执行计划内的界面操作：不得代替用户做资产/
 路线 A 内部还要**先看模型、再看线路**：`channel-plan.md` 的“视频模型 → 线路 → 渲染器”表会先列出每个视频模型实际可用的 FL2VA / Ref2VA 及对应渲染器。用户先选模型，再从该模型标为“可选”的线路里选衔接方式；标为“不可选”的线路不要展示，也不要传 `--segment-link`。模型规范未覆盖某条线路时直接阻断，不能靠 `compatible` 策略回退通用模板。
 
 提示词规范同样要落到用户确认：`compatible` 策略下，未覆盖或仅 provisional 的模型会把缺口写入 `channels.prompt_spec_gaps`，渠道停在 `partial`；把缺口表交给用户，明确接受能力推导写法后再用 `--accept-provisional-specs "<依据>" --from-user` 重跑，才写 `channels.prompt_spec_ack` 并升到 `confirmed`。换模型后摘要变化，旧接受记录自动失效。严格项目可改用 `--strict-prompt-specs`，缺规范直接阻断。
+
+提示词语言也要单独确认：用户要中英对照时，用 `--prompt-language bilingual --from-user` 写回 `channels.prompt_language`；`en` / `bilingual` 会让分镜阶段强制校验 `prompt_i18n.en`。不指定时保持 `auto`，不改变老项目。
 
 #### 可选：网页端模型探测（Computer Use）
 
@@ -394,9 +396,21 @@ node $s/canvas_workflow.mjs --project $p --approve publish --note "已核对封�
 | Seedance 2.0 / 2.5 | Ref2VA | `seedance2` | 导演轨 + `@图片N/@视频N/@音频N` |
 | 其他模型 | 任意 | 通用模板 | 按能力推导 |
 
-MiniMax H3 的 FL2VA 只接两张帧图：`<Picture 1>` 对齐 0.00 秒，`<Picture 2>` 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。Ref2VA 的人物、场景、道具定义成 `<Subject N>`，图片作为来源写在定义内；只有真正充当首帧、尾帧或关键帧的图像才单独用 `<Picture N>`。`summary` 必须带 `[reference generation]` 等任务类型前缀，`retention_analysis` 使用 `fully_preserved` / `partially_preserved` / `weak_reference` / `reference` 等固定关系标记。字段名、标签和关系标记保持英文，描述正文可沿用分镜语言；单段 4–15 秒、提示词上限 7000 字符，无配乐写 `non_diegetic_music: N/A`。
+MiniMax H3 的 FL2VA 只接两张帧图：`Picture 1` 对齐 0.00 秒，`Picture 2` 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。Ref2VA 的人物、场景、道具定义成 `<Subject N>`，图片作为来源写在定义内；只有真正充当首帧、尾帧或关键帧的图像才单独用 `<Picture N>`。`summary` 必须带 `[reference generation]` 等任务类型前缀，`retention_analysis` 使用 `fully_preserved` / `partially_preserved` / `weak_reference` / `reference` 等固定关系标记。字段名、标签和关系标记保持英文；默认英文正文，需要中英对照时在渠道阶段设 `prompt_language=bilingual` 并在分镜补 `prompt_i18n.en`；单段 4–15 秒、提示词上限 7000 字符，无配乐写 `non_diegetic_music: N/A`。
 
 Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材必须写清“只参考什么 / 不参考什么”。视频延长启动句放在纯净提示词最前面；只借运动结构时写进 `参考/连续性声明`，不能写成延长。首帧图只锁第 0 秒；调度图只锁点位、移动路线、摄影机安全区和内外侧；场景角度图只锁拍摄方向、空间透视和固定光源；道具图与首帧/场景角度同段出现时写道具单实例锁。普通真人写实段用项目风格自然语言继承，只有 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感才单独输出 `风格锁定`。单组图片 ≤9，单段 4–15 秒，1900 字安全线、2000 字硬上限；06 不改写台词，默认不生成 BGM。
+
+### 提示词语言与中英对照
+
+`channels.prompt_language` 在渠道阶段随路线、模型一起确认，取 `auto / mixed / zh / en / bilingual`：
+
+- `auto`：没有 `prompt_i18n.en` 时保持规范声明语言；有英文块时自动输出 `===== EN =====` / `===== ZH =====` 对照。
+- `en` / `bilingual`：分镜阶段强制要求每镜有 `prompt_i18n.en`，缺字段直接阻断，不能等到生成前再补。
+- 节点只提交一种语言：MiniMax H3 提交英文版，Seedance 提交中文原生版；另一版写入 `prompt_reference` 供人工复核，不塞进画布节点。
+- 脚本不翻译中文正文。H3 用结构化字段（`style / subject / scene / start_state / action / mid_state / end_state / camera_move / sound / must_hit` 等），Seedance 与通用模板用整段 `prompt` 覆盖；对话、歌词和画面可见文字保留原文。
+- H3 英文正文建议 350–500 词；中文对照保留英文语法标签、参考标签、关系标记、任务前缀和运镜词，只把描述正文与字段名中文化。
+
+分镜字段、示例与闸门见 [04-storyboard](references/04-storyboard.md) 的“双语提示词”一节。
 
 声明了 `renderer` 就必须由对应实现生成；通用模板会丢失字段、标签和素材职责，`adaptShotPrompt` 会直接阻断，不会静默降级。台账与画布必须共用同一份渲染结果。
 

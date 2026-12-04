@@ -9,6 +9,11 @@ import { AUDIO_REFERENCE_USES } from "./audio-reference.mjs";
 import { buildMinimaxH3Fl2vaPrompt, buildMinimaxH3Ref2vaPrompt } from "./minimax-h3-prompt.mjs";
 import { buildSeedance2Prompt } from "./seedance2-prompt.mjs";
 import {
+  bilingualPrompt,
+  splitBilingualPrompt,
+  submittedPromptOf,
+} from "./prompt-language.mjs";
+import {
   promptSpecDigest,
   readPromptSpecRegistry,
   resolvePromptSpec,
@@ -314,9 +319,15 @@ export function adaptShotPrompt({
   contentLines = [],
   referenceLabels = null,
   renderedPrompt = null,
+  language = "mixed",
+  submit = null,
 } = {}) {
   if (manifest.problems.length) throw Object.assign(new Error(manifest.problems.join("\n")), { code: 2 });
-  if (renderedPrompt) return finalizePrompt(renderedPrompt, profile);
+  if (renderedPrompt) {
+    return finalizePrompt(renderedPrompt, profile, {
+      submit: submit || (language === "bilingual" ? "en" : language),
+    });
+  }
   if (profile.renderer === "seedance2") {
     throw Object.assign(
       new Error(
@@ -333,8 +344,21 @@ export function adaptShotPrompt({
       { code: 2 },
     );
   }
+  const englishOverride = String(shot?.prompt_i18n?.en?.prompt || "").trim();
+  if (language === "en") {
+    if (!englishOverride) {
+      throw Object.assign(
+        new Error(
+          `提示词规范 ${profile.id} 要求英文版：补 shot.prompt_i18n.en.prompt，脚本不翻译中文模板。`,
+        ),
+        { code: 2 },
+      );
+    }
+    return finalizePrompt(englishOverride, profile);
+  }
+  let prompt;
   if (profile.style === "reference-slots") {
-    return finalizePrompt([
+    prompt = [
       `任务：${shot.ratio || "9:16"} 单镜参考生成。`,
       ...promptSpecLines(profile),
       "参考定义：每个槽位只承担所列职责，不因上传顺序自动成为首帧。",
@@ -344,10 +368,9 @@ export function adaptShotPrompt({
       `动作：${shot.action || "轻微呼吸与自然微动"}`,
       `结束：${shot.end_state || "稳定落幅"}`,
       ...contentLines,
-    ].join("\n"), profile);
-  }
-  if (profile.style === "shot-timeline") {
-    return finalizePrompt([
+    ].join("\n");
+  } else if (profile.style === "shot-timeline") {
+    prompt = [
       `任务：${shot.ratio || "9:16"} 首尾帧约束的单镜生成。`,
       ...promptSpecLines(profile),
       ...slotReferenceLines(manifest, referenceLabels || profile.reference_labels),
@@ -355,9 +378,27 @@ export function adaptShotPrompt({
       `连续动作：${shot.action || "轻微呼吸与自然微动"}`,
       `结束画面：${shot.end_state || "动作完成后的稳定姿态"}`,
       ...contentLines,
-    ].join("\n"), profile);
+    ].join("\n");
+  } else {
+    throw Object.assign(new Error(`未配置的模型提示词模板：${profile.style}`), { code: 2 });
   }
-  throw Object.assign(new Error(`未配置的模型提示词模板：${profile.style}`), { code: 2 });
+  if (language === "bilingual") {
+    if (!englishOverride) {
+      throw Object.assign(
+        new Error(
+          `提示词规范 ${profile.id} 要求双语对照：补 shot.prompt_i18n.en.prompt，脚本不翻译中文模板。`,
+        ),
+        { code: 2 },
+      );
+    }
+    const submitLanguage =
+      submit ||
+      (String(profile.language || "zh").toLowerCase() === "zh" ? "zh" : "en");
+    return finalizePrompt(bilingualPrompt(englishOverride, prompt), profile, {
+      submit: submitLanguage,
+    });
+  }
+  return finalizePrompt(prompt, profile);
 }
 
 function promptSpecLines(profile) {
@@ -374,7 +415,7 @@ function promptSpecLines(profile) {
   return lines;
 }
 
-function finalizePrompt(prompt, profile) {
+function finalizePrompt(prompt, profile, { submit = null } = {}) {
   if (profile?.spec_status === "deprecated") {
     throw Object.assign(
       new Error(`提示词规范 ${profile.id} 已标记 deprecated，不能继续生成；换模型或更新规范目录。`),
@@ -389,7 +430,13 @@ function finalizePrompt(prompt, profile) {
       { code: 2 },
     );
   }
-  const length = [...prompt].length;
+  const pair = splitBilingualPrompt(prompt);
+  const judged = submit
+    ? submittedPromptOf(prompt, submit)
+    : pair
+      ? pair.en
+      : prompt;
+  const length = [...judged].length;
   if (Number.isInteger(profile?.max_chars) && profile.max_chars > 0 && length > profile.max_chars) {
     throw Object.assign(
       new Error(

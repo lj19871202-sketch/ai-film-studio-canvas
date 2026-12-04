@@ -5,6 +5,10 @@ import {
   buildReferenceManifest,
   modelPromptProfile,
 } from "../lib/model-prompt-adapter.mjs";
+import {
+  splitBilingualPrompt,
+  submittedPromptOf,
+} from "../lib/prompt-language.mjs";
 
 const model = {
   spec: "toonflow/MiniMax-H3",
@@ -45,9 +49,9 @@ const flPrompt = buildDedicatedPrompt(fl, {
 
 assert.match(
   flPrompt,
-  /^How the reference pictures align with the target video — <Picture 1> \(from \[Shot 1\]\) aligns with the 0\.00-second mark/,
+  /^How the reference pictures align with the target video — Picture 1 \(from \[Shot 1\]\) aligns with the 0\.00-second mark/,
 );
-assert.match(flPrompt, /<Picture 2> \(from \[Shot 1\]\) aligns with the 5\.00-second mark/);
+assert.match(flPrompt, /Picture 2 \(from \[Shot 1\]\) aligns with the 5\.00-second mark/);
 assert.match(flPrompt, /integrated_multimodal_description: \[Shot 1\]/);
 assert.match(flPrompt, /overall_soundscape: 室外风声与铁柜轻响/);
 assert.match(flPrompt, /non_diegetic_music: N\/A/);
@@ -115,6 +119,148 @@ assert.match(refPrompt, /<Video 1> \(continuation source\): partially_preserved/
 assert.match(refPrompt, /<Audio 1> is the lip-sync reference for <Subject 1> \(S1\)\./);
 assert.match(refPrompt, /<Audio 1>: reference - mouth movement/);
 assert.doesNotMatch(refPrompt, /Picture 1 =|模型提示词规范|任务：/);
+
+const bilingualShot = {
+  ...shot,
+  prompt_i18n: {
+    en: {
+      style: "live-action, cinematic, cold desaturated palette",
+      subject: "Lin Shen, short hair, dark grey coat",
+      scene: "an old archive room",
+      start_state: "Lin Shen stands just inside the doorway",
+      action: "Lin Shen lifts his eyes toward the entrance",
+      mid_state: "his fingers tighten",
+      end_state: "he stops beside the door",
+      camera_move: "locked-off camera, slow Push In",
+      focus: "his right hand on the door handle",
+      framing: "medium close-up, subject on the right third",
+      lighting: "cold window light from the left",
+      performance: "his gaze stays low, then lifts on a half-beat",
+      sound: "wind outside and a soft metallic rattle",
+      must_hit: ["his right hand grips the door handle"],
+    },
+  },
+};
+
+const enPrompt = buildDedicatedPrompt(fl, {
+  language: "en",
+  shot: bilingualShot,
+  startFrame: { id: "S001" },
+  endFrame: { id: "S001_end" },
+  duration: 5,
+  styleText: "写实电影感，冷色调",
+  sceneText: "旧档案室",
+  subjectText: "林深，短发，深灰外套",
+  startState: shot.start_state,
+  action: shot.action,
+  midState: shot.mid_state,
+  cameraMove: shot.camera_move,
+  endState: shot.end_state,
+  spokenLines: [{ character: "林深", text: "谁在外面？" }],
+  soundDesign: "室外风声与铁柜轻响",
+  mustHit: ["右手握紧门把"],
+});
+assert.match(enPrompt, /The subject: Lin Shen, short hair, dark grey coat\./);
+assert.match(enPrompt, /^[\s\S]*integrated_multimodal_description: \[Shot 1\] Live-action, cinematic, cold desaturated palette\./);
+assert.match(enPrompt, /The continuous action: Lin Shen lifts his eyes toward the entrance\./);
+assert.match(enPrompt, /The camera movement is locked-off camera, slow Push In\./);
+assert.match(enPrompt, /MUST be visible: his right hand grips the door handle\./);
+assert.match(enPrompt, /overall_soundscape: wind outside and a soft metallic rattle/);
+assert.doesNotMatch(enPrompt, /必须看见|连续动作：/);
+
+const bilingualPromptText = buildDedicatedPrompt(fl, {
+  language: "bilingual",
+  shot: bilingualShot,
+  startFrame: { id: "S001" },
+  endFrame: { id: "S001_end" },
+  duration: 5,
+  styleText: "写实电影感，冷色调",
+  sceneText: "旧档案室",
+  subjectText: "林深，短发，深灰外套",
+  startState: shot.start_state,
+  action: shot.action,
+  midState: shot.mid_state,
+  cameraMove: shot.camera_move,
+  endState: shot.end_state,
+  spokenLines: [{ character: "林深", text: "谁在外面？" }],
+  mustHit: ["右手握紧门把"],
+});
+const pair = splitBilingualPrompt(bilingualPromptText);
+assert.ok(pair, "双语提示词必须带 EN/ZH 分隔线");
+assert.match(pair.en, /The continuous action: Lin Shen lifts his eyes/);
+assert.match(pair.zh, /连续动作：林深抬眼看门口/);
+assert.equal(submittedPromptOf(bilingualPromptText, "en"), pair.en);
+assert.equal(submittedPromptOf(bilingualPromptText, "zh"), pair.zh);
+
+const zhPrompt = buildDedicatedPrompt(fl, {
+  language: "zh",
+  shot,
+  startFrame: { id: "S001" },
+  duration: 5,
+  startState: shot.start_state,
+  action: shot.action,
+  endState: shot.end_state,
+  cameraMove: shot.camera_move,
+});
+assert.match(zhPrompt, /多模态整合描述: \[Shot 1\]/);
+assert.match(zhPrompt, /整体声景:/);
+assert.match(zhPrompt, /非剧情音乐: N\/A/);
+
+const voiceoverPrompt = buildDedicatedPrompt(fl, {
+  language: "en",
+  shot: bilingualShot,
+  duration: 5,
+  startState: shot.start_state,
+  action: shot.action,
+  endState: shot.end_state,
+  spokenLines: [
+    {
+      character: "林深",
+      text: "谁在外面？",
+      audio_mode: "OS",
+      scenetrans: true,
+      cutoff: true,
+    },
+  ],
+});
+assert.match(voiceoverPrompt, /says in an off-screen voiceover/);
+assert.match(voiceoverPrompt, /lips remain completely closed/);
+assert.match(voiceoverPrompt, /<scenetrans>/);
+assert.match(voiceoverPrompt, /<cutoff>/);
+
+const cameraPrompt = buildDedicatedPrompt(fl, {
+  language: "en",
+  shot,
+  duration: 5,
+  action: shot.action,
+  cameraMove: "快速下降，顺时针旋转",
+});
+assert.match(cameraPrompt, /Pedestal Down/);
+assert.match(cameraPrompt, /Roll Clockwise/);
+assert.match(cameraPrompt, /at fast speed/);
+
+const bilingualRef = buildDedicatedPrompt(ref, {
+  language: "bilingual",
+  shot: bilingualShot,
+  manifest,
+  subjectText: "林深，短发，深灰外套",
+  sceneText: "旧档案室，铁柜沿墙排列",
+  startState: shot.start_state,
+  action: shot.action,
+  endState: shot.end_state,
+  cameraMove: shot.camera_move,
+  spokenLines: [{ character: "林深", text: "谁在外面？" }],
+});
+const refPair = splitBilingualPrompt(bilingualRef);
+assert.ok(refPair, "Ref2VA 双语版必须有 EN/ZH 分隔线");
+assert.match(refPair.zh, /主体定义:/);
+assert.match(refPair.zh, /概要:/);
+assert.match(refPair.zh, /保留分析:/);
+assert.match(refPair.zh, /详细描述:/);
+assert.match(refPair.zh, /整体声景:/);
+assert.match(refPair.zh, /非剧情音乐: N\/A/);
+assert.match(refPair.en, /subject_definitions:/);
+assert.match(refPair.en, /reference generation/);
 
 assert.throws(
   () => adaptShotPrompt({ profile: ref, shot, manifest }),

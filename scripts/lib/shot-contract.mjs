@@ -20,14 +20,22 @@ export function normalizeMustHit(shot = {}) {
 }
 
 /** 进提示词的硬约束；空清单不输出，避免每镜都带一句无效的“必须看见”。 */
-export function mustHitPromptLine(shot = {}) {
+export function mustHitPromptLine(shot = {}, { language = "zh" } = {}) {
   const items = normalizeMustHit(shot);
   if (items.length === 0) return "";
+  if (language === "en") {
+    return `MUST be visible: ${items.slice(0, MAX_ITEMS).join("; ")}. Missing any one counts as a failure; do not replace it with voiceover, captions, or implication.`;
+  }
   return `必须看见：${items.slice(0, MAX_ITEMS).join("；")}。缺一项即视为失败，不要用画外音、字幕或暗示代替。`;
 }
 
 /** 长镜头允许按分镜写多拍；未显式声明时保持单拍约束。 */
-export function continuousShotPromptLine(shot = {}) {
+export function continuousShotPromptLine(shot = {}, { language = "zh" } = {}) {
+  if (language === "en") {
+    return Number(shot.action_beats) > 1
+      ? `One continuous shot only, no cuts; complete ${Math.floor(Number(shot.action_beats))} observable beats in the order of the main action, with no zoom and no new characters.`
+      : "One continuous action only, no cuts, no zoom, no new characters.";
+  }
   return Number(shot.action_beats) > 1
     ? `只做一个连续镜头，不切镜；按主要动作的时间顺序完成 ${Math.floor(Number(shot.action_beats))} 个可观察节拍，不变焦，不新增人物。`
     : "只做一个连续动作，不切镜，不变焦，不新增人物。";

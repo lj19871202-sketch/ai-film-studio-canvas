@@ -10,6 +10,7 @@ import {
   SEEDANCE_PROMPT_SOFT_LIMIT,
   buildSeedance2Prompt,
 } from "../lib/seedance2-prompt.mjs";
+import { splitBilingualPrompt, submittedPromptOf } from "../lib/prompt-language.mjs";
 
 const model = {
   spec: "toonflow/Seedance 2.0",
@@ -308,6 +309,40 @@ assert.throws(
       renderedPrompt: longPrompt,
     }),
   (error) => error.code === 2 && /max_chars=2000/.test(error.message),
+);
+
+const bilingualShot = {
+  ...shot,
+  prompt_i18n: {
+    en: {
+      prompt:
+        "Seedance English reference: use @图片1 as the frame, anchor <Lin Shen>, and extend from @视频1.",
+    },
+  },
+};
+const bilingual = buildSeedance2Prompt({
+  language: "bilingual",
+  shot: bilingualShot,
+  manifest,
+  action: "林深抬眼",
+});
+const bilingualPair = splitBilingualPrompt(bilingual);
+assert.ok(bilingualPair, "Seedance 双语版必须有 EN/ZH 分隔线");
+assert.match(bilingualPair.en, /@图片1/);
+assert.match(bilingualPair.zh, /素材锚定/);
+assert.equal(submittedPromptOf(bilingual, "zh"), bilingualPair.zh);
+assert.match(
+  buildSeedance2Prompt({
+    language: "en",
+    shot: bilingualShot,
+    manifest,
+    action: "林深抬眼",
+  }),
+  /Seedance English reference/,
+);
+assert.throws(
+  () => buildSeedance2Prompt({ language: "bilingual", shot, manifest, action: "林深抬眼" }),
+  (error) => error.code === 2 && /prompt_i18n\.en\.prompt/.test(error.message),
 );
 
 console.log("seedance2-prompt：@素材标签、角色锚定、视频用途、9 图上限与 2000 字闸门均通过");

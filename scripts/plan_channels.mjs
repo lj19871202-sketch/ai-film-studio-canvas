@@ -64,6 +64,7 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段长度，默认 3（仅当模型声明 videoReference 时生效）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
+  --prompt-language <模式> auto / mixed / zh / en / bilingual；英文与双语需要分镜补 prompt_i18n.en
   --from-user              证明路线/模型是用户选的；缺它（也没 --assume）时拒绝写确认记录
   --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
   --provider <id>          只看某个供应商
@@ -94,6 +95,7 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段长度，默认 3（仅当模型声明 videoReference 时生效）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
+  --prompt-language <模式> auto / mixed / zh / en / bilingual；英文与双语需要分镜补 prompt_i18n.en
   --from-user              证明路线/模型是用户选的；缺它（也没 --assume）时拒绝写确认记录
   --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
   --provider <id>          只看某个供应商
@@ -471,6 +473,18 @@ if (routeArg && !["A", "B", "C"].includes(routeArg)) {
 const segmentLinkArg = args["segment-link"]
   ? String(args["segment-link"]).trim().toLowerCase()
   : null;
+const promptLanguageArg = args["prompt-language"]
+  ? String(args["prompt-language"]).trim().toLowerCase()
+  : null;
+if (
+  promptLanguageArg &&
+  !["auto", "mixed", "zh", "en", "bilingual"].includes(promptLanguageArg)
+) {
+  console.error(
+    `--prompt-language 只能是 auto / mixed / zh / en / bilingual，收到 "${args["prompt-language"]}"。`,
+  );
+  process.exit(1);
+}
 const resolutionRequested = String(
   args.resolution || config.resolution || config.channels?.resolution || config.production_profile?.resolution || "",
 ).trim() || null;
@@ -719,7 +733,9 @@ const resolutionArg =
 const selectsModels = Boolean(
   selectedImage || selectedVideo || selectedVideoFl2va || selectedVideoRef2va,
 );
-const needsWrite = Boolean(routeArg || selectsModels || args["segment-link"]);
+const needsWrite = Boolean(
+  routeArg || selectsModels || args["segment-link"] || promptLanguageArg,
+);
 const now = new Date().toISOString();
 
 // 路线与模型是两个独立的用户闸门：选路线不等于选模型。
@@ -747,6 +763,9 @@ if (needsWrite) {
   }
   if (selectsModels && !modelSelectionSource) {
     missingProof.push("模型选择来源");
+  }
+  if (promptLanguageArg && !routeSelectionSource && !modelSelectionSource) {
+    missingProof.push("提示词语言选择来源");
   }
   if (missingProof.length) {
     console.error(
@@ -1531,6 +1550,7 @@ const md = `# 输出渠道预检
 - 路线确认：${plan.route_selection ? `已确认（来源：${plan.route_selection.source}）` : "未确认"}
 - 模型确认：${plan.model_selection ? `已确认（来源：${plan.model_selection.source}）` : "未确认"}
 - 制作约束：${profileText(productionProfile)}
+- 提示词语言：${promptLanguageArg || config.channels?.prompt_language || "auto"}（auto 有 prompt_i18n.en 时自动出中英对照；en/bilingual 需分镜补英文块）
 
 ## 图片模型
 
@@ -1648,6 +1668,8 @@ if (needsWrite) {
     video_model_ref2va: wantsMixed ? plan.video.selected_ref2va : null,
     model_routes: modelRoutes,
     resolution: resolutionArg,
+    prompt_language:
+      promptLanguageArg || config.channels?.prompt_language || "auto",
     plan_file: "00_producer/channel-plan.json",
     workspace: boundWorkspace,
     canvas: canvasName,

@@ -92,7 +92,7 @@ MiniMax H3 按路线走两个专用渲染器，不能共用一个模板：
 - FL2VA 用 `lib/minimax-h3-prompt.mjs` 的 `minimax-h3-fl2va`：首行固定写帧对齐指令（`<Picture 1>` 对齐 0.00 秒，`<Picture 2>` 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA），正文固定 `integrated_multimodal_description` / `overall_soundscape` / `non_diegetic_music` 三个字段。默认单一连续镜头，从首帧状态经可观察中间变化收窄到尾帧。FL2VA 只接两张帧图，人物/场景/道具图不进这条路线。
 - Ref2VA 用 `minimax-h3-ref2va`：固定六段 `subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music`。人物、场景、道具定义成 `<Subject N>`，图片作为它的来源写在定义内；只有真正充当首帧、尾帧或关键帧的图像才单独用 `<Picture N>`。`summary` 必须带 `[reference generation]`、`[video continuation]`、`keyframe completion`、`audio reference` 等任务类型前缀，多任务用 ` + ` 连接；`retention_analysis` 每项一行，只能用 `fully_preserved`、`partially_preserved`、`attribute_transfer`、`weak_reference`、`fully_copy`、`partially_copy`、`reference`。音频用 `<Audio N>`，口型/音色/延续必须写清，且不复制参考音频里的台词。
 
-两条 H3 路线都保持字段名、参考标签和关系标记英文，描述正文可沿用分镜语言；单段 4–15 秒、24fps，提示词上限 7000 字符，无配乐写 `non_diegetic_music: N/A`。全能参考接入端按图 ≤9、视频 ≤3、音频 ≤3、混合 ≤12；只开图片的接入端只声明图片上限，其余由模型能力收窄。渲染器按“模型规范 → 路线覆盖”选择，台账与画布共用同一份结果。
+两条 H3 路线都保持字段名、参考标签和关系标记英文；默认英文正文，项目 `channels.prompt_language=en|bilingual` 时由分镜 `prompt_i18n.en` 提供英文块，缺少时在分镜阶段阻断。`bilingual` 会在台账生成 EN/ZH 对照，但节点只提交英文版，中文版写 `prompt_reference`。单段 4–15 秒、24fps，提示词上限 7000 字符，无配乐写 `non_diegetic_music: N/A`。全能参考接入端按图 ≤9、视频 ≤3、音频 ≤3、混合 ≤12；只开图片的接入端只声明图片上限，其余由模型能力收窄。渲染器按“模型规范 → 路线覆盖”选择，台账与画布共用同一份结果。
 
 首帧的参考图链路由阶段 5 完成：角色、道具、场景定样图先接入首帧生成节点，首帧通过验收后，视频节点只接收这张首帧。不要把角色四视图、场景宫格直接接到视频节点，否则模型会同时处理排版图与动作，身份和构图更容易漂移。
 
