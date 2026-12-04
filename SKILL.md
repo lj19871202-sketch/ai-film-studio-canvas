@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.14.0"
+  version: "1.14.1"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -458,6 +458,7 @@ Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材
 - 画布渲染进程（如 Toonflow）在 Windows 锁屏或屏幕休眠时可能被挂起；共享会话会在单次 `--timeout`（默认 60s）后失败并清理等待项，不会无限挂起。先恢复画布进程与会话唤醒；超时后旧控制命令可能仍在画布工具内收尾，先看日志 mtime 与节点状态，确认结束后再重跑，避免叠加重试。共享会话在大文本分包时必须逐块拼完整再执行；若仍卡住，先确认技能为最新版本，再查画布进程是否存活，而不是继续加大 `--timeout`。
 - 画布回写判定以 `.canvas-sync.json` 里的 `sha256` 为准：同一正文被编辑器自动保存或同内容重写只刷新 mtime，不再误报“画布有修改”；只有老清单缺少 `sha256` 时才退回 mtime 容差判断。`--push` 报“拒绝覆盖”前先跑 `--status`，内容确实不同才需要 `--pull` 或 `--force`。
 - 生成节点若残留 `mediaTask.state=interrupted`，直接重发会复用旧任务，表现为主图已改提示词却反复返回同一条错误。`gen_assets.mjs` 现在会在每次 `node:generateImage` 前调用 `node:cancelGeneration` 放弃旧任务；排障时先看节点状态，不要只换措辞重试。
+- 换图片/视频模型后不能只依赖 `node:setConfig` 复用旧节点：生成节点会把模型与任务状态绑在节点实例里。`gen_assets.mjs` 和 `toonflow_bridge.mjs` 都会先比对 `node:getConfig` 返回的 `providerId/modelId`，不一致就删除节点，并按原标签、原位置重建，再写提示词和参考；首帧与视频节点都适用。画布上若仍有同名旧节点，先跑 `cleanup_canvas.mjs` 预览，不能把“标签还在”当成没有重建。
 - 长批次中途出现 `fetch failed` 且 MCP 端口不再监听，通常是画布进程崩溃而非业务错误：按该提供商的启动方式恢复进程（Toonflow 默认用安装目录下的 `<TOONFLOW_HOME>\bin\launcher.exe`）；续跑同一批剩余镜头即可，磁盘上已落盘的首帧会自动计为就绪，不要加 `--force` 重烧已完成的图。
 - 生图返回 `HTTP 400` 且正文是“目前无法在此对话直接生成图片…”一类聊天式文字，属上游偶发把图像请求误路由到对话模型；原样重试同一镜通常一次即成功，不要因此改写分镜或换模型。
 - 画布 `canvas` 阶段在同步成功后还要发布 HUB 运行状态节点；该步骤偶发 `fetch failed` 不应否定已完成的同步。`canvas_workflow.mjs` 已将 `publishRuntimeNode` 改为非阻断（失败只告警），排障时以 `sync_canvas` 的同步结果为准。

@@ -96,6 +96,7 @@ import {
   resolvePromptLanguage,
   submittedPromptOf,
 } from "./lib/prompt-language.mjs";
+import { ensureNodeBoundToModel } from "./lib/canvas-node-binding.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -1070,7 +1071,20 @@ async function listNodes() {
 }
 
 const existingNodes = await listNodes();
-const byLabel = new Map(existingNodes.map((node) => [node.label, node]));
+const byLabel = new Map();
+const duplicateLabels = new Set();
+for (const node of existingNodes) {
+  if (!node?.label) continue;
+  if (byLabel.has(node.label)) duplicateLabels.add(node.label);
+  byLabel.set(node.label, node);
+}
+if (duplicateLabels.size) {
+  const names = [...duplicateLabels].slice(0, 10).join("、");
+  console.warn(
+    `画布存在重复节点标签：${names}${duplicateLabels.size > 10 ? " 等" : ""}。` +
+      "生成只会落在最后列出的同名节点上；先跑 cleanup_canvas.mjs 预览，确认后再清理。",
+  );
+}
 
 async function ensureNode(type, label, position) {
   const found = byLabel.get(label);
@@ -1613,7 +1627,7 @@ async function generateFrame(
     }
   }
 
-  const nodeId = await ensureNode(IMAGE_GEN_TYPE, `${shotId} · 首帧生成`, {
+  let nodeId = await ensureNode(IMAGE_GEN_TYPE, `${shotId} · 首帧生成`, {
     x: baseX,
     y: baseY,
   });
@@ -1639,6 +1653,23 @@ async function generateFrame(
     }
   }
   const chosen = imageModelChoice;
+  nodeId = await ensureNodeBoundToModel({
+    client,
+    canvasTarget,
+    nodeId,
+    label: `${shotId} · 首帧生成`,
+    type: IMAGE_GEN_TYPE,
+    position: { x: baseX, y: baseY },
+    model: chosen,
+    config: cfg,
+    byLabel,
+    onRebuild: ({ mismatch, previous, current }) => {
+      console.log(
+        `${shotId}: 首帧节点绑定 ${previous.providerId || "?"}/${previous.modelId || "?"}，` +
+          `与当前模型 ${current.providerId}/${current.modelId} 不一致（${mismatch.field}），已删除并重建首帧生成节点`,
+      );
+    },
+  });
   const modes = modelModes(chosen);
   // 模型自己声明的多图上限优先于命令行默认值：声明 N 张就只能连 N 张。
   // 裸 multiReference 不带数量时返回 null，保持 --max-frame-refs 原值。
@@ -2706,19 +2737,11 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     console.warn(`${shotId}: 没有首帧，将走文生视频（内容可控性下降）`);
     if (isFl2va) keyframeGap = "missing";
   }
-  const videoNodeId = await ensureNode(
+  let videoNodeId = await ensureNode(
     VIDEO_TYPE,
     `${shotId} · 视频`,
     { x: baseX + 460, y: baseY },
   );
-
-  const nodeTools = await client.call("getNodeTools", { nodeIds: [videoNodeId] }, canvasTarget);
-  const toolNames = new Set((nodeTools.nodeTools || []).map((item) => item.name));
-  if (!toolNames.has("node:setPrompt") || !toolNames.has("node:setConfig")) {
-    console.error(`${shotId}: 视频节点没有 setPrompt/setConfig，无法配置。`);
-    results.push({ shot_id: shotId, status: "failed", reason: "节点缺少必要函数" });
-    continue;
-  }
 
   const cfg = await client.call(
     "nodeTools",
@@ -2741,6 +2764,30 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     }
   }
   model = routeModel;
+  videoNodeId = await ensureNodeBoundToModel({
+    client,
+    canvasTarget,
+    nodeId: videoNodeId,
+    label: `${shotId} · 视频`,
+    type: VIDEO_TYPE,
+    position: { x: baseX + 460, y: baseY },
+    model,
+    config: cfg,
+    byLabel,
+    onRebuild: ({ mismatch, previous, current }) => {
+      console.log(
+        `${shotId}: 视频节点绑定 ${previous.providerId || "?"}/${previous.modelId || "?"}，` +
+          `与当前模型 ${current.providerId}/${current.modelId} 不一致（${mismatch.field}），已删除并重建视频节点`,
+      );
+    },
+  });
+  const nodeTools = await client.call("getNodeTools", { nodeIds: [videoNodeId] }, canvasTarget);
+  const toolNames = new Set((nodeTools.nodeTools || []).map((item) => item.name));
+  if (!toolNames.has("node:setPrompt") || !toolNames.has("node:setConfig")) {
+    console.error(`${shotId}: 视频节点没有 setPrompt/setConfig，无法配置。`);
+    results.push({ shot_id: shotId, status: "failed", reason: "节点缺少必要函数" });
+    continue;
+  }
   const ratioProblem = videoRatioSupportProblem(routeModel, ratio);
   if (ratioProblem) {
     console.error(`${shotId}: ${ratioProblem}`);

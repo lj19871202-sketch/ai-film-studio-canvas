@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.14.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.14.1-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-47%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -405,7 +405,7 @@ Get-ChildItem scripts\tests -Filter *.test.mjs | ForEach-Object {
 }
 ```
 
-当前版本离线测试共 50 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型源、Computer Use 界面提交与模型探测、生成源模型并入渠道、渠道与风格闸门、模型提示词规范、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
+当前版本离线测试共 52 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型绑定与重建、模型源、Computer Use 界面提交与模型探测、生成源模型并入渠道、渠道与风格闸门、模型提示词规范、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
 
 ## 可迁移部署
 
