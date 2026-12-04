@@ -1,0 +1,838 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-04",
+  "policy": "compatible",
+  "specs": {
+    "agnesAi/agnes-image-2.5-flash": {
+      "id": "agnes-image-multiref-capability-v1",
+      "style": "frame-composition",
+      "media": "image",
+      "routes": [
+        "frame"
+      ],
+      "language": "zh",
+      "section_order": [
+        "subject",
+        "scene",
+        "composition",
+        "lighting",
+        "camera",
+        "references",
+        "must_hit"
+      ],
+      "reference_labels": {
+        "image": "参考图"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "单帧静帧，不生成分镜排版或参考图拼贴。",
+        "每张参考图只提取指定职责，人物身份、道具状态、场景空间不得互相串用。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      }
+    },
+    "apiMart/gpt-image-2-official": {
+      "id": "gpt-image-multiref-capability-v1",
+      "style": "frame-composition",
+      "media": "image",
+      "routes": [
+        "frame"
+      ],
+      "language": "zh",
+      "section_order": [
+        "subject",
+        "scene",
+        "composition",
+        "lighting",
+        "camera",
+        "references",
+        "must_hit"
+      ],
+      "reference_labels": {
+        "image": "参考图"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "单帧静帧，不生成分镜排版或参考图拼贴。",
+        "每张参考图只提取指定职责，人物身份、道具状态、场景空间不得互相串用。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      }
+    },
+    "toonflow/全能图片G-2.6": {
+      "id": "toonflow-image-multiref-capability-v1",
+      "style": "frame-composition",
+      "media": "image",
+      "routes": [
+        "frame"
+      ],
+      "language": "zh",
+      "section_order": [
+        "subject",
+        "scene",
+        "composition",
+        "lighting",
+        "camera",
+        "references",
+        "must_hit"
+      ],
+      "reference_labels": {
+        "image": "参考图"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "单帧静帧，不生成分镜排版或参考图拼贴。",
+        "每张参考图只提取指定职责，人物身份、道具状态、场景空间不得互相串用。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      }
+    },
+    "toonflow/doubao-seedream-5.0-Pro": {
+      "id": "seedream-image-multiref-capability-v1",
+      "style": "frame-composition",
+      "media": "image",
+      "routes": [
+        "frame"
+      ],
+      "language": "zh",
+      "section_order": [
+        "subject",
+        "scene",
+        "composition",
+        "lighting",
+        "camera",
+        "references",
+        "must_hit"
+      ],
+      "reference_labels": {
+        "image": "参考图"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "单帧静帧，不生成分镜排版或参考图拼贴。",
+        "每张参考图只提取指定职责，人物身份、道具状态、场景空间不得互相串用。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      }
+    },
+    "shushuMinimaxH3/minimax_h3_multi_ref": {
+      "id": "minimax-h3-pure-reference-capability-v1",
+      "style": "reference-slots",
+      "media": "video",
+      "routes": [
+        "ref2va"
+      ],
+      "language": "mixed",
+      "section_order": [
+        "subject_definitions",
+        "summary",
+        "retention_analysis",
+        "detailed_description",
+        "overall_soundscape",
+        "non_diegetic_music"
+      ],
+      "reference_labels": {
+        "image": "Picture"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "先按模型精确匹配规范，再按线路取对应渲染器：FL2VA 走三字段结构，Ref2VA 走官方六段结构。",
+        "字段名、参考标签、任务类型与关系标记保持英文；描述正文可沿用分镜语言。",
+        "输出 4–15 秒；本接入端只声明图片参考 ≤9，视频/音频参考不启用。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      },
+      "max_chars": 7000,
+      "route_styles": {
+        "ref2va": {
+          "style": "reference-slots",
+          "renderer": "minimax-h3-ref2va",
+          "language": "mixed",
+          "max_chars": 7000,
+          "reference_limits": {
+            "image": 9
+          },
+          "section_order": [
+            "subject_definitions",
+            "summary",
+            "retention_analysis",
+            "detailed_description",
+            "overall_soundscape",
+            "non_diegetic_music"
+          ],
+          "reference_labels": {
+            "image": "Picture"
+          },
+          "instructions": [
+            "固定六段顺序：subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music。",
+            "summary 必须以 [reference generation] 等任务类型前缀开头，多任务用 + 连接。",
+            "人物、场景、道具用 <Subject N>；本接入端只接受图片参考，不引用 <Video N> 或 <Audio N>。",
+            "retention_analysis 每个标签一行，只能使用 fully_preserved / partially_preserved / attribute_transfer / weak_reference / fully_copy / partially_copy / reference。",
+            "本接入端未声明视频/音频参考能力，不生成 <Video N> 或 <Audio N> 标签。",
+            "字段名、标签与关系标记保持英文；描述正文可沿用分镜语言。"
+          ]
+        }
+      }
+    },
+    "shushuMinimaxH3/minimax_h3_v2": {
+      "id": "minimax-h3-fl2va-capability-v1",
+      "style": "shot-timeline",
+      "media": "video",
+      "routes": [
+        "fl2va"
+      ],
+      "language": "mixed",
+      "section_order": [
+        "integrated_multimodal_description",
+        "overall_soundscape",
+        "non_diegetic_music"
+      ],
+      "reference_labels": {
+        "image": "参考图"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "先按模型精确匹配规范，再按线路取对应渲染器：FL2VA 走三字段结构，Ref2VA 走官方六段结构。",
+        "字段名、参考标签、任务类型与关系标记保持英文；描述正文可沿用分镜语言。",
+        "输出 4–15 秒；FL2VA 只接首帧/尾帧两张图，不接视频/音频参考。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      },
+      "max_chars": 7000,
+      "route_styles": {
+        "fl2va": {
+          "style": "shot-timeline",
+          "renderer": "minimax-h3-fl2va",
+          "language": "mixed",
+          "max_chars": 7000,
+          "reference_limits": {
+            "image": 2
+          },
+          "section_order": [
+            "integrated_multimodal_description",
+            "overall_soundscape",
+            "non_diegetic_music"
+          ],
+          "reference_labels": {
+            "image": "Picture"
+          },
+          "instructions": [
+            "首行只写帧对齐指令：两张图写 Picture 1 对齐 0.00 秒、Picture 2 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。",
+            "正文固定用 integrated_multimodal_description / overall_soundscape / non_diegetic_music 三个字段，顺序不变。",
+            "FL2VA 默认单一连续镜头：从首帧状态出发，经可观察中间变化收窄到尾帧，不写成分镜清单。",
+            "字段名、参考标签与镜头运动词保持英文；描述正文可沿用分镜语言。",
+            "没有非剧情音乐时写 non_diegetic_music: N/A。"
+          ]
+        }
+      }
+    },
+    "toonflow/MiniMax-H3": {
+      "id": "toonflow-minimax-h3-capability-v1",
+      "style": "shot-timeline",
+      "media": "video",
+      "routes": [
+        "fl2va",
+        "ref2va"
+      ],
+      "route_styles": {
+        "ref2va": {
+          "style": "reference-slots",
+          "renderer": "minimax-h3-ref2va",
+          "language": "mixed",
+          "max_chars": 7000,
+          "reference_limits": {
+            "image": 9,
+            "video": 3,
+            "audio": 3
+          },
+          "total_reference_limit": 12,
+          "section_order": [
+            "subject_definitions",
+            "summary",
+            "retention_analysis",
+            "detailed_description",
+            "overall_soundscape",
+            "non_diegetic_music"
+          ],
+          "reference_labels": {
+            "image": "Picture",
+            "video": "Video",
+            "audio": "Audio"
+          },
+          "instructions": [
+            "固定六段顺序：subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music。",
+            "summary 必须以 [reference generation] 等任务类型前缀开头，多任务用 + 连接。",
+            "人物、场景、道具用 <Subject N>；只有真正充当首帧、尾帧或关键帧的图像才单独用 <Picture N>。",
+            "retention_analysis 每个标签一行，只能使用 fully_preserved / partially_preserved / attribute_transfer / weak_reference / fully_copy / partially_copy / reference。",
+            "音频用 <Audio N>，写清音色、口型或延续用途；不复制参考音频里的台词。",
+            "字段名、标签与关系标记保持英文；描述正文可沿用分镜语言。"
+          ]
+        },
+        "fl2va": {
+          "style": "shot-timeline",
+          "renderer": "minimax-h3-fl2va",
+          "language": "mixed",
+          "max_chars": 7000,
+          "reference_limits": {
+            "image": 2
+          },
+          "section_order": [
+            "integrated_multimodal_description",
+            "overall_soundscape",
+            "non_diegetic_music"
+          ],
+          "reference_labels": {
+            "image": "Picture",
+            "video": "Video",
+            "audio": "Audio"
+          },
+          "instructions": [
+            "首行只写帧对齐指令：两张图写 Picture 1 对齐 0.00 秒、Picture 2 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。",
+            "正文固定用 integrated_multimodal_description / overall_soundscape / non_diegetic_music 三个字段，顺序不变。",
+            "FL2VA 默认单一连续镜头：从首帧状态出发，经可观察中间变化收窄到尾帧，不写成分镜清单。",
+            "字段名、参考标签与镜头运动词保持英文；描述正文可沿用分镜语言。",
+            "没有非剧情音乐时写 non_diegetic_music: N/A。"
+          ]
+        }
+      },
+      "language": "mixed",
+      "section_order": [
+        "integrated_multimodal_description",
+        "overall_soundscape",
+        "non_diegetic_music"
+      ],
+      "reference_labels": {
+        "image": "Picture",
+        "audio": "Audio"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "先按模型精确匹配规范，再按线路取对应渲染器：FL2VA 走三字段结构，Ref2VA 走官方六段结构。",
+        "字段名、参考标签、任务类型与关系标记保持英文；描述正文可沿用分镜语言。",
+        "输出 4–15 秒；全能参考图 ≤9、视频 ≤3（单段 2–15s，总 ≤15s）、音频 ≤3，混合 ≤12 个文件。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      },
+      "max_chars": 7000
+    },
+    "toonflow/Seedance 2.0": {
+      "id": "seedance-2-capability-v1",
+      "style": "shot-timeline",
+      "media": "video",
+      "routes": [
+        "fl2va",
+        "ref2va"
+      ],
+      "route_styles": {
+        "ref2va": {
+          "style": "reference-slots",
+          "renderer": "seedance2",
+          "language": "zh",
+          "max_chars": 2000,
+          "reference_limits": {
+            "image": 9
+          },
+          "section_order": [
+            "special_attention",
+            "material_anchors",
+            "continuity_declaration",
+            "style_lock",
+            "scene_anchor",
+            "shot_track",
+            "sound_track",
+            "hard_locks",
+            "end_state"
+          ],
+          "reference_labels": {
+            "image": "@图片",
+            "video": "@视频",
+            "audio": "@音频"
+          },
+          "instructions": [
+            "使用 @图片N / @视频N / @音频N 引用真实上传素材；每个编号只定义一次，镜头轨中复用同一编号。",
+            "单个 Seedance 单元实际引用图片最多 9 张；超出时先删补充视角、合并为文字约束或拆到下一组，不能静默丢主线参考。",
+            "人物锚定固定写「将 @图片N 中的[身份/外观/服装]定义为 <角色名>」，后续镜头只用角色名。",
+            "视频延长必须写「使用 @视频N 作为上一段成片，从末尾自然延长」；只借运动结构时不得写成延长。",
+            "每个 @视频N / @音频N 都必须说明是延长、运动结构、口型、音色还是声音延续。",
+            "纯净提示词不写时长、画幅、分辨率、生成模式和参数建议；这些放在台账与画布配置。",
+            "视频延长启动句放在纯净提示词最前面；只借运动结构时写进参考/连续性声明。",
+            "首帧图只锁第 0 秒构图、人物初始位置、道具位置、空间内外侧和光影方向，后续动作与段末状态仍按镜头轨写。",
+            "调度图只锁点位、移动路线、摄影机安全区、轴线和内外侧；场景角度图只锁拍摄方向、空间透视和固定光源，不锁人物与剧情动作。",
+            "风格锁定只在 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感时单独输出；普通真人写实段用项目风格自然语言继承。",
+            "单段 4-15 秒；1900 字为安全线，2000 字为硬上限；超限先删低收益后缀与重复字段，再按镜头边界拆段。",
+            "06 不改写台词，只做台词时长检查；默认不生成 BGM。"
+          ]
+        }
+      },
+      "language": "zh",
+      "section_order": [
+        "references",
+        "start_frame",
+        "action",
+        "end_frame",
+        "camera",
+        "constraints"
+      ],
+      "reference_labels": {
+        "image": "Picture",
+        "video": "Video",
+        "audio": "Audio"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "首尾帧路线写成起始画面、连续动作、结束画面三段。",
+        "参考路线逐槽写职责；只有声明 videoReference 时才引用上一镜尾段。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      }
+    },
+    "toonflow/Seedance 2.5": {
+      "id": "seedance-2-5-capability-v1",
+      "style": "shot-timeline",
+      "media": "video",
+      "routes": [
+        "fl2va",
+        "ref2va"
+      ],
+      "route_styles": {
+        "ref2va": {
+          "style": "reference-slots",
+          "renderer": "seedance2",
+          "language": "zh",
+          "max_chars": 2000,
+          "reference_limits": {
+            "image": 9
+          },
+          "section_order": [
+            "special_attention",
+            "material_anchors",
+            "continuity_declaration",
+            "style_lock",
+            "scene_anchor",
+            "shot_track",
+            "sound_track",
+            "hard_locks",
+            "end_state"
+          ],
+          "reference_labels": {
+            "image": "@图片",
+            "video": "@视频",
+            "audio": "@音频"
+          },
+          "instructions": [
+            "使用 @图片N / @视频N / @音频N 引用真实上传素材；每个编号只定义一次，镜头轨中复用同一编号。",
+            "单个 Seedance 单元实际引用图片最多 9 张；超出时先删补充视角、合并为文字约束或拆到下一组，不能静默丢主线参考。",
+            "人物锚定固定写「将 @图片N 中的[身份/外观/服装]定义为 <角色名>」，后续镜头只用角色名。",
+            "视频延长必须写「使用 @视频N 作为上一段成片，从末尾自然延长」；只借运动结构时不得写成延长。",
+            "每个 @视频N / @音频N 都必须说明是延长、运动结构、口型、音色还是声音延续。",
+            "纯净提示词不写时长、画幅、分辨率、生成模式和参数建议；这些放在台账与画布配置。",
+            "视频延长启动句放在纯净提示词最前面；只借运动结构时写进参考/连续性声明。",
+            "首帧图只锁第 0 秒构图、人物初始位置、道具位置、空间内外侧和光影方向，后续动作与段末状态仍按镜头轨写。",
+            "调度图只锁点位、移动路线、摄影机安全区、轴线和内外侧；场景角度图只锁拍摄方向、空间透视和固定光源，不锁人物与剧情动作。",
+            "风格锁定只在 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感时单独输出；普通真人写实段用项目风格自然语言继承。",
+            "单段 4-15 秒；1900 字为安全线，2000 字为硬上限；超限先删低收益后缀与重复字段，再按镜头边界拆段。",
+            "06 不改写台词，只做台词时长检查；默认不生成 BGM。"
+          ]
+        }
+      },
+      "language": "zh",
+      "section_order": [
+        "references",
+        "start_frame",
+        "action",
+        "end_frame",
+        "camera",
+        "constraints"
+      ],
+      "reference_labels": {
+        "image": "Picture",
+        "video": "Video",
+        "audio": "Audio"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "首尾帧路线写成起始画面、连续动作、结束画面三段。",
+        "参考路线逐槽写职责；只有声明 videoReference 时才引用上一镜尾段。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      }
+    },
+    "toonflow/wan-3.0": {
+      "id": "wan-3-capability-v1",
+      "style": "shot-timeline",
+      "media": "video",
+      "routes": [
+        "fl2va",
+        "ref2va"
+      ],
+      "route_styles": {
+        "ref2va": {
+          "style": "reference-slots"
+        }
+      },
+      "language": "zh",
+      "section_order": [
+        "references",
+        "start_frame",
+        "action",
+        "end_frame",
+        "camera",
+        "constraints"
+      ],
+      "reference_labels": {
+        "image": "Picture",
+        "video": "Video",
+        "audio": "Audio"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "首尾帧路线写成起始画面、连续动作、结束画面三段。",
+        "参考路线逐槽写职责；只有声明 videoReference 时才引用上一镜尾段。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      }
+    },
+    "yuyanAi/minimaxH3FirstLastFrame": {
+      "id": "yuyan-minimax-h3-fl2va-capability-v1",
+      "style": "shot-timeline",
+      "media": "video",
+      "routes": [
+        "fl2va"
+      ],
+      "language": "mixed",
+      "section_order": [
+        "integrated_multimodal_description",
+        "overall_soundscape",
+        "non_diegetic_music"
+      ],
+      "reference_labels": {
+        "image": "参考图"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "先按模型精确匹配规范，再按线路取对应渲染器：FL2VA 走三字段结构，Ref2VA 走官方六段结构。",
+        "字段名、参考标签、任务类型与关系标记保持英文；描述正文可沿用分镜语言。",
+        "输出 4–15 秒；FL2VA 只接首帧/尾帧两张图，不接视频/音频参考。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      },
+      "max_chars": 7000,
+      "route_styles": {
+        "fl2va": {
+          "style": "shot-timeline",
+          "renderer": "minimax-h3-fl2va",
+          "language": "mixed",
+          "max_chars": 7000,
+          "reference_limits": {
+            "image": 2
+          },
+          "section_order": [
+            "integrated_multimodal_description",
+            "overall_soundscape",
+            "non_diegetic_music"
+          ],
+          "reference_labels": {
+            "image": "Picture"
+          },
+          "instructions": [
+            "首行只写帧对齐指令：两张图写 Picture 1 对齐 0.00 秒、Picture 2 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。",
+            "正文固定用 integrated_multimodal_description / overall_soundscape / non_diegetic_music 三个字段，顺序不变。",
+            "FL2VA 默认单一连续镜头：从首帧状态出发，经可观察中间变化收窄到尾帧，不写成分镜清单。",
+            "字段名、参考标签与镜头运动词保持英文；描述正文可沿用分镜语言。",
+            "没有非剧情音乐时写 non_diegetic_music: N/A。"
+          ]
+        }
+      }
+    },
+    "yuyanAi/minimaxH3Reference": {
+      "id": "yuyan-minimax-h3-ref2va-capability-v1",
+      "style": "reference-slots",
+      "media": "video",
+      "routes": [
+        "ref2va"
+      ],
+      "language": "mixed",
+      "section_order": [
+        "subject_definitions",
+        "summary",
+        "retention_analysis",
+        "detailed_description",
+        "overall_soundscape",
+        "non_diegetic_music"
+      ],
+      "reference_labels": {
+        "image": "Picture"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "先按模型精确匹配规范，再按线路取对应渲染器：FL2VA 走三字段结构，Ref2VA 走官方六段结构。",
+        "字段名、参考标签、任务类型与关系标记保持英文；描述正文可沿用分镜语言。",
+        "输出 4–15 秒；本接入端只声明图片参考 ≤9，视频/音频参考不启用。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      },
+      "max_chars": 7000,
+      "route_styles": {
+        "ref2va": {
+          "style": "reference-slots",
+          "renderer": "minimax-h3-ref2va",
+          "language": "mixed",
+          "max_chars": 7000,
+          "reference_limits": {
+            "image": 9
+          },
+          "section_order": [
+            "subject_definitions",
+            "summary",
+            "retention_analysis",
+            "detailed_description",
+            "overall_soundscape",
+            "non_diegetic_music"
+          ],
+          "reference_labels": {
+            "image": "Picture"
+          },
+          "instructions": [
+            "固定六段顺序：subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music。",
+            "summary 必须以 [reference generation] 等任务类型前缀开头，多任务用 + 连接。",
+            "人物、场景、道具用 <Subject N>；本接入端只接受图片参考，不引用 <Video N> 或 <Audio N>。",
+            "retention_analysis 每个标签一行，只能使用 fully_preserved / partially_preserved / attribute_transfer / weak_reference / fully_copy / partially_copy / reference。",
+            "本接入端未声明视频/音频参考能力，不生成 <Video N> 或 <Audio N> 标签。",
+            "字段名、标签与关系标记保持英文；描述正文可沿用分镜语言。"
+          ]
+        }
+      }
+    },
+    "compshare/doubao-seedance-2-0-260128": {
+      "id": "compshare-seedance-2-capability-v1",
+      "style": "shot-timeline",
+      "media": "video",
+      "routes": [
+        "fl2va",
+        "ref2va"
+      ],
+      "route_styles": {
+        "ref2va": {
+          "style": "reference-slots",
+          "renderer": "seedance2",
+          "language": "zh",
+          "max_chars": 2000,
+          "reference_limits": {
+            "image": 9
+          },
+          "section_order": [
+            "special_attention",
+            "material_anchors",
+            "continuity_declaration",
+            "style_lock",
+            "scene_anchor",
+            "shot_track",
+            "sound_track",
+            "hard_locks",
+            "end_state"
+          ],
+          "reference_labels": {
+            "image": "@图片",
+            "video": "@视频",
+            "audio": "@音频"
+          },
+          "instructions": [
+            "使用 @图片N / @视频N / @音频N 引用真实上传素材；每个编号只定义一次，镜头轨中复用同一编号。",
+            "单个 Seedance 单元实际引用图片最多 9 张；超出时先删补充视角、合并为文字约束或拆到下一组，不能静默丢主线参考。",
+            "人物锚定固定写「将 @图片N 中的[身份/外观/服装]定义为 <角色名>」，后续镜头只用角色名。",
+            "视频延长必须写「使用 @视频N 作为上一段成片，从末尾自然延长」；只借运动结构时不得写成延长。",
+            "每个 @视频N / @音频N 都必须说明是延长、运动结构、口型、音色还是声音延续。",
+            "纯净提示词不写时长、画幅、分辨率、生成模式和参数建议；这些放在台账与画布配置。",
+            "视频延长启动句放在纯净提示词最前面；只借运动结构时写进参考/连续性声明。",
+            "首帧图只锁第 0 秒构图、人物初始位置、道具位置、空间内外侧和光影方向，后续动作与段末状态仍按镜头轨写。",
+            "调度图只锁点位、移动路线、摄影机安全区、轴线和内外侧；场景角度图只锁拍摄方向、空间透视和固定光源，不锁人物与剧情动作。",
+            "风格锁定只在 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感时单独输出；普通真人写实段用项目风格自然语言继承。",
+            "单段 4-15 秒；1900 字为安全线，2000 字为硬上限；超限先删低收益后缀与重复字段，再按镜头边界拆段。",
+            "06 不改写台词，只做台词时长检查；默认不生成 BGM。"
+          ]
+        }
+      },
+      "language": "zh",
+      "section_order": [
+        "references",
+        "start_frame",
+        "action",
+        "end_frame",
+        "camera",
+        "constraints"
+      ],
+      "reference_labels": {
+        "image": "Picture",
+        "video": "Video",
+        "audio": "Audio"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "首尾帧路线写成起始画面、连续动作、结束画面三段。",
+        "参考路线逐槽写职责；只有声明 videoReference 时才引用上一镜尾段。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      }
+    },
+    "compshare/MiniMax-H3": {
+      "id": "compshare-minimax-h3-capability-v1",
+      "style": "shot-timeline",
+      "media": "video",
+      "routes": [
+        "fl2va",
+        "ref2va"
+      ],
+      "route_styles": {
+        "ref2va": {
+          "style": "reference-slots",
+          "renderer": "minimax-h3-ref2va",
+          "language": "mixed",
+          "max_chars": 7000,
+          "reference_limits": {
+            "image": 9,
+            "video": 3,
+            "audio": 3
+          },
+          "total_reference_limit": 12,
+          "section_order": [
+            "subject_definitions",
+            "summary",
+            "retention_analysis",
+            "detailed_description",
+            "overall_soundscape",
+            "non_diegetic_music"
+          ],
+          "reference_labels": {
+            "image": "Picture",
+            "video": "Video",
+            "audio": "Audio"
+          },
+          "instructions": [
+            "固定六段顺序：subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music。",
+            "summary 必须以 [reference generation] 等任务类型前缀开头，多任务用 + 连接。",
+            "人物、场景、道具用 <Subject N>；只有真正充当首帧、尾帧或关键帧的图像才单独用 <Picture N>。",
+            "retention_analysis 每个标签一行，只能使用 fully_preserved / partially_preserved / attribute_transfer / weak_reference / fully_copy / partially_copy / reference。",
+            "音频用 <Audio N>，写清音色、口型或延续用途；不复制参考音频里的台词。",
+            "字段名、标签与关系标记保持英文；描述正文可沿用分镜语言。"
+          ]
+        },
+        "fl2va": {
+          "style": "shot-timeline",
+          "renderer": "minimax-h3-fl2va",
+          "language": "mixed",
+          "max_chars": 7000,
+          "reference_limits": {
+            "image": 2
+          },
+          "section_order": [
+            "integrated_multimodal_description",
+            "overall_soundscape",
+            "non_diegetic_music"
+          ],
+          "reference_labels": {
+            "image": "Picture",
+            "video": "Video",
+            "audio": "Audio"
+          },
+          "instructions": [
+            "首行只写帧对齐指令：两张图写 Picture 1 对齐 0.00 秒、Picture 2 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。",
+            "正文固定用 integrated_multimodal_description / overall_soundscape / non_diegetic_music 三个字段，顺序不变。",
+            "FL2VA 默认单一连续镜头：从首帧状态出发，经可观察中间变化收窄到尾帧，不写成分镜清单。",
+            "字段名、参考标签与镜头运动词保持英文；描述正文可沿用分镜语言。",
+            "没有非剧情音乐时写 non_diegetic_music: N/A。"
+          ]
+        }
+      },
+      "language": "mixed",
+      "section_order": [
+        "integrated_multimodal_description",
+        "overall_soundscape",
+        "non_diegetic_music"
+      ],
+      "reference_labels": {
+        "image": "Picture",
+        "video": "Video",
+        "audio": "Audio"
+      },
+      "negative_mode": "inline",
+      "instructions": [
+        "先按模型精确匹配规范，再按线路取对应渲染器：FL2VA 走三字段结构，Ref2VA 走官方六段结构。",
+        "字段名、参考标签、任务类型与关系标记保持英文；描述正文可沿用分镜语言。",
+        "输出 4–15 秒；全能参考图 ≤9、视频 ≤3（单段 2–15s，总 ≤15s）、音频 ≤3，混合 ≤12 个文件。"
+      ],
+      "basis": "capability-derived",
+      "status": "provisional",
+      "source": {
+        "type": "skill-default",
+        "url": "",
+        "checked_at": "2026-12-04"
+      },
+      "max_chars": 7000
+    }
+  }
+}

@@ -83,7 +83,16 @@ node scripts/auto_film.mjs --project "<项目>"
 
 走 Toonflow 时不要手写风格段：`toonflow_bridge.mjs` 会把 `visual-bible.json` 的 `style_ref` 展开成风格库里的完整字段（核心提示词、镜头焦段、光线、色彩、材质、角色处理、运动），再追加该风格的负面词。本镜只需保证 `start_state / action / camera_move / end_state` 明确；风格偏移用 `--style-note`。
 
-Ref2VA 的提示词按 `lib/ref2va-prompt.mjs` 的六段式生成：`Picture 1` 是构图/身份锚点，不是强首帧；没有第二张结束帧图时不会伪造 `Picture 2`；`Video 1` 逐字写明 `continuation` 或 `motion_structure`。中文台词只放 `<d>[Chinese]…</d>`，其余说明用英文自然句。
+Ref2VA 的默认提示词按 `lib/ref2va-prompt.mjs` 的六段式生成：`Picture 1` 是构图/身份锚点，不是强首帧；没有第二张结束帧图时不会伪造 `Picture 2`；`Video 1` 逐字写明 `continuation` 或 `motion_structure`。中文台词只放 `<d>[Chinese]…</d>`，其余说明用英文自然句。
+
+Seedance 2.0 / 2.5 命中 `renderer: "seedance2"` 时改用 `lib/seedance2-prompt.mjs`：参考素材统一写成 `@图片N / @视频N / @音频N`，每个上传素材都必须在“素材锚定”或“参考/连续性声明”里写清“只参考什么 / 不参考什么”，单组实际图片参考最多 9 张（人物、场景、道具、首帧、调度图、场景角度图全部计入），单段 4–15 秒，纯净提示词 1900 字安全线、2000 字硬上限。角色用固定句式锚定：`将 @图片N 中的[造型描述]定义为 <角色名>`，造型与固定特征来自资产库 `look/immutable`；没有正式角色名时退化为 `<角色A>`、`<角色B>`，禁止用 `CH001`、`C01`、`S001` 等内部编号做人物锚定，锚定句后不得留 `<角色名>` 占位符。视频延长启动句放在纯净提示词最前面并写清延长秒数；只借运镜/动作结构时写进 `参考/连续性声明`，不能写成延长。首帧图只锁第 0 秒；调度图只锁点位、移动路线、摄影机安全区和内外侧；场景角度图只锁拍摄方向、空间透视和固定光源；道具图与首帧/场景角度同段出现时，必须写“只修正同一件道具外观，不新增第二个实例”。普通真人写实段用项目风格自然语言继承，只有 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感才单独输出 `风格锁定`。台词只保留原文并做时长检查，默认不生成 BGM。台账与画布提交共用同一份 `reference_manifest` 和渲染器结果。
+
+MiniMax H3 按路线走两个专用渲染器，不能共用一个模板：
+
+- FL2VA 用 `lib/minimax-h3-prompt.mjs` 的 `minimax-h3-fl2va`：首行固定写帧对齐指令（`<Picture 1>` 对齐 0.00 秒，`<Picture 2>` 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA），正文固定 `integrated_multimodal_description` / `overall_soundscape` / `non_diegetic_music` 三个字段。默认单一连续镜头，从首帧状态经可观察中间变化收窄到尾帧。FL2VA 只接两张帧图，人物/场景/道具图不进这条路线。
+- Ref2VA 用 `minimax-h3-ref2va`：固定六段 `subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music`。人物、场景、道具定义成 `<Subject N>`，图片作为它的来源写在定义内；只有真正充当首帧、尾帧或关键帧的图像才单独用 `<Picture N>`。`summary` 必须带 `[reference generation]`、`[video continuation]`、`keyframe completion`、`audio reference` 等任务类型前缀，多任务用 ` + ` 连接；`retention_analysis` 每项一行，只能用 `fully_preserved`、`partially_preserved`、`attribute_transfer`、`weak_reference`、`fully_copy`、`partially_copy`、`reference`。音频用 `<Audio N>`，口型/音色/延续必须写清，且不复制参考音频里的台词。
+
+两条 H3 路线都保持字段名、参考标签和关系标记英文，描述正文可沿用分镜语言；单段 4–15 秒、24fps，提示词上限 7000 字符，无配乐写 `non_diegetic_music: N/A`。全能参考接入端按图 ≤9、视频 ≤3、音频 ≤3、混合 ≤12；只开图片的接入端只声明图片上限，其余由模型能力收窄。渲染器按“模型规范 → 路线覆盖”选择，台账与画布共用同一份结果。
 
 首帧的参考图链路由阶段 5 完成：角色、道具、场景定样图先接入首帧生成节点，首帧通过验收后，视频节点只接收这张首帧。不要把角色四视图、场景宫格直接接到视频节点，否则模型会同时处理排版图与动作，身份和构图更容易漂移。
 

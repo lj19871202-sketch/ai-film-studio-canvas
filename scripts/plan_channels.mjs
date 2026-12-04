@@ -21,10 +21,23 @@ import {
   resolveCanvasName,
   resolveWorkspacePath,
 } from "./lib/canvas-binding.mjs";
+import { canvasConfigOf } from "./lib/canvas-provider.mjs";
 import { channelConfirmed } from "./lib/channel-gate.mjs";
 import { listModelSourceModels } from "./lib/model-source.mjs";
 import { resolveDeclaredModel } from "./lib/model-selection.mjs";
+import {
+  confirmedProbeEntries,
+  probeModelDecision,
+  rawModelFromProbe,
+} from "./lib/cu-model-probe.mjs";
 import { outputSpecProblems, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
+import {
+  detectModelFamily,
+  promptSpecPolicyOf,
+  promptSpecProblems,
+  readPromptSpecRegistry,
+  resolvePromptSpec,
+} from "./lib/model-prompt-specs.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const project = path.resolve(String(args.project || ""));
@@ -48,7 +61,11 @@ if (args.help && !args.project) {
   --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
   --provider <id>          只看某个供应商
   --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
-  --json                   终端只输出 channel-plan.json`);
+  --json                   终端只输出 channel-plan.json
+
+若模型只在网页选择器里、MCP 清单没有：先运行 cu_model_probe.mjs --plan，
+用 Computer Use 观察并截图；用户确认型号后，已确认记录才会进入本清单。
+画布 generation_submit=mcp 时，网页端独有模型会被阻断，不能走自动生成。`);
   process.exit(0);
 }
 if (!args.project || !fs.existsSync(project)) {
@@ -71,11 +88,16 @@ if (!args.project || !fs.existsSync(project)) {
   --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
   --provider <id>          只看某个供应商
   --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
+  --strict-prompt-specs    要求所选模型都有 verified 提示词规范；缺规范或 provisional 都阻断
   --json                   终端只输出 channel-plan.json
 
 不带选择参数时只做预检并输出选择卡；带 --route 只记录“用户已选路线”，
 带 --image-model/--video-model 再记录“用户已选模型”。两步都拿到用户来源后
-才写 channel_status=confirmed，后续剧本、分镜和生成脚本直接复用。`);
+才写 channel_status=confirmed，后续剧本、分镜和生成脚本直接复用。
+
+若模型只在网页选择器里、MCP 清单没有：先运行 cu_model_probe.mjs --plan，
+用 Computer Use 观察并截图；用户确认型号后，已确认记录才会进入本清单。
+画布 generation_submit=mcp 时，网页端独有模型会被阻断，不能走自动生成。`);
   process.exit(1);
 }
 
@@ -321,6 +343,51 @@ try {
   }
 }
 
+// 网页端模型探测是可选的补充源。它只接纳“已有截图、已由用户确认、
+// 画布绑定未变化”的记录；旧计划里的探测模型先移除，避免确认失效后
+// 仍从缓存清单里被选中。
+const canvasConfig = canvasConfigOf(project);
+const probeResult = confirmedProbeEntries(project);
+imageModels = imageModels.filter((item) => item.source !== "cu-probe");
+videoModels = videoModels.filter((item) => item.source !== "cu-probe");
+const probeApplied = [];
+const probeBlockReasons = [];
+for (const entry of probeResult.entries) {
+  if (args.provider && entry.provider_id !== String(args.provider)) continue;
+  const list = entry.media === "image" ? imageModels : videoModels;
+  const decision = probeModelDecision({
+    entry,
+    generationSubmit: canvasConfig.generationSubmit,
+    existingSpecs: list.map((item) => item.spec),
+  });
+  if (decision.action === "skip") {
+    probeApplied.push({ ...decision, probe_id: entry.id, label: entry.label });
+    continue;
+  }
+  if (decision.action === "block") {
+    probeBlockReasons.push(decision.reason);
+    probeApplied.push({ ...decision, probe_id: entry.id, label: entry.label });
+    continue;
+  }
+  const summary = summarizeModel(rawModelFromProbe(entry), settings);
+  const model = {
+    ...summary,
+    availability: "网页端已确认（Computer Use 提交）",
+    selectable: true,
+    source: "cu-probe",
+    probe_id: entry.id,
+    probe_evidence: entry.evidence?.file || null,
+  };
+  list.push(model);
+  probeApplied.push({
+    action: "add",
+    spec: model.spec,
+    probe_id: entry.id,
+    label: model.label,
+    reason: null,
+  });
+}
+
 imageModels.sort(byUsableThenName);
 videoModels.sort(byUsableThenName);
 
@@ -356,6 +423,9 @@ if (!imageReady) blockers.push("没有可用的图片模型；路线 B 会退回
 if (!videoReady) blockers.push("没有可用的视频模型；不能走路线 A，可选 B 首帧运镜或先补视频 key");
 if (connectionError) blockers.push(`Toonflow 未连接：${connectionError}`);
 if (settingsError) blockers.push(`无法读取 Toonflow 供应商设置：${settingsError}`);
+for (const reason of probeBlockReasons) {
+  if (!blockers.includes(reason)) blockers.push(reason);
+}
 
 const routeArg = args.route ? String(args.route).toUpperCase() : null;
 if (routeArg && !["A", "B", "C"].includes(routeArg)) {
@@ -759,6 +829,79 @@ for (const message of staleChannels) {
   blockers.push(`已确认渠道失效：${message}。重新选择模型后再生成。`);
 }
 
+// 提示词规范是独立闸门：模型可用不等于提示词写法可用。
+// 规范目录只按完整 provider/modelId 精确匹配，不做名称猜测。
+const promptSpecRegistry = readPromptSpecRegistry();
+const promptSpecPolicy = promptSpecPolicyOf(config, {
+  strict: Boolean(args["strict-prompt-specs"]),
+  registry: promptSpecRegistry.registry,
+});
+function promptSpecModel(model, media, route, label) {
+  if (!model) return null;
+  return {
+    model: {
+      spec: model.spec,
+      modes: model.modes || model.mode || [],
+      ...(model.prompt_profile || model.promptProfile
+        ? { prompt_profile: model.prompt_profile || model.promptProfile }
+        : {}),
+    },
+    media,
+    route,
+    label,
+  };
+}
+const promptSpecModels = [
+  promptSpecModel(effectiveImage, "image", "frame", "图片模型"),
+  effectiveRoute === "A" && wantsMixed
+    ? promptSpecModel(effectiveVideoFl2va, "video", "fl2va", "FL2VA 视频模型")
+    : null,
+  effectiveRoute === "A" && wantsMixed
+    ? promptSpecModel(effectiveVideoRef2va, "video", "ref2va", "Ref2VA 视频模型")
+    : effectiveRoute === "A" && effectiveVideo
+      ? promptSpecModel(
+          effectiveVideo,
+          "video",
+          effectiveSegmentLink === "ref2va" ? "ref2va" : "fl2va",
+          "视频模型",
+        )
+      : null,
+].filter(Boolean);
+const promptSpecCheck = promptSpecProblems(promptSpecModels, {
+  policy: promptSpecPolicy,
+  registry: promptSpecRegistry.registry,
+  registryResult: promptSpecRegistry,
+});
+const promptSpecBlocks = promptSpecCheck.blocking;
+for (const item of promptSpecBlocks) {
+  const message = `提示词规范：${item.message}`;
+  if (!blockers.includes(message)) blockers.push(message);
+}
+if (promptSpecCheck.warnings.length) {
+  console.warn(
+    `提示词规范（${promptSpecPolicy}）：${promptSpecCheck.warnings.length} 条提醒；` +
+      `运行 node scripts/prompt_specs.mjs --check --project "${project}" 查看。`,
+  );
+}
+if (productionProfile) {
+  productionProfile.prompt_specs = {
+    registry_version: promptSpecCheck.registry_version,
+    policy: promptSpecCheck.policy,
+    blocking: promptSpecBlocks.length,
+    entries: promptSpecCheck.entries.map((item) => ({
+      label: item.label,
+      spec: item.spec,
+      media: item.media,
+      route: item.route,
+      prompt_spec: item.prompt_spec,
+      prompt_spec_status: item.prompt_spec_status,
+      prompt_spec_basis: item.prompt_spec_basis,
+      prompt_spec_source: item.prompt_spec_source,
+      prompt_spec_digest: item.prompt_spec_digest,
+    })),
+  };
+}
+
 // 尾帧接力是项目级策略；选了只有混合参考的视频模型却继续排尾帧，
 // 只会在生成阶段逐镜阻断。这里提前把冲突说清，让人当场换模型或改策略。
 const wantsTailFrame = effectiveSegmentLink === "tail-frame";
@@ -875,7 +1018,10 @@ if (routeArg === "C") console.warn("路线 C 需要用户提供实拍素材；�
 // 已确认状态降级；否则同一次预检会改坏 project.json，下游以为模型没选。
 // 这里只认“带用户来源”的确认：旧项目无来源时不会被当成已确认。
 const keepsConfirmed =
-  !needsWrite && channelConfirmed(config) && staleChannels.length === 0;
+  !needsWrite &&
+  channelConfirmed(config) &&
+  staleChannels.length === 0 &&
+  promptSpecBlocks.length === 0;
 
 const routeSelection = routeArg
   ? {
@@ -921,7 +1067,10 @@ const modelGateReady =
   effectiveRoute === "C" ||
   Boolean(modelsComplete && priorSource(modelSelection));
 const fullConfirmed =
-  routeGateReady && modelGateReady && staleChannels.length === 0;
+  routeGateReady &&
+  modelGateReady &&
+  staleChannels.length === 0 &&
+  promptSpecBlocks.length === 0;
 const nextChannelStatus =
   keepsConfirmed || fullConfirmed
     ? "confirmed"
@@ -944,6 +1093,40 @@ if (needsWrite && selectsModels) {
   status = "ready";
 }
 
+function promptSpecRouteSummary(item) {
+  const media = item.type === "image" ? "image" : "video";
+  const routes = media === "image" ? ["frame"] : ["fl2va", "ref2va"];
+  return Object.fromEntries(
+    routes.map((route) => {
+      const resolved = resolvePromptSpec(item, {
+        route,
+        media,
+        registry: promptSpecRegistry.registry,
+      });
+      return [
+        route,
+        {
+          source: resolved.source,
+          covered:
+            resolved.source === "registry" ||
+            resolved.source === "model-declared",
+          prompt_spec: resolved.entry?.id || null,
+          renderer: resolved.entry?.renderer || null,
+        },
+      ];
+    }),
+  );
+}
+
+// 每次预检都重新识别：新增模型一出现在画布清单里，就带出可能的
+// MiniMax / Seedance / Wan 候选；候选只告警，不会自动套专用渲染器。
+for (const item of [...imageModels, ...videoModels]) {
+  item.family = detectModelFamily(item, {
+    registry: promptSpecRegistry.registry,
+  });
+  item.prompt_spec = promptSpecRouteSummary(item);
+}
+
 const plan = {
   generated_at: now,
   project,
@@ -955,6 +1138,22 @@ const plan = {
   model_source: modelSourceName || null,
   model_source_error: modelSourceError,
   manual_models: manualModels,
+  cu_probe: {
+    optional: true,
+    file: "00_producer/cu-model-probe.json",
+    generation_submit: canvasConfig.generationSubmit,
+    confirmed: probeResult.entries.length,
+    invalid: probeResult.invalid.map(({ entry, problems }) => ({
+      id: entry.id,
+      label: entry.label,
+      spec:
+        entry.provider_id && entry.model_id
+          ? `${entry.provider_id}/${entry.model_id}`
+          : null,
+      problems,
+    })),
+    applied: probeApplied,
+  },
   suggested_route: suggestedRoute,
   route: effectiveRoute,
   route_selection: routeSelection,
@@ -976,6 +1175,7 @@ const plan = {
     models: videoModels,
   },
   production_profile: productionProfile,
+  prompt_specs: promptSpecCheck,
   blockers,
 };
 writeJson(planJsonFile, plan);
@@ -984,13 +1184,55 @@ function markdownTable(models) {
   if (models.length === 0) return "（无）\n";
   const rows = models.map(
     (item) =>
-      `| [ ] | \`${item.spec}\` | ${item.label} | ${item.modes.join("/") || "-"} | ${capabilityText(item)} | ${tierText(item)} | ${item.availability} |`,
+      `| [ ] | \`${item.spec}\` | ${item.label} | ${item.modes.join("/") || "-"} | ${capabilityText(item)} | ${routeSpecText(item)} | ${tierText(item)} | ${item.availability} |`,
   );
   return [
-    "| 选择 | 模型 | 名称 | mode | 首帧能力 | 规格 / 档位 | 状态 |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| 选择 | 模型 | 名称 | mode | 首帧能力 | 线路 → 渲染器 | 规格 / 档位 | 状态 |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ...rows,
   ].join("\n") + "\n";
+}
+
+function routeSpecText(item) {
+  if (item.type !== "video") return "-";
+  const model = {
+    spec: item.spec,
+    modes: item.modes || item.mode || [],
+    ...(item.prompt_profile || item.promptProfile
+      ? { prompt_profile: item.prompt_profile || item.promptProfile }
+      : {}),
+  };
+  const cap = item.frame_capability || {};
+  const family = detectModelFamily(item, {
+    registry: promptSpecRegistry.registry,
+  });
+  const familyNote =
+    family.confidence === "confirmed"
+      ? `；${family.family_label} 已登记`
+      : family.confidence === "candidate"
+        ? `；⚠ ${family.family_label} 候选（未登记）`
+        : "";
+  return ["fl2va", "ref2va"]
+    .map((route) => {
+      const capable = route === "fl2va" ? cap.tail_frame : cap.ref2va;
+      const resolved = resolvePromptSpec(model, {
+        route,
+        media: "video",
+        registry: promptSpecRegistry.registry,
+      });
+      const covered =
+        resolved.source === "registry" || resolved.source === "model-declared";
+      const fallback = resolved.source === "missing";
+      const renderer = covered
+        ? resolved.entry?.renderer || "通用模板"
+        : fallback
+          ? "能力推导"
+          : "规范未覆盖";
+      return `${route === "fl2va" ? "FL2VA" : "Ref2VA"} ${
+        capable && (covered || fallback) ? "可选" : "不可选"
+      }（${renderer}）`;
+    })
+    .join("；") + familyNote;
 }
 
 function tierText(item) {
@@ -1141,23 +1383,61 @@ ${markdownTable(imageModels)}
 ## 视频模型
 
 ${markdownTable(videoModels)}
+先让用户选视频模型，再从该模型标为“可选”的线路里选衔接方式；标为“不可选”的线路
+不要列给用户，也不能靠 compatible 策略回退通用模板。线路决定后续提示词渲染器：
+FL2VA 与 Ref2VA 即使同属一个模型，也必须各用各的结构。
+
+## Computer Use 模型探测（可选）
+
+- 记录文件：\`00_producer/cu-model-probe.json\`
+- 当前画布提交方式：${canvasConfig.generationSubmit}
+- 已确认且可用的网页端模型：${probeResult.entries.length}
+- 已失效的确认记录：${probeResult.invalid.length}
+
+${
+  probeApplied.length
+    ? probeApplied
+        .map(
+          (item) =>
+            `- ${item.action === "add" ? "已并入清单" : item.action === "block" ? "已阻断" : "跳过"}：${item.spec || item.label || item.probe_id}${item.reason ? `（${item.reason}）` : ""}`,
+        )
+        .join("\n")
+    : "- 未使用探测记录。MCP 清单缺少网页端模型时，先运行 \`cu_model_probe.mjs --plan\`。"
+}
+
+探测记录只有同时具备截图证据、完整 \`provider/modelId\`、视频 \`mode\` 和用户确认时才会进入上表。
+\`generation_submit=mcp\` 时，网页端独有模型不会列入可选清单。
+
 ## 阻塞项
 
 ${blockers.length ? blockers.map((item) => `- ${item}`).join("\n") : "- 无"}
+
+## 提示词规范
+
+- 策略：${promptSpecCheck.policy}（目录版本 v${promptSpecCheck.registry_version}）
+- 阻断：${promptSpecBlocks.length} 条
+- 提醒：${promptSpecCheck.warnings.length} 条
+- 详细检查：\`node scripts/prompt_specs.mjs --check --project "${project}"\`
 
 ## 回填命令
 
 路线与模型要分两步，且每一步都必须带上用户来源（\`--from-user\`）。
 只有用户明确说“你定”时改用 \`--assume\`。
 只带 \`--route\` 只写“已选路线”，此时 \`channel_status=partial\`，还不能写分镜。
+路线 A 选完模型后，先看 \`channel-plan.md\` 的“线路 → 渲染器”列：用户只能从该模型
+标为“可选”的 FL2VA / Ref2VA 里选衔接方式；不可选线路不要展示，也不要传
+\`--segment-link\`。
 
 \`\`\`powershell
 # 第一步：只记录用户选定的路线
 node scripts/plan_channels.mjs --project "${project}" --route A --from-user
 
-# 第二步（路线 A）：用户选定图片模型与视频模型后再写回
+# 第二步（路线 A）：先让用户选定图片模型与视频模型
 node scripts/plan_channels.mjs --project "${project}" --route A --from-user \`
   --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"
+
+# 第三步（可选）：模型确认后，再从其“可选线路”里选衔接方式
+# 下面三条命令只能在对应模型/线路标为“可选”时使用
 
 # 路线 A · 独立 Ref2VA：各镜用本镜首帧/参考图生成；模型支持时才接上一镜尾段
 node scripts/plan_channels.mjs --project "${project}" --route A --segment-link ref2va --from-user \`
@@ -1201,6 +1481,7 @@ if (needsWrite) {
     ...config,
     ...(resolutionArg ? { resolution: resolutionArg, output_spec_status: "confirmed" } : {}),
     field_sources: { ...(config.field_sources || {}), ...(resolutionArg ? { resolution: "user" } : {}) },
+    prompt_spec_policy: promptSpecPolicy,
     channel_status: nextChannelStatus,
     channels,
     ...(segmentLinkArg || autoParallel
@@ -1237,6 +1518,12 @@ if (args.json) {
     console.log("\n阻塞项：");
     blockers.forEach((item) => console.log(`  - ${item}`));
   }
+  if ((!imageReady || !videoReady) && !probeApplied.length) {
+    console.log(
+      "\n如果模型只出现在网页端选择器、MCP 清单没有返回：先运行 " +
+        "scripts/cu_model_probe.mjs --plan --media video，再按提示观察截图并让用户确认。",
+    );
+  }
   console.log(`\n选择卡：${planMdFile}`);
   if (!needsWrite) {
     console.log(
@@ -1259,6 +1546,15 @@ if (args.json) {
   }
 }
 
+if (promptSpecBlocks.length) {
+  console.error("\n提示词规范闸门未通过，渠道不能标为 confirmed：");
+  promptSpecBlocks.forEach((item) => console.error(`  - ${item.message}`));
+  console.error(
+    `\n处理：在 references/model-prompt-specs.json 增加精确条目并升级为 verified，` +
+      `或把项目 prompt_spec_policy 改为 compatible（允许能力推导兜底）。`,
+  );
+  process.exit(2);
+}
 if (staleChannels.length && !needsWrite) {
   console.error("\n已确认渠道已失效，后续生成会失败：");
   staleChannels.forEach((item) => console.error(`  - ${item}`));

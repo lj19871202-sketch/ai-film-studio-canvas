@@ -1,0 +1,275 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  confirmProbes,
+  createProbePlan,
+  recordProbe,
+} from "../lib/cu-model-probe.mjs";
+
+const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "film-cu-probe-plan-"));
+const previousProviders = process.env.AI_FILM_CANVAS_PROVIDERS_FILE;
+process.env.AI_FILM_CANVAS_PROVIDERS_FILE = path.join(root, "providers.json");
+
+const tools = [
+  "getCanvas",
+  "addCanvas",
+  "switchCanvas",
+  "findCanvasNodes",
+  "addNode",
+  "deleteNodes",
+  "moveNodes",
+  "connectNodes",
+  "deleteEdges",
+  "nodeTools",
+];
+
+const nodes = new Map();
+let nextNode = 1;
+
+const imageModel = {
+  providerId: "mock-provider",
+  modelId: "image-1",
+  type: "image",
+  label: "Mock Image",
+  mode: ["multiReference"],
+  imageSizes: ["1024x1536"],
+  imageRatios: ["9:16"],
+};
+const videoModel = {
+  providerId: "mock-provider",
+  modelId: "video-1",
+  type: "video",
+  label: "Mock Video",
+  mode: ["singleImage", "text"],
+  durationResolutionMap: [{ duration: [5], resolution: ["720P"] }],
+};
+
+const server = http.createServer(async (request, response) => {
+  let body = "";
+  for await (const chunk of request) body += chunk;
+  const message = JSON.parse(body);
+  if (message.method === "notifications/initialized") {
+    response.writeHead(202).end();
+    return;
+  }
+  response.setHeader("content-type", "application/json");
+  if (message.method === "initialize") {
+    response.end(JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        protocolVersion: "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: "cu-probe-mock", version: "1" },
+      },
+    }));
+    return;
+  }
+  if (message.method === "tools/list") {
+    response.end(JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { tools: tools.map((name) => ({ name, inputSchema: { type: "object" } })) },
+    }));
+    return;
+  }
+  if (message.method !== "tools/call") {
+    response.writeHead(400).end();
+    return;
+  }
+  const name = message.params.name;
+  const args = message.params.arguments || {};
+  let result = { ok: true };
+  if (name === "getCanvas") {
+    result = {
+      canvases: [{ id: "c1", name: "board" }],
+      availableNodeTypes: [
+        { type: "image-generator", label: "图片生成" },
+        { type: "video-generator", label: "视频生成" },
+      ],
+    };
+  } else if (name === "addCanvas") {
+    result = { canvasId: "c1" };
+  } else if (name === "switchCanvas") {
+    result = { ok: true };
+  } else if (name === "findCanvasNodes") {
+    result = { nodes: [...nodes.values()], hasMore: false };
+  } else if (name === "addNode") {
+    const id = `n${nextNode++}`;
+    nodes.set(id, { id, label: args.label, type: args.type });
+    result = { node: { id } };
+  } else if (name === "deleteNodes") {
+    for (const id of args.nodeIds || []) nodes.delete(id);
+    result = { ok: true };
+  } else if (name === "nodeTools" && args.name === "node:getConfig") {
+    const node = nodes.get(args.nodeId);
+    result = {
+      models: String(node?.type).includes("image") ? [imageModel] : [videoModel],
+    };
+  } else if (name === "getSettings") {
+    result = {
+      toonflowAccount: true,
+      mediaProviderConfigs: { "mock-provider": { apiKey: "configured" } },
+    };
+  }
+  response.end(JSON.stringify({
+    jsonrpc: "2.0",
+    id: message.id,
+    result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+  }));
+});
+
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const port = server.address().port;
+
+function write(relative, value) {
+  const file = path.join(root, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value, null, 2));
+}
+
+function run(args, env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { env, windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => child.kill(), 30000);
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("close", (status, signal) => {
+      clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr });
+    });
+  });
+}
+
+function jsonOf(result) {
+  const index = result.stdout.indexOf("{");
+  assert.ok(index >= 0, result.stdout || result.stderr);
+  return JSON.parse(result.stdout.slice(index));
+}
+
+try {
+  const project = path.join(root, "project");
+  write("project/00_producer/project.json", {
+    title: "网页模型并入渠道测试",
+    brief_status: "confirmed",
+    episodes: 1,
+    aspect: "9:16",
+    resolution: "720P",
+    output_spec_status: "confirmed",
+    field_sources: { ratio: "user", resolution: "user" },
+    canvas: {
+      provider: "cu-mock",
+      workspace: "canvas",
+      board: "board",
+      generation_submit: "computer-use",
+      mcp: { url: `http://127.0.0.1:${port}/mcp` },
+    },
+  });
+  write(
+    "project/08_records/cu-model-probe/evidence/video-models.png",
+    "video-model-list",
+  );
+
+  createProbePlan({ project, media: "video" });
+  const entry = recordProbe({
+    project,
+    media: "video",
+    label: "网页独有视频模型",
+    providerId: "web-provider",
+    modelId: "web-video-1",
+    modes: ["singleImage", "text", "imageReference:9"],
+    limits: { image: 9, video: 0, audio: 0 },
+    durationResolution: '[{"duration":[5,10],"resolution":["720P"]}]',
+    evidence: "08_records/cu-model-probe/evidence/video-models.png",
+  });
+  confirmProbes({
+    project,
+    media: "video",
+    id: entry.id,
+    fromUser: true,
+    note: "用户确认网页显示名对应 web-provider/web-video-1，走 FL2VA，时长 5/10 秒",
+  });
+
+  const env = {
+    ...process.env,
+    AI_FILM_CANVAS_PROVIDERS_FILE: path.join(root, "providers.json"),
+  };
+  const preflight = await run(
+    [path.join(scripts, "plan_channels.mjs"), "--project", project, "--json"],
+    env,
+  );
+  assert.equal(preflight.status, 0, preflight.stderr);
+  const plan = jsonOf(preflight);
+  const probeModel = plan.video.models.find(
+    (item) => item.spec === "web-provider/web-video-1",
+  );
+  assert.ok(probeModel, "已确认的网页模型应并入视频模型清单");
+  assert.equal(probeModel.source, "cu-probe");
+  assert.equal(probeModel.selectable, true);
+  assert.equal(probeModel.frame_capability.tail_frame, true);
+  assert.equal(probeModel.frame_capability.ref2va, true);
+  assert.equal(plan.cu_probe.confirmed, 1);
+  assert.equal(plan.cu_probe.applied.some((item) => item.action === "add"), true);
+
+  const selected = await run(
+    [
+      path.join(scripts, "plan_channels.mjs"),
+      "--project",
+      project,
+      "--route",
+      "A",
+      "--from-user",
+      "--image-model",
+      "mock-provider/image-1",
+      "--video-model",
+      "web-provider/web-video-1",
+      "--json",
+    ],
+    env,
+  );
+  assert.equal(selected.status, 0, selected.stderr);
+  const config = JSON.parse(
+    fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(config.channel_status, "confirmed");
+  assert.equal(config.channels.video_model, "web-provider/web-video-1");
+
+  const mcpConfig = JSON.parse(
+    fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"),
+  );
+  mcpConfig.canvas.generation_submit = "mcp";
+  fs.writeFileSync(
+    path.join(project, "00_producer/project.json"),
+    JSON.stringify(mcpConfig, null, 2),
+  );
+  const blocked = await run(
+    [path.join(scripts, "plan_channels.mjs"), "--project", project, "--json"],
+    env,
+  );
+  assert.equal(blocked.status, 2);
+  const blockedPlan = jsonOf(blocked);
+  assert.equal(
+    blockedPlan.video.models.some((item) => item.spec === "web-provider/web-video-1"),
+    false,
+  );
+  assert.match(
+    blockedPlan.blockers.join("\n"),
+    /generation_submit=mcp/,
+  );
+
+  console.log("cu-model-probe-plan.test.mjs: ok");
+} finally {
+  await new Promise((resolve) => server.close(resolve));
+  if (previousProviders === undefined) delete process.env.AI_FILM_CANVAS_PROVIDERS_FILE;
+  else process.env.AI_FILM_CANVAS_PROVIDERS_FILE = previousProviders;
+  fs.rmSync(root, { recursive: true, force: true });
+}

@@ -21,6 +21,7 @@ import {
 } from "./lib/channel-gate.mjs";
 import { styleGateProblems } from "./lib/style-gate.mjs";
 import { modelPromptProfile, storyboardReferenceProblems } from "./lib/model-prompt-adapter.mjs";
+import { promptSpecProblemsForConfig } from "./lib/model-prompt-specs.mjs";
 import { outputSpecOf, outputSpecProblems, platformPrompt } from "./lib/output-spec.mjs";
 
 /**
@@ -43,6 +44,7 @@ if (args.help) {
   --json               终端只输出 JSON
   --require-keyframes  首帧已生成后复核：缺首帧判硬错（默认规划期只记建议）
   --confirm-reviewed <说明>  分镜写在渠道确认之前时，写明按新模型复审了什么
+  --strict-prompt-specs  要求所选模型都有 verified 提示词规范；缺规范或 provisional 都阻断
   --draft              渠道未确认时只做草稿审计；定稿前必须去掉
 
 退出码：0 = 无硬冲突；2 = 有必须先改的分镜问题；1 = 输入缺失或配置不可用。`);
@@ -125,9 +127,15 @@ const outputSpec = outputSpecOf(config, board);
 const requireResolution =
   Object.hasOwn(config, "resolution") ||
   ["user", "assumed"].includes(config.field_sources?.resolution);
-const projectIssues = outputSpecProblems(config, board, { requireResolution }).map((message) =>
-  record("output-spec-mismatch", message),
-);
+const promptSpec = promptSpecProblemsForConfig(config, {
+  strict: Boolean(args["strict-prompt-specs"]),
+});
+const projectIssues = [
+  ...outputSpecProblems(config, board, { requireResolution }).map((message) =>
+    record("output-spec-mismatch", message),
+  ),
+  ...promptSpec.blocking.map((item) => record("prompt-spec", item.message)),
+];
 const outFile = path.resolve(
   project,
   args.out || "04_storyboard/shot-prompt-plan.json",
@@ -149,8 +157,9 @@ if (profileRoute === "C") {
     output_spec: outputSpec,
     platform_guidance: platformPrompt(config),
     project_issues: projectIssues,
+    prompt_specs: promptSpec,
     profile_source: config.production_profile ? "project" : "channel-plan",
-    profile_warnings: [],
+    profile_warnings: promptSpec.warnings.map((item) => `提示词规范：${item.message}`),
     summary: {
       shots: shots.length,
       shots_with_hard_issues: 0,
@@ -206,6 +215,9 @@ const mixedMissingRoute =
     : [];
 const budget = profile.motion_budget || {};
 const profileWarnings = [];
+for (const item of promptSpec.warnings) {
+  profileWarnings.push(`提示词规范：${item.message}`);
+}
 if (!profile.motion_budget) {
   profileWarnings.push(
     "production_profile 是旧版本，没有 motion_budget；重跑 plan_channels.mjs 写入后再审计节拍上限。",
@@ -553,7 +565,17 @@ const reportShots = shots.map((shot, index) => {
     video_route: isStaticRoute ? null : route,
     route_reason: routeInfo.reason,
     route_model: isStaticRoute ? null : routeModel(route),
-    prompt_adapter: promptProfile ? { id: promptProfile.id, version: promptProfile.version, basis: promptProfile.basis } : null,
+    prompt_adapter: promptProfile
+      ? {
+          id: promptProfile.id,
+          token: promptProfile.token,
+          version: promptProfile.version,
+          basis: promptProfile.basis,
+          status: promptProfile.spec_status,
+          source: promptProfile.spec_source,
+          digest: promptProfile.spec_digest,
+        }
+      : null,
     reference_intent: referenceCheck.intents,
     keyframe_required: keyframe.level === "required",
     keyframe_reason: keyframe.reason,
@@ -595,6 +617,7 @@ const payload = {
   output_spec: outputSpec,
   platform_guidance: platformPrompt(config),
   project_issues: projectIssues,
+  prompt_specs: promptSpec,
   profile_source: config.production_profile ? "project" : "channel-plan",
   profile_warnings: profileWarnings,
   summary: {

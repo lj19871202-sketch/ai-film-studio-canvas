@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.11.0"
+  version: "1.12.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -80,6 +80,8 @@ node $s/canvas_registry.mjs --apply --project $p
 
 Computer Use 只能执行计划内的界面操作：不得代替用户做资产/首帧/内容验收，不得跳过授权，不得把“已点击”写成“已生成”，不得用截图代替真实媒体文件。详细步骤见 [canvas-computer-use](references/canvas-computer-use.md)。
 
+如果模型只出现在画布网页端选择器、MCP 模型清单没有返回，先做一次**可选的 Computer Use 模型探测**（见下方阶段 0 的“网页端模型探测”）。探测只观察模型选择器并截图，不点击生成；确认结果也不会绕过渠道闸门。
+
 布局按固定区域阅读：
 
 | 区域 | 内容 | 权威记录 |
@@ -134,6 +136,36 @@ Computer Use 只能执行计划内的界面操作：不得代替用户做资产/
 画幅与分辨率是两次独立选择：**先只选比例，再按已选比例选择 720P / 1080P / 2K**。平台只建议比例，不代替用户确认，也不自动决定分辨率。映射统一取长边 1280 / 1920 / 2560，例如 `9:16 + 1080P = 1080×1920`、`4:5 + 720P = 1024×1280`。已确认规格进入渠道封印，并约束分镜、首帧与视频提示词、模型节点、时间线和 QC。
 
 制作路线与模型同样是两次独立确认，且**必须在写分镜之前完成**：先让用户从 A 图生视频 / B 首帧运镜 / C 实拍混剪里选路线（`plan_channels.mjs --route <A|B|C> --from-user`，只写 `channels.route_selection`，状态停在 `partial`）；若用户选 A，脚本会读一遍画布工具真实可用模型给出推荐，但也允许用户手动指定；用户确认图片/视频模型与衔接方式后，再用 `--from-user` 写 `channels.model_selection`，状态才升到 `confirmed`。没有用户来源（`--from-user` 或用户明确说“你定”后的 `--assume`）时脚本拒绝写回；旧项目里没有来源的 `channel_status: confirmed` 会被判为未确认，必须重走一次闸门。先写分镜再把模型标成 confirmed 一律视为跳过闸门。
+
+路线 A 内部还要**先看模型、再看线路**：`channel-plan.md` 的“视频模型 → 线路 → 渲染器”表会先列出每个视频模型实际可用的 FL2VA / Ref2VA 及对应渲染器。用户先选模型，再从该模型标为“可选”的线路里选衔接方式；标为“不可选”的线路不要展示，也不要传 `--segment-link`。模型规范未覆盖某条线路时直接阻断，不能靠 `compatible` 策略回退通用模板。
+
+#### 可选：网页端模型探测（Computer Use）
+
+当模型只出现在画布网页端选择器、`plan_channels.mjs` 的 MCP 清单里看不到时，先做一次可选探测；否则会把真实可用模型误判为不存在。探测不是新的第 14 阶段，也不改变 13 阶段顺序，只作为 `channels` 阶段前的补充证据。
+
+```powershell
+# 1. 生成探测计划：只观察，不提交、不计费
+node $s/cu_model_probe.mjs --project $p --plan --media video
+
+# 2. Computer Use 打开画布模型选择器并截图；只看，不点生成
+node $s/cu_model_probe.mjs --project $p --record --media video `
+  --label "<界面显示名>" --provider-id "<供应商ID>" --model-id "<模型ID>" `
+  --mode "imageReference:9,singleImage" --limit-image 9 `
+  --duration-resolution '[{"duration":[5,10],"resolution":["720P"]}]' `
+  --evidence "08_records/cu-model-probe/evidence/video-models.png"
+
+# 3. 用户确认型号、线路和参考上限后才升为 confirmed
+node $s/cu_model_probe.mjs --project $p --confirm --media video --id "<记录ID>" `
+  --from-user --note "用户确认网页显示名对应 <供应商>/<模型>，走 Ref2VA，图参考上限 9"
+
+# 4. 回到正常渠道预检；已确认记录才会出现在模型清单
+node $s/plan_channels.mjs --project $p
+```
+
+- 只有 `confirmed`、截图哈希未变、`provider/modelId/mode` 完整、画布绑定未变的记录才会进入 `channel-plan`。
+- 网页显示名不能自动映射成 `provider/modelId`；缺一项只能登记为候选，候选永远不能用于生成。
+- `generation_submit=mcp` 时，网页端独有模型会被阻断；只有 `computer-use` 画布可纳入，且配置阶段仍要验证画布 MCP 是否接受该 `modelId`。
+- 探测确认不写 `channel_status`，不能替代渠道闸门、首帧验收或内容验收；路线与模型仍必须由用户在 `plan_channels.mjs` 中正式选择。
 
 ```powershell
 $s = Join-Path $PSScriptRoot "scripts" # 或直接填写新环境中的 <技能目录>\scripts
@@ -199,7 +231,7 @@ node $s/refine_storyboard.mjs --project $p --apply --confirm-reviewed "已逐镜
 
 分镜的 `references` 显式控制角色与场景时，`shot.props` 和 `scene_id` 仍会补齐参考；同一角色、道具或场景只连接一次。单场景定向返工直接复用该场景主图，不生成单格宫格。
 
-分镜定稿按模型真实能力经过 `scripts/lib/model-prompt-adapter.mjs`：强首尾帧、仅参考图和多模态参考使用不同提示词结构，具名模板仅来自模型声明的 `prompt_profile`。每个实际图片、视频、音频参考必须有明确用途、保留内容和禁止带入内容，统一写入 `reference_manifest`；缺用途、超模型预算或参考职责不完整时阻断，不能静默丢素材。旧项目须给角色、场景、道具显式补 `references[].use` 后重新审计封印。`plan_shot_prompts.mjs` 同时把已确认的画幅、分辨率与 `platformPrompt` 写入报告，并校验分镜画幅/尺寸；不一致按硬问题阻断，不能只靠生成阶段兜底。
+分镜定稿按模型真实能力经过 `scripts/lib/model-prompt-adapter.mjs`：强首尾帧、仅参考图和多模态参考使用不同提示词结构。模板解析顺序是模型声明的 `prompt_profile` → `references/model-prompt-specs.json` 的精确 `provider/modelId` 条目 → 能力推导；禁止按模型名称猜厂商私有规则。每个实际图片、视频、音频参考必须有明确用途、保留内容和禁止带入内容，统一写入 `reference_manifest`；缺用途、超模型预算或参考职责不完整时阻断，不能静默丢素材。规范条目还可声明语言、`max_chars`、`renderer`、单类型/混合参考上限、参考标签、段落顺序和 `negative_mode`；超长或要求独立 negative 字段时在生成前阻断。Seedance 2.0/2.5 的 Ref2VA 走 `seedance2` 专用渲染器：使用 `@图片N/@视频N/@音频N`，人物锚定成 `<角色名>`，单组图片最多 9 张、提示词硬上限 2000 字，并区分“视频延长”与“运动结构参考”。默认策略 `compatible` 允许能力推导兜底并警告；项目 `prompt_spec_policy` 或 `--strict-prompt-specs` 设为 `verified` 时，缺规范、provisional、路线/媒体不匹配都阻断。旧项目须给角色、场景、道具显式补 `references[].use` 后重新审计封印。`plan_shot_prompts.mjs` 同时把已确认的画幅、分辨率与 `platformPrompt` 写入报告，并校验分镜画幅/尺寸；不一致按硬问题阻断，不能只靠生成阶段兜底。规范目录用法见 [references/model-prompt-specs.md](references/model-prompt-specs.md)。
 
 首帧提示词按 MUST-HIT 选择关键帧落点：硬约束命中结束态或中段态时，直接生成该完成瞬间，不能同时要求起始悬空态；纯白/纯黑满屏转场必须生成无主体纯色帧。试片失败先改命中镜头的提示词，不批量放大未验证批次。`--force-frames` 未付费时只重配节点与参考；旧图即使仍在磁盘上也必须标记为未就绪，不能进入联系表或 MUST-HIT 通过。生成失败同样保留旧图作历史证据，但就绪状态以 `05_assets/frame-tasks.json` 的 `frame_ready` 为准，不能只看文件存在。重配后旧图的 `pass/fail` 会按新素材退回 `pending`，需对新图重新验收；`pending` 不等于“从未生成”，汇报时要区分返工与首批未生成。`--max-shots` 按“已提交请求”计数：HTTP 4xx/5xx 或等待失败也可能已接单/计费，不能把额度退回；因此一批 20 次请求可能只有不到 20 张成图。批次摘要必须分别报告 ready 与 failed，不能用 `failed: 0` 掩盖失败请求。
 
@@ -288,6 +320,25 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 
 渲染后继续接缝审计、联系表检查、冷观众四问、静音观看和物理/说话人复核。`auto_film.mjs` 在验收待完成时保留成片并停止发布步骤；按原技能记录验收结论后，重跑 `--deliver` 完成发布包。七项内容验收及接缝证据齐全前不生成发布包与衍生版本。90 秒亮点和预告只从主片已有时间线二次剪辑，不重新生成。
 
+## 提示词渲染器矩阵
+
+提示词不是按模型名套一个模板，而是**先看模型、再看线路**：先按完整 `provider/modelId` 命中 `references/model-prompt-specs.json`，再按这一镜的 `fl2va` / `ref2va` 取该路线的 `renderer`。同一模型的两条路线可以使用完全不同的结构。
+
+每次渠道预检都会重新识别模型家族，不依赖上一次缓存：精确命中规范的标“已登记”，只靠 `provider/modelId/显示名/family` 出现 `minimax`、`hailuo`、`海螺`、独立 `h3`、`seedance`、`wan-数字`、`通义万相/wanx` 等名称信号判断出的只标“候选（未登记）”。候选不会自动套专用渲染器；先用 `prompt_specs.mjs --detect --project <项目>` 查看。候选必须由用户确认“真实型号、走 FL2VA 还是 Ref2VA、参考上限、提示词规范”，再补精确规范条目；Agent 不得只凭名称自行登记。精确命中或模型自带对应渲染器时无需重复确认。`--detect --strict` 会在候选未登记时退出 2。
+
+| 模型 | 路线 | 渲染器 | 结构 |
+| --- | --- | --- | --- |
+| MiniMax H3 | FL2VA | `minimax-h3-fl2va` | 帧对齐指令 + `integrated_multimodal_description` / `overall_soundscape` / `non_diegetic_music` |
+| MiniMax H3 | Ref2VA | `minimax-h3-ref2va` | `subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music` |
+| Seedance 2.0 / 2.5 | Ref2VA | `seedance2` | 导演轨 + `@图片N/@视频N/@音频N` |
+| 其他模型 | 任意 | 通用模板 | 按能力推导 |
+
+MiniMax H3 的 FL2VA 只接两张帧图：`<Picture 1>` 对齐 0.00 秒，`<Picture 2>` 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。Ref2VA 的人物、场景、道具定义成 `<Subject N>`，图片作为来源写在定义内；只有真正充当首帧、尾帧或关键帧的图像才单独用 `<Picture N>`。`summary` 必须带 `[reference generation]` 等任务类型前缀，`retention_analysis` 使用 `fully_preserved` / `partially_preserved` / `weak_reference` / `reference` 等固定关系标记。字段名、标签和关系标记保持英文，描述正文可沿用分镜语言；单段 4–15 秒、提示词上限 7000 字符，无配乐写 `non_diegetic_music: N/A`。
+
+Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材必须写清“只参考什么 / 不参考什么”。视频延长启动句放在纯净提示词最前面；只借运动结构时写进 `参考/连续性声明`，不能写成延长。首帧图只锁第 0 秒；调度图只锁点位、移动路线、摄影机安全区和内外侧；场景角度图只锁拍摄方向、空间透视和固定光源；道具图与首帧/场景角度同段出现时写道具单实例锁。普通真人写实段用项目风格自然语言继承，只有 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感才单独输出 `风格锁定`。单组图片 ≤9，单段 4–15 秒，1900 字安全线、2000 字硬上限；06 不改写台词，默认不生成 BGM。
+
+声明了 `renderer` 就必须由对应实现生成；通用模板会丢失字段、标签和素材职责，`adaptShotPrompt` 会直接阻断，不会静默降级。台账与画布必须共用同一份渲染结果。
+
 ## 命令职责
 
 | 命令 | 用途 | 副作用 |
@@ -317,6 +368,10 @@ node $s/canvas_workflow.mjs --project $p --stage publish
 | `ui_generation.mjs --begin --allow-paid --from-user --budget-note <说明>` | 登记本轮界面提交的用户付费授权 | 缺少授权时拒绝记录提交成功 |
 | `ui_generation.mjs --mark <任务ID> --status <状态> --evidence <截图>` | 记录界面提交/结果证据 | `submitted/succeeded` 必须带项目内截图 |
 | `ui_generation.mjs --reconcile --stage <阶段>` | 从画布节点回填媒体并更新台账 | 未完成时退出码 3，阶段保持 awaiting_ui |
+| `cu_model_probe.mjs --plan --media <类型>` | 生成可选的网页端模型探测计划 | 只读，不提交、不计费 |
+| `cu_model_probe.mjs --record --media <类型> --label <显示名> --evidence <截图>` | 登记网页端模型观察结果 | 缺少截图或身份只能候选 |
+| `cu_model_probe.mjs --confirm --media <类型> --from-user --note <说明>` | 用户确认网页模型身份、线路与参考上限 | 不写 `channel_status` |
+| `cu_model_probe.mjs --status` | 查看探测计划、待确认和失效原因 | 只读 |
 
 ## 运行边界
 

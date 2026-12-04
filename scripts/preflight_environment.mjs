@@ -7,11 +7,15 @@ import { discoverMediaBinaries, fromPath, parseArgs, run, toonflowDataRoots } fr
 import { createCanvasClient, probeCanvasContract } from "./lib/canvas-mcp.mjs";
 import { canvasConfigOf } from "./lib/canvas-provider.mjs";
 import { canvasCredentialProblems, canvasSelectionProblems } from "./lib/canvas-registry.mjs";
+import {
+  promptSpecProblemsForConfig,
+  readPromptSpecRegistry,
+} from "./lib/model-prompt-specs.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
-  console.log("用法：node scripts/preflight_environment.mjs [--project <项目>] [--report <报告.json>] [--skip-toonflow|--skip-canvas] [--json]\n检查 Node、ffmpeg、配音和画布 MCP；不创建项目、不生成媒体、不计费。环境失败退出码 2。--skip-toonflow 保留为 --skip-canvas 的兼容别名。");
+  console.log("用法：node scripts/preflight_environment.mjs [--project <项目>] [--report <报告.json>] [--skip-toonflow|--skip-canvas] [--strict-prompt-specs] [--json]\n检查 Node、ffmpeg、配音、画布 MCP 和模型提示词规范；不创建项目、不生成媒体、不计费。环境失败退出码 2。--skip-toonflow 保留为 --skip-canvas 的兼容别名。");
   process.exit(0);
 }
 const checks = [];
@@ -29,7 +33,38 @@ if (process.platform === "win32") {
   const tts = shell ? spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.GetInstalledVoices() | ForEach-Object {$_.VoiceInfo.Name}; $s.Dispose()"], { encoding: "utf8", windowsHide: true }) : null;
   add("local-tts", tts?.status === 0 && tts.stdout.trim() ? "passed" : "warning", tts?.status === 0 && tts.stdout.trim() ? `本机音色：${tts.stdout.trim().replace(/\r?\n/g, "、")}` : "没有可用本机音色；须使用已授权语音 API 或提供音频", { shell });
 } else add("local-tts", "skipped", "System.Speech 仅支持 Windows；请使用已授权语音 API 或提供音频");
+const promptSpecRegistry = readPromptSpecRegistry();
+add(
+  "model-prompt-specs",
+  promptSpecRegistry.problems.length ? "failed" : "passed",
+  promptSpecRegistry.problems.length
+    ? `规范目录不可用：${promptSpecRegistry.problems.join("；")}`
+    : `v${promptSpecRegistry.registry.version}，${Object.keys(promptSpecRegistry.registry.specs || {}).length} 条，策略 ${promptSpecRegistry.registry.policy || "compatible"}`,
+  { file: promptSpecRegistry.file, version: promptSpecRegistry.registry.version },
+);
 const preflightProject = args.project ? path.resolve(String(args.project)) : null;
+if (preflightProject) {
+  const projectFile = path.join(preflightProject, "00_producer/project.json");
+  if (fs.existsSync(projectFile)) {
+    try {
+      const config = JSON.parse(fs.readFileSync(projectFile, "utf8").replace(/^\uFEFF/, ""));
+      const promptSpec = promptSpecProblemsForConfig(config, {
+        strict: Boolean(args["strict-prompt-specs"]),
+        registryResult: promptSpecRegistry,
+      });
+      add(
+        "model-prompt-specs-project",
+        promptSpec.blocking.length ? "failed" : promptSpec.warnings.length ? "warning" : "passed",
+        promptSpec.blocking.length
+          ? promptSpec.blocking.map((item) => item.message).join("；")
+          : `${promptSpec.entries.length} 个模型，策略 ${promptSpec.policy}，${promptSpec.warnings.length} 条提醒`,
+        { policy: promptSpec.policy, models: promptSpec.entries },
+      );
+    } catch (error) {
+      add("model-prompt-specs-project", "failed", `项目配置无法解析：${error.message}`);
+    }
+  }
+}
 const canvasConfig = canvasConfigOf(preflightProject);
 if (preflightProject) {
   const selectionProblems = canvasSelectionProblems(preflightProject);

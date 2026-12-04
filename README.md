@@ -4,10 +4,10 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.11.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.12.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
-[![Tests](https://img.shields.io/badge/tests-44%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Tests](https://img.shields.io/badge/tests-47%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Codex Skill](https://img.shields.io/badge/Codex-Skill-6f42c1.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 
 [快速开始](#快速开始) · [13 阶段](#13-阶段工作流) · [画布接入](#画布接入) · [项目结构](#项目结构) · [测试](#测试) · [部署](DEPLOYMENT.md)
@@ -30,6 +30,8 @@
 - **13 阶段状态机**：未通过前一步不能执行下一步；人工选择、资产验收、首帧验收和内容验收分别留痕。
 - **变更自动失效**：上游文件、分镜、资产、首帧或审批对象变化，下游旧通过自动变为 `stale` 或 `blocked`。
 - **画布可选**：每次重新加载技能先选择画布，历史画布作为候选，也可以注册新画布。
+- **模型提示词规范**：按完整 `provider/modelId` 精确匹配提示词模板、参考标签、语言和长度上限；缺规范默认警告，`verified` 策略直接阻断。
+- **网页端模型探测（可选）**：MCP 模型清单缺少网页端模型时，用 Computer Use 只观察模型选择器并截图留痕；用户确认型号后才并入渠道清单，不绕过渠道闸门。
 - **减少往返**：共享 MCP 会话、差量同步、工作区路径引用，不通过 Base64 搬运媒体。
 - **可迁移部署**：不要求固定盘符，不要求在技能目录执行 `npm install`；依赖和验收方式见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
@@ -66,7 +68,7 @@ flowchart TB
 |---|---|---|---|
 | 1 | `intake` | 九项创作输入、时长/集数、改编范围已确认 | `project.json`、改编选择、人工确认 |
 | 2 | `spec` | 先选画幅比例，再单独选分辨率 | 画幅、分辨率与像素尺寸 |
-| 3 | `channels` | 先选路线 A/B/C，再确认模型 | `channel-plan.json` |
+| 3 | `channels` | 先选路线 A/B/C，再确认模型；路线 A 内部先选模型，再选该模型支持的 FL2VA/Ref2VA；MCP 清单缺网页端模型时可选 CU 探测 | `channel-plan.json`、`cu-model-probe.json` |
 | 4 | `style` | 用户从候选或风格库中确认导演风格 | `visual-bible.json`、`style-choice.json` |
 | 5 | `script` | 结构闸门、剧本、台词保真通过 | `script.json`、结构检查 |
 | 6 | `storyboard` | 渠道封印、段合同、衔接、版权、参考职责通过 | 分镜、提示词审计、衔接报告 |
@@ -179,8 +181,56 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `cleanup_canvas.mjs --project <项目>` | 预览画布多余节点，默认只读 |
 | `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 |
 | `review_media.mjs --project <项目>` | 登记单张看图记录 |
+| `prompt_specs.mjs --check --project <项目>` | 检查已选模型是否有可用提示词规范 |
+| `prompt_specs.mjs --validate` | 校验 `references/model-prompt-specs.json` 结构 |
+| `cu_model_probe.mjs --plan --media <类型>` | 生成可选的网页端模型探测计划 |
+| `cu_model_probe.mjs --record --media <类型> --label <显示名> --evidence <截图>` | 登记网页端模型观察结果 |
+| `cu_model_probe.mjs --confirm --media <类型> --from-user --note <说明>` | 确认网页模型身份、线路与参考上限 |
+| `cu_model_probe.mjs --status` | 查看探测计划、待确认和失效原因 |
 
 `cleanup_canvas.mjs` 只有加 `--apply` 才删除；活动批次、状态未知或成功但未落盘的工位不会被自动清理。
+
+## 模型提示词规范
+
+不同模型对提示词结构、参考标签、语言、长度和负面词字段的要求并不相同。技能内置
+`references/model-prompt-specs.json`，只按完整 `provider/modelId` 精确匹配，不按模型名称
+猜厂商规则。解析顺序是模型 `prompt_profile` → 规范目录 → 能力推导。
+
+```powershell
+node scripts/prompt_specs.mjs --list
+node scripts/prompt_specs.mjs --check --project "<项目>"
+node scripts/prompt_specs.mjs --validate
+```
+
+默认 `compatible` 策略允许缺规范时回退能力推导并警告；路线/媒体不匹配在任何策略下
+都阻断，模型规范没覆盖的线路不能靠通用模板兜底。`prompt_spec_policy: "verified"`
+或命令加 `--strict-prompt-specs` 时，缺规范和 `provisional` 也阻断。
+仓库内置条目均为 `provisional` + `capability-derived`，不是厂商文档核验过的私有规范；
+拿到官方文档、模型声明或可复现样例后再升级为 `verified`。详见
+[references/model-prompt-specs.md](references/model-prompt-specs.md)。
+
+新增模型不会只凭名字自动套专用模板：渠道预检会把精确登记的标为“已登记”，
+把名称里出现 `minimax` / `hailuo` / `海螺` / `h3` / `seedance` / `wan-数字` /
+`通义万相` / `wanx` 但规范未登记的标为“候选”。用
+`node scripts/prompt_specs.mjs --detect --project "<项目>"` 查看候选，
+`--strict` 可在候选未登记时阻断发片前检查。候选仍需人工确认真实型号、线路、
+参考上限和提示词规范后才能登记。
+
+Seedance 2.0 / 2.5 的 Ref2VA 使用专用 `seedance2` 渲染器：参考素材写成
+`@图片N/@视频N/@音频N`，人物锚定为 `<角色名>`，单组图片最多 9 张，纯净提示词
+1900 字安全线、2000 字硬上限，并强制区分视频延长与运动结构参考。视频延长启动句
+必须放在纯净提示词最前面；首帧图只锁第 0 秒，调度图只锁点位与轴线，场景角度图
+只锁拍摄方向和空间透视，道具图与首帧/场景角度同段出现时启用道具单实例锁。
+`风格锁定` 只在 CG/UE5/MetaHuman/动捕/3A 游戏过场等硬风格要求时单独输出。
+台账和画布提交使用同一份参考清单。
+
+MiniMax H3 按路线使用两个专用渲染器：FL2VA 走 `minimax-h3-fl2va`，首行是
+`<Picture 1>`/`<Picture 2>` 帧对齐指令，正文固定三字段；Ref2VA 走
+`minimax-h3-ref2va`，固定 `subject_definitions` / `summary` / `retention_analysis` /
+`detailed_description` / `overall_soundscape` / `non_diegetic_music` 六段。
+`<Subject N>`、`<Picture N>`、`<Video N>`、`<Audio N>` 与关系标记保持英文，
+单段 4–15 秒、提示词上限 7000 字符。渲染器按“模型规范 → 路线覆盖”选择，
+同一模型的 FL2VA 与 Ref2VA 不共用模板。
 
 ## 画布接入
 
@@ -241,6 +291,21 @@ node $s/canvas_workflow.mjs --project $p --stage assets --detach
 ```
 
 Computer Use 只点击计划内节点的生成按钮；提示词、模型和比例不得在界面临时改写。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。
+
+如果模型只出现在网页端选择器、MCP 清单没有返回，先做可选的模型探测：
+
+```powershell
+node $s/cu_model_probe.mjs --project $p --plan --media video
+node $s/cu_model_probe.mjs --project $p --record --media video `
+  --label "<界面显示名>" --provider-id "<供应商ID>" --model-id "<模型ID>" `
+  --mode "imageReference:9,singleImage" --limit-image 9 `
+  --evidence "08_records/cu-model-probe/evidence/video-models.png"
+node $s/cu_model_probe.mjs --project $p --confirm --media video --id "<记录ID>" `
+  --from-user --note "用户确认型号、线路和参考上限"
+node $s/plan_channels.mjs --project $p
+```
+
+探测只观察模型选择器，不点击生成；确认记录必须有截图证据和完整 `provider/modelId`。`generation_submit=mcp` 时网页端独有模型会被阻断；确认探测也不会自动写 `channel_status`，路线与模型仍由用户在渠道预检中正式选择。
 
 ## 安全与隐私
 
@@ -308,7 +373,7 @@ Get-ChildItem scripts\tests -Filter *.test.mjs | ForEach-Object {
 }
 ```
 
-当前版本离线测试共 44 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型源、Computer Use 界面提交、渠道与风格闸门、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
+当前版本离线测试共 49 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型源、Computer Use 界面提交与模型探测、网页模型并入渠道、渠道与风格闸门、模型提示词规范、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
 
 ## 可迁移部署
 

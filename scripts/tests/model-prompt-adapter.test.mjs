@@ -68,4 +68,11 @@ assert.equal(modelPromptProfile(fl2va, { media: "image" }).id, "frame-compositio
 assert.equal(modelPromptProfile(imageOnly, { media: "image" }).id, "frame-composition-v1", "首帧不按视频参考槽模板生成");
 assert.notEqual(clipFingerprint({ shot }).digest, clipFingerprint({ shot, prompt_adapter: "vendor-concise-v2" }).digest);
 assert.equal(modelPromptProfile(modelDeclarationForTasks(custom)).id, "vendor-concise-v2", "任务预览与实际生成共用完整模型声明");
+const refOnlyProfile = modelPromptProfile(
+  { spec: "yuyanAi/minimaxH3Reference" },
+  { route: "fl2va" },
+);
+assert.equal(refOnlyProfile.route_supported, false, "规范只覆盖 ref2va 时不能声明支持 fl2va");
+assert.deepEqual(refOnlyProfile.supported_routes, ["ref2va"]);
+assert.equal(refOnlyProfile.renderer, null, "路线不匹配时不能借用基础条目的渲染器");
 console.log("model-prompt-adapter：模型模板、逐素材职责、能力闸门与版本失效均通过");

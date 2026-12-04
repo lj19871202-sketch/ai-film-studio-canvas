@@ -45,11 +45,13 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 画布结构完整但 MCP 不能提交生成时，把 `00_producer/project.json` 的 `canvas.generation_submit` 设为 `"computer-use"`（或登记画布时加 `--generation-submit computer-use`）。此时 `assets/frames/videos` 只配置节点并停在 `awaiting_ui`；必须用 `ui_generation.mjs --begin --allow-paid --from-user` 取得本轮授权，Computer Use 点击后 `--reconcile` 回填，再重跑阶段。迁移到新环境时保留 `00_producer/ui-generation-plan.json` 与 `00_producer/ui-generation-approval.json` 可恢复进度，但换环境后必须重新核对计划与画布节点是否一致。
 
+如果使用可选的网页端模型探测，迁移时同时保留 `00_producer/cu-model-probe.json` 和 `08_records/cu-model-probe/evidence/`。换画布 `provider/workspace/board`、替换截图或修改探测字段后旧确认自动失效，必须重新观察、截图并由用户确认；探测确认不写 `channel_status`，换环境后仍要重新选择路线与模型。
+
 新建项目会写 `00_producer/canvas-selection.json`；`canvas_workflow.mjs` 在进入 `canvas` 及后续画布阶段前会硬校验该记录与 `project.json` 的 `provider/workspace/board` 一致。默认值、缺失记录或绑定不一致都会退出 2，旧项目必须先执行一次 `canvas_registry.mjs --apply --project <项目>`。
 
 模型配置仅缓存在当前共享会话内，不写回可迁移项目。换环境、换供应商或新会话会重新读取真实模型清单；仍须在制作前由用户确认路线、模型和风格。
 
-提示词适配器随技能目录迁移，无额外安装依赖。模型声明的 `prompt_profile` 可指定具名模板和参考标签；没有该声明时只按真实输入能力采用保守模板，不凭模型名称猜语言或私有提示词格式。技能升级或模型模板变化会使旧分镜合同与任务指纹失效，必须重新审计、封印和配置；离线测试不证明某个供应商的真实提示词效果。
+提示词适配器与 `references/model-prompt-specs.json` 随技能目录迁移，无额外安装依赖。解析顺序是模型声明的 `prompt_profile` → 规范目录精确 `provider/modelId` → 能力推导，不凭模型名称猜语言或私有提示词格式。迁移后先跑 `node scripts/prompt_specs.mjs --validate` 和 `--check --project <项目>`；默认 `compatible` 允许能力推导兜底并警告，项目 `prompt_spec_policy: "verified"` 或 `--strict-prompt-specs` 会阻断缺规范与 provisional 条目。内置条目只作能力推导基线，换环境后仍需用真实模型小样核验；技能升级、规范 ID/摘要或目录版本变化会使旧分镜合同与任务指纹失效，必须重新审计、封印和配置。离线测试不证明某个供应商的真实提示词效果。
 
 迁移已有项目时必须同时保留 `00_producer/canvas-workflow.json` 及其中引用的项目文件。只复制成片或任务文件不能恢复阶段通过；缺失的执行/人工记录会在 `--check` 显示为待执行、失效或阻断，需按当前对象重新验收。
 

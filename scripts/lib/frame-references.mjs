@@ -63,6 +63,16 @@ export const REFERENCE_USES = {
     scope: "只提取景别、构图、画面重心与前后景关系",
     avoid: "人物身份、场景内容",
   },
+  blocking: {
+    label: "调度",
+    scope: "只提取人物点位、移动路线、摄影机安全区、轴线和内外侧关系",
+    avoid: "人物外观、画风、光影、剧情动作",
+  },
+  angle: {
+    label: "场景角度",
+    scope: "只提取当前拍摄方向、空间透视、门窗/家具相对位置和固定光源方向",
+    avoid: "人物、人群、剧情动作、第 0 秒构图",
+  },
   style: {
     label: "风格",
     scope: "只提取色彩、材质与光线质感，不取其中的人物和内容",
@@ -213,8 +223,28 @@ export function resolveFrameReferences({
     for (const item of explicit) {
       const raw = typeof item === "string" ? { id: item } : item || {};
       const id = String(raw.id || "").trim();
-      if (!id) continue;
       const kind = String(raw.kind || "").trim();
+      // 调度图和场景角度图通常不是角色/场景/道具资产，允许直接按工作区路径引用；
+      // 仍然要求明确 kind，避免把任意图片静默当成角色参考。
+      const directRel = String(raw.rel || raw.file || "").trim();
+      if (!id && directRel && ["map", "blocking", "scene-angle", "angle"].includes(kind)) {
+        const rel = projectRelative(project, directRel);
+        if (!rel) {
+          missing.push({ kind, id: directRel });
+          continue;
+        }
+        add({
+          kind,
+          id: raw.name || kind,
+          name: raw.name || kind,
+          rel,
+          use: raw.use || (kind === "map" || kind === "blocking" ? "blocking" : "angle"),
+          instruction: raw.instruction || "",
+          anchors: raw.anchors || "",
+        });
+        continue;
+      }
+      if (!id) continue;
       const byKind = {
         character: characterReference,
         prop: propReference,

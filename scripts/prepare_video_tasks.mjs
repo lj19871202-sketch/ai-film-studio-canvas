@@ -37,15 +37,13 @@ import {
 import { directingPromptLines } from "./lib/directing-fields.mjs";
 import { continuousShotPromptLine, mustHitPromptLine } from "./lib/shot-contract.mjs";
 import {
-  audioReferenceLimit,
-  imageReferenceLimit,
   planFl2vaFrames,
   previousOutputUsage,
   resolveShotVideoRoute,
-  videoReferenceLimit,
 } from "./lib/video-modes.mjs";
 import { aspectFromDimensions, outputSpecProblems, platformPrompt } from "./lib/output-spec.mjs";
-import { adaptShotPrompt, buildReferenceManifest, modelDeclarationForTasks, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
+import { adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelDeclarationForTasks, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
+import { promptSpecProblemsForConfig } from "./lib/model-prompt-specs.mjs";
 
 /**
  * 用法：node scripts/prepare_video_tasks.mjs --project <项目> [--provider x] [--model y] [--handle 秒]
@@ -63,6 +61,7 @@ if (args.help) {
   --board <相对路径>     分镜文件，默认 04_storyboard/storyboard.json
   --provider <id>        视频供应商，写入台账
   --model <modelId>      视频模型，写入台账
+  --strict-prompt-specs  要求所选模型都有 verified 提示词规范；缺规范或 provisional 都阻断
   --handle <秒>          生成前后余量，默认 0；尾帧接力建议 1
   --out <相对路径>       输出文件，默认 06_video/video-tasks.json`);
   process.exit(0);
@@ -123,6 +122,18 @@ if (gate.route !== "A") {
       (gate.route === "B"
         ? "路线 B 是首帧运镜保底，不建视频台账；直接运行 render_film.mjs 用首帧做运镜。"
         : "路线 C 是实拍混剪，不建视频台账；把实拍素材放入分镜声明的 source/video 路径后直接渲染。"),
+  );
+  process.exit(2);
+}
+const promptSpec = promptSpecProblemsForConfig(config, {
+  strict: Boolean(args["strict-prompt-specs"]),
+});
+for (const item of promptSpec.warnings) console.warn(`提示词规范：${item.message}`);
+if (promptSpec.blocking.length) {
+  console.error(
+    `提示词规范闸门未通过，不能建立视频台账：\n${promptSpec.blocking
+      .map((item) => `- ${item.message}`)
+      .join("\n")}`,
   );
   process.exit(2);
 }
@@ -380,6 +391,10 @@ const STYLE_TEXT = libraryStyle
     ]
       .filter(Boolean)
       .join("；");
+// 风格锁定与负面词只在专用渲染器需要拆分时单独传递；STYLE_TEXT 已包含完整风格，
+// 这里不再重复拼接，避免 Seedance 纯净提示词出现两份相同约束。
+const STYLE_NOTE = String(style.note || style.notes || "").trim();
+const STYLE_NEGATIVE = "";
 
 function characterText(ids = []) {
   return ids
@@ -571,8 +586,20 @@ const tasks = shots.map((shot, index) => {
   const outputUsage = previousOutputUsage(shot, route, previousShot);
   const declaration = modelDeclarationOf(routeModel.spec);
   const declaredModel = modelDeclarationForTasks(declaration);
-  const videoLimit = declaredModel ? videoReferenceLimit(declaredModel) : 0;
-  const audioLimit = declaredModel ? audioReferenceLimit(declaredModel) : 0;
+  const promptProfile = modelPromptProfile(declaredModel || routeModel, { route });
+  if (
+    promptProfile.route_supported === false &&
+    promptProfile.spec_source !== "missing"
+  ) {
+    console.error(
+      `${shotId}: 模型 ${promptProfile.model} 的提示词规范只覆盖 ` +
+        `${(promptProfile.supported_routes || []).join("|") || "?"}，当前镜头走 ${route}；` +
+        "先换模型或改 video_route，不能回退通用模板。",
+    );
+    process.exit(2);
+  }
+  const videoLimit = promptProfile.limits.video ?? 0;
+  const audioLimit = promptProfile.limits.audio ?? 0;
   const tailFrameFrom =
     route === "fl2va" && outputUsage.use ? previousId : null;
   // 模型不接受参考视频时，台账不能写 reference_video_from，否则桥接会去截尾段。
@@ -641,7 +668,7 @@ const tasks = shots.map((shot, index) => {
             : null,
         }).slice(0, videoLimit || 0)
       : [];
-  const imageLimit = declaredModel ? imageReferenceLimit(declaredModel) : 0;
+  const imageLimit = declaredModel ? promptProfile.limits.image ?? 0 : 0;
   // 没有渠道声明时保留旧行为（最多预览 8 张主参考）；有声明就必须严格按声明，
   // 包括声明为 0——0 不能被 `|| 8` 偷偷变回默认预算。
   const frameRefLimit = declaredModel ? imageLimit : 8;
@@ -706,52 +733,17 @@ const tasks = shots.map((shot, index) => {
   const plannedHasEndFrame = Boolean(
     plannedImages?.references.some((reference) => reference.kind === "end-frame"),
   );
-  const promptProfile = modelPromptProfile(declaredModel || routeModel, { route });
   const referenceManifest = buildReferenceManifest({
     images: plannedImages?.references || [],
     videos: referenceVideos,
     audios: plannedAudioReferences,
+    labels: promptProfile.reference_labels,
   });
   referenceDeclarationProblems.push(...referenceManifestForModel(declaredModel || routeModel, referenceManifest));
   if (referenceDeclarationProblems.length) {
     console.error(`${shotId}: ${referenceDeclarationProblems.join("\n")}`);
     process.exit(2);
   }
-  const prompt =
-    route === "ref2va"
-      ? adaptShotPrompt({
-          profile: promptProfile,
-          shot: { ...shot, ratio },
-          manifest: referenceManifest,
-          contentLines: [buildRef2vaTaskPrompt(shot, {
-          hasFrame: plannedHasFrame,
-          hasEndFrame: plannedHasEndFrame,
-          ratio,
-          lipSync: resolveLipSync({
-            shot,
-            spokenLines: spokenLinesOf(shot),
-            voiceManifest,
-            nativeAudio: nativeAudioOf(declaredModel),
-            audioReferences: plannedAudioReferences,
-            lipSyncCapability,
-            rules: storyboardRules,
-          }),
-          })],
-        })
-      : buildFl2vaPrompt(shot, {
-          hasFrame: frameReady,
-          tailFrame: Boolean(tailFrameFrom),
-          endFrame: useEndFrame,
-          lipSync: resolveLipSync({
-            shot,
-            spokenLines: spokenLinesOf(shot),
-            voiceManifest,
-            nativeAudio: nativeAudioOf(declaredModel),
-            audioReferences: [],
-            lipSyncCapability,
-            rules: storyboardRules,
-          }),
-        });
   const lipSync = resolveLipSync({
     shot,
     spokenLines: spokenLinesOf(shot),
@@ -761,6 +753,85 @@ const tasks = shots.map((shot, index) => {
     lipSyncCapability,
     rules: storyboardRules,
   });
+  const renderedPrompt = promptProfile.renderer
+    ? buildDedicatedPrompt(promptProfile, {
+        shot: { ...shot, ratio },
+        manifest: referenceManifest,
+        subjectText: characterText(shot.characters),
+        sceneText: shot.scene_id ? locationText(shot.scene_id) : "",
+        propText: propTextOf(shot.props),
+        dialogue: dialogueTextOf(shot),
+        spokenLines: spokenLinesOf(shot),
+        startState: shot.start_state,
+        action: shot.action,
+        midState: shot.mid_state,
+        cameraMove: shot.camera_move,
+        endState: shot.end_state,
+        directing: shot.directing,
+        mustHit: shot.must_hit,
+        actionBeats: shot.action_beats,
+        styleText: STYLE_TEXT,
+        styleNote: STYLE_NOTE,
+        styleNegative: STYLE_NEGATIVE,
+        hints: storyboardPromptHints(storyboardRules, shot),
+        printedText: shot.printed_text || "",
+        textStrategyPrompt: textStrategyPromptLine(textStrategy, {
+          printedText: shot.printed_text || "",
+          planned: shot.in_image_text || "",
+        }),
+        lipSync,
+        soundDesign: String(shot.directing?.sound || "").trim(),
+        ...(route === "fl2va"
+          ? {
+              startFrame: frameReady ? { id: shotId, rel: frameFile } : null,
+              endFrame: useEndFrame && endFrameFile ? { id: `${shotId}_end`, rel: endFrameFile } : null,
+              duration: genDuration,
+            }
+          : {}),
+      })
+    : null;
+  const prompt =
+    route === "ref2va"
+      ? adaptShotPrompt({
+          profile: promptProfile,
+          shot: { ...shot, ratio },
+          manifest: referenceManifest,
+          renderedPrompt,
+          contentLines: renderedPrompt
+            ? []
+            : [
+                buildRef2vaTaskPrompt(shot, {
+                  hasFrame: plannedHasFrame,
+                  hasEndFrame: plannedHasEndFrame,
+                  ratio,
+                  lipSync,
+                }),
+              ],
+        })
+      : renderedPrompt || buildFl2vaPrompt(shot, {
+          hasFrame: frameReady,
+          tailFrame: Boolean(tailFrameFrom),
+          endFrame: useEndFrame,
+          lipSync,
+        });
+  const promptChars = [...prompt].length;
+  const seedancePrompt = promptProfile.renderer === "seedance2";
+  const seedanceModel = seedancePrompt || /seedance/i.test(
+    `${routeModel.spec || ""}/${routeModel.model_id || ""}`,
+  );
+  if (seedanceModel && (genDuration < 4 || genDuration > 15)) {
+    console.error(
+      `${shotId}: Seedance 单段必须 4-15 秒，当前计划生成 ${genDuration}s；` +
+        "先合并、扩展或按镜头边界拆段，不能提交超界时长。",
+    );
+    process.exit(2);
+  }
+  if (seedancePrompt && promptChars > 1900 && promptChars <= 2000) {
+    console.warn(
+      `${shotId}: Seedance 纯净提示词 ${promptChars} 字，超过 1900 字安全线；` +
+        "交付前压缩一轮低收益后缀、管理话术和重复字段。",
+    );
+  }
   const planned_fingerprint = clipFingerprint({
     shot,
     video_route: route,
@@ -780,8 +851,10 @@ const tasks = shots.map((shot, index) => {
     frame_ready: frameReady,
     prompt_version: "v03",
     prompt_route: route,
-    prompt_adapter: promptProfile.id,
+    prompt_adapter: promptProfile.token,
     prompt_adapter_version: promptProfile.version,
+    prompt_chars: promptChars,
+    prompt_limits: seedancePrompt ? { soft: 1900, hard: 2000 } : null,
     reference_manifest: referenceManifest,
     prompt,
     duration,
@@ -799,11 +872,7 @@ const tasks = shots.map((shot, index) => {
     clip_fingerprint: null,
     reference_budget: {
       limits: declaredModel
-        ? {
-            image: imageReferenceLimit(declaredModel),
-            video: videoReferenceLimit(declaredModel),
-            audio: audioReferenceLimit(declaredModel),
-          }
+        ? promptProfile.limits
         : null,
       planned: {
         images: plannedImages?.used ?? null,

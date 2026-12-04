@@ -22,6 +22,7 @@ import {
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { enforceDirectingGates } from "./lib/directing-gates.mjs";
 import { clipFingerprint } from "./lib/clip-fingerprint.mjs";
+import { promptSpecProblemsForConfig } from "./lib/model-prompt-specs.mjs";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
   composeNegative,
@@ -82,7 +83,7 @@ import {
   resolveDeclaredModel,
 } from "./lib/model-selection.mjs";
 import { aspectFromDimensions, imageSizeFor, outputSpecProblems, platformPrompt, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
-import { adaptFramePrompt, adaptShotPrompt, buildReferenceManifest, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
+import { adaptFramePrompt, adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -121,6 +122,7 @@ if (args.help) {
   --no-tail-frame        本次运行改为并行策略，不改项目配置
   --ref2va-tail-seconds <秒>  Ref2VA 从上一镜截取的参考视频时长，默认 3
   --allow-paid           真正调用生成
+  --strict-prompt-specs  要求所选模型都有 verified 提示词规范；缺规范或 provisional 都阻断
   --skip-preflight       跳过付费前静态预检（仅确认误报时用）
   --budget-note <说明>   未授权付费时必填（显式授权本轮）
   --force                已有片段也重新生成
@@ -292,6 +294,18 @@ if (!bridgeReadOnly) {
     console.error(
       `分镜与渠道未对齐：\n${contractProblems.map((item) => `- ${item}`).join("\n")}\n` +
         "先按当前模型复审分镜，再跑 seal_storyboard.mjs 重新盖章。",
+    );
+    process.exit(2);
+  }
+  const promptSpec = promptSpecProblemsForConfig(config, {
+    strict: Boolean(args["strict-prompt-specs"]),
+  });
+  for (const item of promptSpec.warnings) console.warn(`提示词规范：${item.message}`);
+  if (promptSpec.blocking.length) {
+    console.error(
+      `提示词规范闸门未通过，不能生成首帧/视频：\n${promptSpec.blocking
+        .map((item) => `- ${item.message}`)
+        .join("\n")}`,
     );
     process.exit(2);
   }
@@ -1889,7 +1903,7 @@ function saveFrameRecord(shotId, shot, file, chosen, references = []) {
     file: file.replaceAll("\\", "/"),
     provider: chosen.providerId,
     model_id: chosen.modelId,
-    prompt_adapter: promptProfile.id,
+    prompt_adapter: promptProfile.token,
     prompt_adapter_version: promptProfile.version,
     reference_manifest: buildReferenceManifest({ images: references, labels: { image: "参考图" } }),
     size: pickImageSize(chosen, imageSizeWanted),
@@ -2701,12 +2715,29 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     continue;
   }
 
+  const promptProfile = modelPromptProfile(routeModel, { route: shotVideoRoute });
+  if (
+    promptProfile.route_supported === false &&
+    promptProfile.spec_source !== "missing"
+  ) {
+    results.push({
+      shot_id: shotId,
+      status: "blocked",
+      reason: "model-route-mismatch",
+      message:
+        `模型 ${promptProfile.model} 的提示词规范只覆盖 ` +
+        `${(promptProfile.supported_routes || []).join("|") || "?"}，当前镜头走 ${shotVideoRoute}；` +
+        "先换模型或改 video_route，不能回退通用模板。",
+      video_route: shotVideoRoute,
+    });
+    continue;
+  }
   let selection;
   if (isRef2va) {
     // 三类预算都来自模型真实声明；没声明就是 0，不按“至少 1”猜。
-    const imageRoom = Math.max(0, imageReferenceLimit(routeModel));
-    const videoRoom = Math.max(0, videoReferenceLimit(routeModel));
-    const audioRoom = Math.max(0, audioReferenceLimit(routeModel));
+    const imageRoom = Math.max(0, promptProfile.limits.image ?? 0);
+    const videoRoom = Math.max(0, promptProfile.limits.video ?? 0);
+    const audioRoom = Math.max(0, promptProfile.limits.audio ?? 0);
     const frameSeed = [
       startFrame
         ? {
@@ -2784,6 +2815,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       images: ref2vaImages.references,
       videos: ref2vaVideos.references,
       audios: ref2vaAudios.references,
+      labels: promptProfile.reference_labels,
     });
     const referenceProblems = referenceManifestForModel(routeModel, referenceManifest);
     if (referenceProblems.length) {
@@ -3024,7 +3056,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       ? (ref2vaAudios?.references || []).map((audio) => audio.rel)
       : [],
     lip_mode: lipSync.lip_mode,
-    prompt_adapter: modelPromptProfile(model, { route: shotVideoRoute }).id,
+    prompt_adapter: modelPromptProfile(model, { route: shotVideoRoute }).token,
   });
   await client.call(
     "nodeTools",
@@ -3044,7 +3076,6 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     canvasTarget,
   );
 
-  const promptProfile = modelPromptProfile(model, { route: shotVideoRoute });
   const referenceManifest = buildReferenceManifest({
     images: isRef2va ? ref2vaImages.references : [startFrame, endFrame].filter(Boolean).map((reference, index) => ({
       ...reference,
@@ -3055,29 +3086,68 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     })),
     videos: isRef2va ? ref2vaVideos.references : [],
     audios: isRef2va ? ref2vaAudios.references : [],
+    labels: promptProfile.reference_labels,
   });
   for (const entry of referenceManifest.entries) {
     const pool = entry.media === "image" ? ref2vaImageNodes : entry.media === "video" ? ref2vaVideoNodes : ref2vaAudioNodes;
     const index = referenceManifest.entries.filter((item) => item.media === entry.media).indexOf(entry);
     entry.node_id = pool[index]?.node_id || null;
   }
-  const builtPrompt = isRef2va
-    ? adaptShotPrompt({
-        profile: promptProfile,
+  const renderedPrompt = promptProfile.renderer
+    ? buildDedicatedPrompt(promptProfile, {
         shot: { ...shot, ratio },
         manifest: referenceManifest,
-        contentLines: [promptStyleContent(shot, { hasFrame: Boolean(startFrame), hasEndFrame: Boolean(endFrame), lipSync })],
-      })
-    : adaptShotPrompt({
-        profile: promptProfile,
-        shot: { ...shot, ratio },
-        manifest: referenceManifest,
-        contentLines: [buildPrompt(shot, Boolean(startFrame), {
-        tailFrame: Boolean(tailSource),
-        endFrame: Boolean(endFrame),
+        subjectText: (shot.characters || []).map(characterOf).filter(Boolean).join("。"),
+        sceneText: shot.scene_id ? locationOf(shot.scene_id) : "",
+        propText: (shot.props || []).map(propOf).filter(Boolean).join("；"),
+        dialogue: spokenLines
+          .map((line) => `${line.character || "角色"}：${line.text}`)
+          .join("；"),
+        spokenLines,
+        startState: shot.start_state,
+        action: shot.action,
+        midState: shot.mid_state,
+        cameraMove: shot.camera_move,
+        endState: shot.end_state,
+        directing: shot.directing,
+        mustHit: shot.must_hit,
+        actionBeats: shot.action_beats,
+        styleText: STYLE,
+        styleNote: STYLE_NOTE,
+        styleNegative: STYLE_NEGATIVE,
+        hints: storyboardPromptHints(storyboardRules, shot),
+        printedText: shot.printed_text || "",
+        textStrategyPrompt: textStrategyPromptLine(textStrategy, {
+          printedText: shot.printed_text || "",
+          planned: shot.in_image_text || "",
+        }),
         lipSync,
-      }).prompt],
-      });
+        soundDesign: String(shot.directing?.sound || "").trim(),
+        ...(isFl2va
+          ? {
+              startFrame: startFrame ? { id: shotId } : null,
+              endFrame: endFrame ? { id: `${shotId}_end` } : null,
+              duration: picked.duration,
+            }
+          : {}),
+      })
+    : null;
+  const builtPrompt = adaptShotPrompt(
+    renderedPrompt
+      ? { profile: promptProfile, shot: { ...shot, ratio }, manifest: referenceManifest, renderedPrompt }
+      : {
+          profile: promptProfile,
+          shot: { ...shot, ratio },
+          manifest: referenceManifest,
+          contentLines: isRef2va
+            ? [promptStyleContent(shot, { hasFrame: Boolean(startFrame), hasEndFrame: Boolean(endFrame), lipSync })]
+            : [buildPrompt(shot, Boolean(startFrame), {
+                tailFrame: Boolean(tailSource),
+                endFrame: Boolean(endFrame),
+                lipSync,
+              }).prompt],
+        },
+  );
   const prompt = builtPrompt;
   await client.call(
     "nodeTools",
@@ -3174,7 +3244,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     resolution: picked.resolution,
     ratio,
     prompt_version: "v03",
-    prompt_adapter: promptProfile.id,
+    prompt_adapter: promptProfile.token,
     prompt_adapter_version: promptProfile.version,
     reference_manifest: referenceManifest,
     prompt,

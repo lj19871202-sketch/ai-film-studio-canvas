@@ -2,6 +2,24 @@
 
 适用于画布 MCP 能建节点、改提示词和读状态，但不能在 MCP 内提交图片/视频生成的画布。MCP 仍是唯一画布操作入口；Computer Use 只补“点击生成按钮”这一段。
 
+## 0. 可选：模型探测（不提交生成）
+
+如果模型只存在于网页端模型选择器、MCP 模型清单没有返回，先用 `cu_model_probe.mjs` 做一次模型探测，再进入渠道预检：
+
+```powershell
+node scripts/cu_model_probe.mjs --project <项目> --plan --media video
+node scripts/cu_model_probe.mjs --project <项目> --record --media video `
+  --label "<界面显示名>" --provider-id "<供应商ID>" --model-id "<模型ID>" `
+  --mode "imageReference:9,singleImage" --limit-image 9 `
+  --evidence "08_records/cu-model-probe/evidence/video-models.png"
+node scripts/cu_model_probe.mjs --project <项目> --confirm --media video --id "<记录ID>" `
+  --from-user --note "用户确认型号、线路与参考上限"
+```
+
+探测阶段只打开模型选择器并截图，**不点击生成**；不改提示词、比例、参考图和模型配置。探测确认只证明用户认定了网页显示名对应的 `providerId/modelId` 与能力，不会写入 `project.json` 的 `channels`，也不能绕过渠道闸门。
+
+`generation_submit=mcp` 时，网页端独有模型会被 `plan_channels.mjs` 阻断；只有 `computer-use` 画布可以纳入。即使纳入，配置阶段仍要验证 MCP `node:setConfig` 是否接受该 `modelId`；被拒绝时换回 MCP 清单内模型，不能在界面里临时换模型。
+
 ## 1. 启用条件
 
 项目 `00_producer/project.json`：

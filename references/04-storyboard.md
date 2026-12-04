@@ -196,9 +196,9 @@ node $s/sync_canvas.mjs --project $project --pull
 
 ### 模型提示词适配
 
-剧情事实不随模型改变，提示词结构必须随模型真实声明改变。`scripts/lib/model-prompt-adapter.mjs` 将同一分镜分别投影为首帧构图式、强首尾帧时间线式和多模态分槽参考式；模型额外提供 `prompt_profile` 时才采用具名模板或参考标签覆盖，未声明时不按模型名称猜私有提示词规则。
+剧情事实不随模型改变，提示词结构必须随模型真实声明改变。`scripts/lib/model-prompt-adapter.mjs` 将同一分镜分别投影为首帧构图式、强首尾帧时间线式和多模态分槽参考式。模板优先级是模型 `prompt_profile` → `references/model-prompt-specs.json` 的精确 `provider/modelId` → 能力推导；未声明时不按模型名称猜私有提示词规则。规范条目可声明语言、`max_chars`、参考标签、段落顺序和 `negative_mode`；超长或要求独立 negative 字段时在生成前阻断。
 
-当前 `prompt_adapter` 与版本进入 `channel_contract`、视频任务指纹和任务台账。适配器变化后须重新审计、封印和配置旧任务，不能继续沿用旧提示词生成的片段。
+默认 `compatible` 策略允许缺规范时回退能力推导并警告；项目 `prompt_spec_policy: "verified"` 或命令加 `--strict-prompt-specs` 时，缺规范、`provisional`、路线/媒体不匹配都阻断。当前 `prompt_adapter` 的 ID、规范摘要与目录版本进入 `channel_contract`、视频任务指纹和任务台账；适配器或规范变化后须重新审计、封印和配置旧任务，不能继续沿用旧提示词生成的片段。完整 schema 与命令见 [model-prompt-specs.md](model-prompt-specs.md)。
 
 ## 逐镜 MUST-HIT
 

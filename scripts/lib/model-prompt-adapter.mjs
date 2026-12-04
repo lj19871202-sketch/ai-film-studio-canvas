@@ -6,12 +6,27 @@ import {
 } from "./video-modes.mjs";
 import { REFERENCE_USES } from "./frame-references.mjs";
 import { AUDIO_REFERENCE_USES } from "./audio-reference.mjs";
+import { buildMinimaxH3Fl2vaPrompt, buildMinimaxH3Ref2vaPrompt } from "./minimax-h3-prompt.mjs";
+import { buildSeedance2Prompt } from "./seedance2-prompt.mjs";
+import {
+  promptSpecDigest,
+  readPromptSpecRegistry,
+  resolvePromptSpec,
+} from "./model-prompt-specs.mjs";
 
-export const PROMPT_ADAPTER_VERSION = "model-aware-v1";
+export const PROMPT_ADAPTER_VERSION = "model-aware-v2";
 
 const specOf = (model) =>
   model?.spec || [model?.providerId, model?.modelId].filter(Boolean).join("/") || "unknown";
 const modeModelOf = (model) => model?.mode ? model : { ...model, mode: model?.modes || [] };
+
+function mergeDeclaredLimit(capability, specification) {
+  const values = [capability, specification]
+    .filter((value) => value !== null && value !== undefined)
+    .map((value) => Math.max(0, Number(value) || 0));
+  if (values.length === 0) return null;
+  return Math.min(...values);
+}
 
 export function modelDeclarationForTasks(model) {
   return model ? {
@@ -22,13 +37,29 @@ export function modelDeclarationForTasks(model) {
 }
 
 /**
- * 提示词模板由真实输入能力决定。模型定义额外声明 prompt_profile 时才采用
- * 具名覆盖；没有声明时不凭模型名称猜测语言、长度或私有提示词格式。
+ * 提示词模板解析顺序：模型自身 prompt_profile > 规范目录精确
+ * provider/modelId > 能力推导。没有来源时不凭模型名称猜测语言、
+ * 长度或私有提示词格式。
  */
-export function modelPromptProfile(model, { route = null, media = "video" } = {}) {
-  const declared = model?.prompt_profile || model?.promptProfile || null;
+export function modelPromptProfile(
+  model,
+  { route = null, media = "video", registry = null } = {},
+) {
   const inferredRoute = route || (media === "image" ? "frame" : "ref2va");
-  const style = declared?.style || (inferredRoute === "ref2va" ? "reference-slots" : inferredRoute === "fl2va" ? "shot-timeline" : "frame-composition");
+  const registryResult = registry ? null : readPromptSpecRegistry();
+  const resolved = resolvePromptSpec(model, {
+    route: inferredRoute,
+    media,
+    registry: registry || registryResult?.registry,
+  });
+  const observed = resolved.entry;
+  // 只有精确命中当前路线或模型自己声明时才采用该模板；路线/媒体不匹配
+  // 时退回能力推导，但保留 observed 状态，让闸门继续提示或阻断。
+  const entry =
+    resolved.source === "registry" || resolved.source === "model-declared"
+      ? observed
+      : null;
+  const style = entry?.style || (inferredRoute === "ref2va" ? "reference-slots" : inferredRoute === "fl2va" ? "shot-timeline" : "frame-composition");
   const modes = (Array.isArray(model?.modes) ? model.modes : Array.isArray(model?.mode) ? model.mode : []).flat();
   const capabilities = modeModelOf(model);
   const unspecifiedImage = media === "image" && !model
@@ -36,29 +67,78 @@ export function modelPromptProfile(model, { route = null, media = "video" } = {}
     : media === "image" && (modes.includes("multiReference") || modes.includes("singleImage"))
       ? null
       : imageReferenceLimit(capabilities);
+  const id = entry?.id || `${style}-v1`;
+  const digest = entry ? resolved.digest || promptSpecDigest(entry) : null;
+  const specLimits = entry?.reference_limits || {};
+  const capabilityLimits = media === "image"
+    ? { image: unspecifiedImage, video: 0, audio: 0 }
+    : {
+        image: imageReferenceLimit(capabilities),
+        video: videoReferenceLimit(capabilities),
+        audio: audioReferenceLimit(capabilities),
+      };
   return {
-    id: declared?.id || `${style}-v1`,
+    id,
+    token: digest ? `${id}@${digest}` : id,
     version: PROMPT_ADAPTER_VERSION,
     style,
     model: specOf(model),
-    basis: declared ? "model-declared" : "declared-capabilities",
-    reference_labels: declared?.reference_labels || (inferredRoute === "fl2va" ? { image: "参考图" } : media === "image" ? { image: "参考图" } : { image: "Picture", video: "Video", audio: "Audio" }),
-    limits: media === "image"
-      ? { image: unspecifiedImage, video: 0, audio: 0 }
-      : { image: imageReferenceLimit(capabilities), video: videoReferenceLimit(capabilities), audio: audioReferenceLimit(capabilities) },
+    basis: observed?.basis || "capability-derived",
+    spec_key: resolved.key,
+    spec_source: resolved.source,
+    spec_status: observed?.status || "missing",
+    spec_digest: digest,
+    registry_version: resolved.registryVersion ?? null,
+    supported_routes: observed?.routes || [],
+    route_supported:
+      resolved.source === "registry" || resolved.source === "model-declared",
+    language: entry?.language || "mixed",
+    max_chars: entry?.max_chars ?? null,
+    section_order: entry?.section_order || [],
+    renderer: entry?.renderer || null,
+    total_reference_limit: entry?.total_reference_limit ?? null,
+    negative_mode: entry?.negative_mode || "inline",
+    instructions: entry?.instructions || [],
+    reference_labels: entry?.reference_labels || (inferredRoute === "fl2va" ? { image: "参考图" } : media === "image" ? { image: "参考图" } : { image: "Picture", video: "Video", audio: "Audio" }),
+    limits: {
+      image: mergeDeclaredLimit(capabilityLimits.image, specLimits.image),
+      video: mergeDeclaredLimit(capabilityLimits.video, specLimits.video),
+      audio: mergeDeclaredLimit(capabilityLimits.audio, specLimits.audio),
+    },
   };
 }
 
 export function promptAdapterContractOf({ image = null, video = null } = {}) {
-  const videoProfiles = video?.fl2va || video?.ref2va
-    ? {
-        fl2va: video.fl2va ? modelPromptProfile(video.fl2va, { route: "fl2va" }).id : null,
-        ref2va: video.ref2va ? modelPromptProfile(video.ref2va, { route: "ref2va" }).id : null,
-      }
-    : video ? modelPromptProfile(video).id : null;
+  const profileContract = (profile) =>
+    profile
+      ? {
+          id: profile.id,
+          digest: profile.spec_digest || null,
+          status: profile.spec_status || null,
+          source: profile.spec_source || null,
+        }
+      : null;
+  const imageProfile = image ? modelPromptProfile(image, { media: "image" }) : null;
+  const fl2vaProfile = video?.fl2va ? modelPromptProfile(video.fl2va, { route: "fl2va" }) : null;
+  const ref2vaProfile = video?.ref2va ? modelPromptProfile(video.ref2va, { route: "ref2va" }) : null;
+  const singleVideoProfile =
+    video && !video.fl2va && !video.ref2va ? modelPromptProfile(video) : null;
+  const videoProfiles =
+    fl2vaProfile || ref2vaProfile
+      ? {
+          fl2va: profileContract(fl2vaProfile),
+          ref2va: profileContract(ref2vaProfile),
+        }
+      : profileContract(singleVideoProfile);
+  const registryVersion =
+    [imageProfile, fl2vaProfile, ref2vaProfile, singleVideoProfile]
+      .filter(Boolean)
+      .map((profile) => profile.registry_version)
+      .find((value) => value !== null && value !== undefined) ?? null;
   const payload = {
     version: PROMPT_ADAPTER_VERSION,
-    image: image ? modelPromptProfile(image, { media: "image" }).id : null,
+    registry_version: registryVersion,
+    image: profileContract(imageProfile),
     video: videoProfiles,
   };
   return { ...payload, digest: crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16) };
@@ -73,6 +153,11 @@ function referencePurpose(reference) {
     location: "space",
     frame: "composition",
     "end-frame": "composition",
+    map: "blocking",
+    blocking: "blocking",
+    "scene-angle": "angle",
+    angle: "angle",
+    style: "style",
   }[reference.kind] || null;
 }
 
@@ -108,11 +193,19 @@ export function buildReferenceManifest({ images = [], videos = [], audios = [], 
     entries.push({
       slot,
       media,
+      kind: reference.kind || null,
       source,
       file,
+      name: reference.name || reference.label || reference.id || null,
+      ...(reference.descriptor || reference.anchors
+        ? { descriptor: String(reference.descriptor || reference.anchors) }
+        : {}),
       purpose,
       retain: requirements?.retain?.filter(Boolean) || [],
       ignore: requirements?.ignore || [],
+      ...(reference.duration_seconds !== undefined
+        ? { duration_seconds: reference.duration_seconds }
+        : {}),
       required: reference.required !== false,
       node_id: reference.node_id || null,
     });
@@ -124,13 +217,27 @@ export function buildReferenceManifest({ images = [], videos = [], audios = [], 
 }
 
 export function referenceManifestForModel(model, manifest, { media = "video" } = {}) {
-  const limits = modelPromptProfile(model, { media }).limits;
+  const profile = modelPromptProfile(model, { media });
+  const limits = profile.limits;
   const problems = [...manifest.problems];
   for (const type of ["image", "video", "audio"]) {
     if (limits[type] === null || limits[type] === undefined) continue;
     const limit = Math.max(0, Number(limits[type]) || 0);
-    const required = manifest.entries.filter((entry) => entry.media === type && entry.required);
-    if (required.length > limit) problems.push(`${type} 必需参考 ${required.length} 个，超过模型声明上限 ${limit}；不能静默截断。`);
+    const actual = manifest.entries.filter((entry) => entry.media === type);
+    if (actual.length > limit) {
+      problems.push(
+        `${type} 实际参考 ${actual.length} 个，超过模型声明上限 ${limit}；不能静默截断。`,
+      );
+    }
+  }
+  if (
+    Number.isInteger(profile.total_reference_limit) &&
+    profile.total_reference_limit > 0 &&
+    manifest.entries.length > profile.total_reference_limit
+  ) {
+    problems.push(
+      `混合参考实际 ${manifest.entries.length} 个，超过模型规范上限 ${profile.total_reference_limit}；不能静默截断。`,
+    );
   }
   return problems;
 }
@@ -177,12 +284,13 @@ export function storyboardReferenceProblems(shot = {}, { route = null, model = n
 
 export function adaptFramePrompt({ profile, contentLines = [], manifest, referenceLabels = null }) {
   if (manifest.problems.length) throw Object.assign(new Error(manifest.problems.join("\n")), { code: 2 });
-  return [
+  return finalizePrompt([
     "任务：生成一张静止单帧，不是视频分镜，也不复制参考图排版。",
+    ...promptSpecLines(profile),
     ...contentLines,
     "逐图参考职责：只提取本图指定信息，禁止把其他图的职责混进来。",
     ...slotReferenceLines(manifest, referenceLabels || profile.reference_labels),
-  ].join("\n");
+  ].join("\n"), profile);
 }
 
 function slotReferenceLines(manifest, labels = {}) {
@@ -192,11 +300,43 @@ function slotReferenceLines(manifest, labels = {}) {
 }
 
 /** 强首尾帧与多模态参考不是同一套提示词；两者都只描述真实输入。 */
-export function adaptShotPrompt({ profile, shot = {}, manifest, contentLines = [], referenceLabels = null } = {}) {
+export function buildDedicatedPrompt(profile, input = {}) {
+  if (profile?.renderer === "seedance2") return buildSeedance2Prompt(input);
+  if (profile?.renderer === "minimax-h3-fl2va") return buildMinimaxH3Fl2vaPrompt(input);
+  if (profile?.renderer === "minimax-h3-ref2va") return buildMinimaxH3Ref2vaPrompt(input);
+  return null;
+}
+
+export function adaptShotPrompt({
+  profile,
+  shot = {},
+  manifest,
+  contentLines = [],
+  referenceLabels = null,
+  renderedPrompt = null,
+} = {}) {
   if (manifest.problems.length) throw Object.assign(new Error(manifest.problems.join("\n")), { code: 2 });
+  if (renderedPrompt) return finalizePrompt(renderedPrompt, profile);
+  if (profile.renderer === "seedance2") {
+    throw Object.assign(
+      new Error(
+        `提示词规范 ${profile.id} 需要 Seedance 专用渲染器；通用参考槽模板会丢失 @图片/@视频/@音频 与角色锚定。`,
+      ),
+      { code: 2 },
+    );
+  }
+  if (profile.renderer) {
+    throw Object.assign(
+      new Error(
+        `提示词规范 ${profile.id} 需要专用渲染器 "${profile.renderer}"；通用参考槽模板会丢失该模型的字段、参考标签和素材职责。`,
+      ),
+      { code: 2 },
+    );
+  }
   if (profile.style === "reference-slots") {
-    return [
+    return finalizePrompt([
       `任务：${shot.ratio || "9:16"} 单镜参考生成。`,
+      ...promptSpecLines(profile),
       "参考定义：每个槽位只承担所列职责，不因上传顺序自动成为首帧。",
       ...slotReferenceLines(manifest, referenceLabels || profile.reference_labels),
       "镜头时间线：",
@@ -204,17 +344,60 @@ export function adaptShotPrompt({ profile, shot = {}, manifest, contentLines = [
       `动作：${shot.action || "轻微呼吸与自然微动"}`,
       `结束：${shot.end_state || "稳定落幅"}`,
       ...contentLines,
-    ].join("\n");
+    ].join("\n"), profile);
   }
   if (profile.style === "shot-timeline") {
-    return [
+    return finalizePrompt([
       `任务：${shot.ratio || "9:16"} 首尾帧约束的单镜生成。`,
+      ...promptSpecLines(profile),
       ...slotReferenceLines(manifest, referenceLabels || profile.reference_labels),
       `起始画面：${shot.start_state || "见起始帧"}`,
       `连续动作：${shot.action || "轻微呼吸与自然微动"}`,
       `结束画面：${shot.end_state || "动作完成后的稳定姿态"}`,
       ...contentLines,
-    ].join("\n");
+    ].join("\n"), profile);
   }
   throw Object.assign(new Error(`未配置的模型提示词模板：${profile.style}`), { code: 2 });
+}
+
+function promptSpecLines(profile) {
+  const lines = [];
+  if (profile?.instructions?.length) {
+    lines.push(`模型提示词规范（${profile.id}）：`);
+    for (const instruction of profile.instructions) lines.push(`- ${instruction}`);
+  }
+  if (profile?.language === "en") {
+    lines.push("提示词语言：英文；提交前把正文转写为自然英文，专有名词保留原名。");
+  } else if (profile?.language === "zh") {
+    lines.push("提示词语言：中文。");
+  }
+  return lines;
+}
+
+function finalizePrompt(prompt, profile) {
+  if (profile?.spec_status === "deprecated") {
+    throw Object.assign(
+      new Error(`提示词规范 ${profile.id} 已标记 deprecated，不能继续生成；换模型或更新规范目录。`),
+      { code: 2 },
+    );
+  }
+  if (profile?.negative_mode === "separate") {
+    throw Object.assign(
+      new Error(
+        `提示词规范 ${profile.id} 要求单独的 negative prompt 字段；当前画布节点只有一个 prompt，不能静默合并。`,
+      ),
+      { code: 2 },
+    );
+  }
+  const length = [...prompt].length;
+  if (Number.isInteger(profile?.max_chars) && profile.max_chars > 0 && length > profile.max_chars) {
+    throw Object.assign(
+      new Error(
+        `提示词 ${length} 字，超过模型规范 ${profile.id} 的 max_chars=${profile.max_chars}；` +
+          "先压缩分镜描述或拆分镜头，不能静默截断。",
+      ),
+      { code: 2 },
+    );
+  }
+  return prompt;
 }

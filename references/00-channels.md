@@ -60,6 +60,41 @@ node "$skill/scripts/plan_channels.mjs" --project $project --provider "<供应�
 
 命令只做预检、不写回时，不带这两个来源参数是正常的；只有要改 `project.json` 才强制要求来源。
 
+## 可选：网页端模型探测（Computer Use）
+
+有些画布的模型只出现在网页端模型选择器里，MCP `node:getConfig` 返回的 `models[]` 不包含它。此时 `plan_channels.mjs` 会把它当成“不存在”，导致用户无法选择。先做一次独立探测，把网页端观察结果留痕，再回到正常渠道预检。
+
+探测不是新的工作流阶段，不改变 13 阶段顺序，也不产生费用：
+
+```powershell
+# 1. 生成探测计划，只观察模型选择器
+node scripts/cu_model_probe.mjs --project <项目> --plan --media video
+
+# 2. Computer Use 打开画布，截图模型列表；不点击生成
+node scripts/cu_model_probe.mjs --project <项目> --record --media video `
+  --label "<界面显示名>" --provider-id "<供应商ID>" --model-id "<模型ID>" `
+  --mode "imageReference:9,singleImage" --limit-image 9 `
+  --duration-resolution '[{"duration":[5,10],"resolution":["720P"]}]' `
+  --evidence "08_records/cu-model-probe/evidence/video-models.png"
+
+# 3. 用户确认后升为 confirmed
+node scripts/cu_model_probe.mjs --project <项目> --confirm --media video --id "<记录ID>" `
+  --from-user --note "用户确认网页显示名对应 <供应商>/<模型>，走 Ref2VA，图参考上限 9"
+
+# 4. 重新预检；已确认记录会并入模型清单
+node scripts/plan_channels.mjs --project <项目>
+```
+
+规则：
+
+- 记录状态是 `planned → observed → confirmed`。没有 `--plan` 不能登记；没有截图不能 `observed`；没有 `--from-user` 和 `--note` 不能 `confirmed`。
+- 网页显示名不等于真实型号。必须同时给出 `providerId`、`modelId` 和视频 `mode`；缺任一项只能作为候选，不能用于生成。
+- 截图必须放在 `08_records/cu-model-probe/evidence/`，记录会保存 SHA-256。截图被替换或删除后，旧确认自动失效。
+- 探测记录在确认后被修改、画布 `provider/workspace/board/generation_submit` 变化，旧确认也会失效。
+- `generation_submit=mcp` 时，MCP 无法提交网页端独有模型，`plan_channels.mjs` 会阻断；只有 `generation_submit=computer-use` 才能纳入。
+- 网页端独有模型即使确认，也只证明“界面里能看到并可由用户确认能力”，不证明画布 MCP 一定接受该 `modelId`。配置阶段若 `node:setConfig` 拒绝，必须换回 MCP 清单内模型，不能靠 Computer Use 临时改模型绕过。
+- 探测确认不写 `channel_status`，不替代路线/模型选择。用户仍需用 `plan_channels.mjs --from-user` 正式选路线和模型。
+
 ## 可用状态
 
 | 状态 | 含义 | 能否选定 |
