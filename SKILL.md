@@ -41,7 +41,7 @@ node $s/new_project.mjs --dir $p --title "片名" --canvas-from-registry
 node $s/canvas_registry.mjs --apply --project $p
 ```
 
-注册表默认是 `~/.codex/canvas-registry.json`，可用 `AI_FILM_CANVAS_REGISTRY` 覆盖。项目只记录 Codex MCP 服务名，不保存地址和 token；画布没有配置到 Codex 时，才回退到直接写 URL/命令和 `tokenEnv`。选择后先跑 `preflight_environment.mjs --project <项目>`；连接失败就回到候选菜单重选或补配置，不能跳过启动闸门。
+注册表默认是 `~/.codex/canvas-registry.json`，可用 `AI_FILM_CANVAS_REGISTRY` 覆盖。项目只记录 Codex MCP 服务名，不保存地址和 token；可另存供人打开的 `web_url` / `model_probe_urls`（不得含凭据）。画布没有配置到 Codex 时，才回退到直接写 URL/命令和 `tokenEnv`。选择后先跑 `preflight_environment.mjs --project <项目>`；连接失败就回到候选菜单重选或补配置，不能跳过启动闸门。
 
 项目侧必须留下 `00_producer/canvas-selection.json`，且 `provider/workspace/board` 与 `project.json` 一致。`canvas_workflow.mjs` 在进入 `canvas` 及后续画布阶段前会硬校验该记录；默认值、缺失或与项目绑定不一致都会直接退出 2。旧项目先执行：
 
@@ -51,13 +51,15 @@ node $s/canvas_registry.mjs --apply --project $p
 
 ## 单画布契约
 
-一个项目只绑定一张画布，默认 `ai-film-studio-canvas`。所有故事、剧本、分镜、角色/场景/道具、首帧、视频、配音、成片和质检记录均从这张画布进入，禁止把不同阶段分发到多张工作画布。画布工具由画布提供商（canvas provider）决定，默认是 Toonflow；其他画布只要提供 MCP 工具即可接入。项目工作区默认是 `<项目>/toonflow/`，可通过 `canvas.workspace` 改为其他目录。
+一个项目只绑定一张主画布，默认 `ai-film-studio-canvas`。所有故事、剧本、分镜、角色/场景/道具、首帧、视频、配音、成片和质检记录均由这张主画布串联，禁止把不同阶段分发到多张工作画布。主画布默认是 Toonflow；其他画布只要通过完整 MCP 契约检查，就可以替换为主画布。
+
+其他画布的 MCP 只提供部分能力时，**不要把它伪装成画布**：继续用 Toonflow 作主画布，把该工具登记为外部**生成源**（`generation_source`），通过 Computer Use 在其网页端提交生成，再把结果回灌 Toonflow 节点。生成源不是第二张画布，不改变 13 阶段、单画布或人工验收闸门。
 
 ## 画布提供商（MCP）
 
 - 提供商配置写在 `00_producer/project.json` 的 `canvas` 块：`provider`、`workspace`、`board`、`mcp`、`tools`、`nodeTools`。旧项目的 `toonflow` 块继续兼容读取，新项目优先读 `canvas`。
 - 内置 `toonflow` 适配器；其他提供商优先用 `mcp.server` 引用 Codex 已配置的 MCP，项目只保存服务名，地址和 token 留在本机 `config.toml`。没有配置到 Codex 时才直接写 `url`/`command`，HTTP 鉴权用 `mcp.tokenEnv`。stdio 命令必须显式设置 `mcp.allowCommand: true`。完整契约、字段和示例见 [canvas-providers](references/canvas-providers.md)。
-- 画布必须通过 `tools/list` 的完整契约检查。只有 `list_models`、`prepare_creation`、`get_task_status` 这类有限 MCP 不能绑定为 canvas；它们只能写入项目 `model_source`，用于列模型、准备草稿和查任务。`canvas/assets/frames/videos` 仍由完整画布执行，自动 A/B 生成不能使用草稿模型源的模型 ID。若当前环境没有任何完整画布，不要用有限 MCP 强行过闸：改用 `ai-film-studio` 的本地/首帧运镜保底路线，或在 Codex 配置完整画布 MCP 后重新运行 `canvas_registry.mjs --menu`。
+- 画布必须通过 `tools/list` 的完整契约检查。只有 `list_models`、`prepare_creation`、`get_task_status` 这类有限 MCP 不能绑定为主画布；可以继续用 Toonflow 作画布，并通过 `canvas_registry.mjs --add-source` 把有限 MCP 登记为 Computer Use 生成源。仍有 MCP 能力的服务也可以继续用 `model_source.mjs` 作模型/草稿源。两者都不替代主画布，也不能绕过 `canvas/assets/frames/videos` 的阶段闸门。
 - 画布工具至少要实现 `getCanvas`、`addCanvas`、`switchCanvas`、`findCanvasNodes`、`addNode`、`deleteNodes`、`moveNodes`、`connectNodes`、`deleteEdges`、`nodeTools`，以及 `node:setText`、`node:getConfig`、`node:setConfig`、`node:setPrompt`。不同工具名通过 `canvas.tools` 映射，参数默认直传；Toonflow 使用 `envelope: "toonflow"`。
 - 任何画布工具都不能只靠“文件存在”冒充阶段完成；本技能的 13 阶段闸门和人工验收留痕不变。
 
@@ -78,9 +80,32 @@ node $s/canvas_registry.mjs --apply --project $p
 4. 用 Computer Use 打开画布，按计划点击生成；每次提交/完成用 `ui_generation.mjs --mark <任务ID> --status submitted|succeeded|failed --evidence <项目内截图>` 留痕。没有 Computer Use 工具时停在 `awaiting_ui`，让用户手动提交后记录同样的证据。
 5. 运行 `ui_generation.mjs --reconcile --stage <阶段>` 从画布节点回填媒体、更新台账和资产清单，再重跑 `canvas_workflow.mjs --stage <阶段>`。回填只接受本轮授权后、有 `submitted` 留痕的节点媒体；计划输出路径里的旧文件不算完成，媒体时间早于授权也会保持待完成。回填不通过时阶段仍是 `awaiting_ui`，不能进入联系表或人工验收。
 
+外部生成源复用同一套 Computer Use 流程，但项目同时保留：
+
+```json
+{
+  "canvas": {
+    "provider": "toonflow",
+    "workspace": "toonflow",
+    "board": "ai-film-studio-canvas",
+    "generation_submit": "mcp"
+  },
+  "generation_source": {
+    "id": "<SOURCE_ID>",
+    "label": "<SOURCE_LABEL>",
+    "provider": "<SOURCE_PROVIDER>",
+    "server": "<CODEX_MCP_SERVER>",
+    "web_url": "https://<生成源网页端>",
+    "submit": "computer-use"
+  }
+}
+```
+
+此时 `plan_channels.mjs` 会把生成源里已确认的模型与 Toonflow 内置模型放进同一份渠道清单；Toonflow 节点只承载提示词、比例和参考，不写入生成源专属的 provider/model ID，避免 `node:setConfig` 拒绝未知模型。提交后结果按计划放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再回灌节点。
+
 Computer Use 只能执行计划内的界面操作：不得代替用户做资产/首帧/内容验收，不得跳过授权，不得把“已点击”写成“已生成”，不得用截图代替真实媒体文件。详细步骤见 [canvas-computer-use](references/canvas-computer-use.md)。
 
-如果模型只出现在画布网页端选择器、MCP 模型清单没有返回，先做一次**可选的 Computer Use 模型探测**（见下方阶段 0 的“网页端模型探测”）。探测只观察模型选择器并截图，不点击生成；确认结果也不会绕过渠道闸门。
+如果模型只出现在画布网页端选择器、MCP 模型清单没有返回，先做一次**可选的 Computer Use 模型探测**（见下方阶段 0 的“网页端模型探测”）。探测只观察模型选择器并截图，不点击生成；确认结果也不会绕过渠道闸门。启用外部生成源时，探测链接优先指向生成源网页端。
 
 布局按固定区域阅读：
 
@@ -143,8 +168,34 @@ Computer Use 只能执行计划内的界面操作：不得代替用户做资产/
 
 当模型只出现在画布网页端选择器、`plan_channels.mjs` 的 MCP 清单里看不到时，先做一次可选探测；否则会把真实可用模型误判为不存在。探测不是新的第 14 阶段，也不改变 13 阶段顺序，只作为 `channels` 阶段前的补充证据。
 
+先配置探测网页端地址，探测计划才会把链接发出来，供用户打开或由 Computer Use 导航。默认读画布网页端；启用外部生成源时优先读生成源：
+
+```json
+{
+  "canvas": {
+    "web_url": "https://<画布网页端>",
+    "model_probe_urls": {
+      "image": "https://<画布网页端>/<图片模型选择页>",
+      "video": "https://<画布网页端>/<视频模型选择页>"
+    }
+  },
+  "generation_source": {
+    "id": "<SOURCE_ID>",
+    "provider": "<SOURCE_PROVIDER>",
+    "web_url": "https://<生成源网页端>",
+    "model_probe_urls": {
+      "image": "https://<生成源网页端>/<图片模型选择页>",
+      "video": "https://<生成源网页端>/<视频模型选择页>"
+    },
+    "submit": "computer-use"
+  }
+}
+```
+
+`web_url` 是浏览器里能打开的界面，不是 MCP API；`model_probe_urls` 可省略，省略时回退到 `web_url`。不要把 token、API key 或用户名密码放进链接，使用浏览器登录态。
+
 ```powershell
-# 1. 生成探测计划：只观察，不提交、不计费
+# 1. 生成探测计划：先打印画布网页端/模型选择页链接；只观察，不提交、不计费
 node $s/cu_model_probe.mjs --project $p --plan --media video
 
 # 2. Computer Use 打开画布模型选择器并截图；只看，不点生成
@@ -162,9 +213,11 @@ node $s/cu_model_probe.mjs --project $p --confirm --media video --id "<记录ID>
 node $s/plan_channels.mjs --project $p
 ```
 
-- 只有 `confirmed`、截图哈希未变、`provider/modelId/mode` 完整、画布绑定未变的记录才会进入 `channel-plan`。
+- 只有 `confirmed`、截图哈希未变、`provider/modelId/mode` 完整、画布/生成源绑定未变的记录才会进入 `channel-plan`。
+- `--plan` 会输出 `画布网页端` 与当前媒体的 `模型选择页`；没有链接时只提示补配置，不阻断登记，但不要拿 MCP API 地址代替。
 - 网页显示名不能自动映射成 `provider/modelId`；缺一项只能登记为候选，候选永远不能用于生成。
-- `generation_submit=mcp` 时，网页端独有模型会被阻断；只有 `computer-use` 画布可纳入，且配置阶段仍要验证画布 MCP 是否接受该 `modelId`。
+- 画布 `generation_submit=mcp` 且没有外部生成源时，网页端独有模型会被阻断；启用 `generation_source.submit=computer-use` 后，它会与内置模型一起进入渠道清单。
+- 生成源模型不写入 Toonflow 节点的 `providerId/modelId`；节点只写提示词、比例、参考等可承载参数，提交与结果回灌走 Computer Use。
 - 探测确认不写 `channel_status`，不能替代渠道闸门、首帧验收或内容验收；路线与模型仍必须由用户在 `plan_channels.mjs` 中正式选择。
 
 ```powershell
@@ -360,6 +413,8 @@ Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材
 | `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 | 只读；有风险时退出码 2 |
 | `audit_rights.mjs --approve --note <说明>` | 登记用户保留某角色的决定 | 写入 `00_producer/rights-decision.json`，风险词变化即失效 |
 | `canvas_hub.mjs --sync-delivery` | 把配音、成片建立为同画布节点 | 镜像媒体路径，不上传 Base64 |
+| `canvas_registry.mjs --add-source ... --web-url <网页端>` | 把能力不完整的 MCP 登记为 Computer Use 生成源 | 不替换主画布；项目写入 `generation_source` |
+| `canvas_registry.mjs --select-source <S1\|ID\|none>` | 选择/关闭外部生成源 | 与画布选择分开留痕 |
 | `model_source.mjs --set-server <服务名>` | 把有限 MCP 登记为模型/草稿源 | 项目只保存服务名，不保存地址和 token |
 | `model_source.mjs --list` | 读取模型源的模型清单 | 只读 |
 | `model_source.mjs --prepare --mode text\|image\|video --prompt <提示词>` | 准备站内草稿并记录路径 | 创建草稿记录，不等于生成或验收 |
@@ -368,7 +423,7 @@ Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材
 | `ui_generation.mjs --begin --allow-paid --from-user --budget-note <说明>` | 登记本轮界面提交的用户付费授权 | 缺少授权时拒绝记录提交成功 |
 | `ui_generation.mjs --mark <任务ID> --status <状态> --evidence <截图>` | 记录界面提交/结果证据 | `submitted/succeeded` 必须带项目内截图 |
 | `ui_generation.mjs --reconcile --stage <阶段>` | 从画布节点回填媒体并更新台账 | 未完成时退出码 3，阶段保持 awaiting_ui |
-| `cu_model_probe.mjs --plan --media <类型>` | 生成可选的网页端模型探测计划 | 只读，不提交、不计费 |
+| `cu_model_probe.mjs --plan --media <类型>` | 生成可选的网页端模型探测计划 | 生成源优先；只读，不提交、不计费 |
 | `cu_model_probe.mjs --record --media <类型> --label <显示名> --evidence <截图>` | 登记网页端模型观察结果 | 缺少截图或身份只能候选 |
 | `cu_model_probe.mjs --confirm --media <类型> --from-user --note <说明>` | 用户确认网页模型身份、线路与参考上限 | 不写 `channel_status` |
 | `cu_model_probe.mjs --status` | 查看探测计划、待确认和失效原因 | 只读 |

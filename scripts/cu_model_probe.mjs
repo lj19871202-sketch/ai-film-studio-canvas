@@ -8,6 +8,7 @@ import {
   confirmProbes,
   confirmedProbeEntries,
   createProbePlan,
+  probeLinksOf,
   probeEntryProblems,
   probeFile,
   readProbeState,
@@ -39,6 +40,9 @@ if (args.help) {
 
 探测记录：${PROBE_FILE}
 截图目录：08_records/cu-model-probe/evidence/
+网页端：启用 generation_source 时优先读它的 model_probe_urls.<media>/web_url，
+否则读 canvas.model_probe_urls.<media>/canvas.web_url。
+--plan 会先打印这组链接；没有配置也能登记，但应先让用户补上网页端地址。
 确认只证明网页端模型身份与能力，不会自动写入 project.json 的 channels；
 仍需用 plan_channels.mjs 由用户正式选择路线与模型。`);
   process.exit(0);
@@ -62,6 +66,35 @@ function boolOf(value, fallback = null) {
   return value === true ? true : value === false ? false : fallback;
 }
 
+function printProbeLinks(links, media) {
+  if (links.generation_source) {
+    console.log(
+      `外部生成源网页端：${links.generation_source.web_url || "未配置"}` +
+        `（${links.generation_source.label || links.generation_source.id}）`,
+    );
+    console.log(`画布网页端：${links.canvas_web_url || "未配置"}`);
+  } else {
+    console.log(`画布网页端：${links.web_url || "未配置"}`);
+  }
+  if (media === "both") {
+    for (const item of PROBE_MEDIA) {
+      console.log(
+        `${item === "image" ? "图片" : "视频"}模型选择页：${links.media?.[item]?.url || "未配置"}`,
+      );
+    }
+  } else {
+    console.log(
+      `${media === "image" ? "图片" : "视频"}模型选择页：${links.media?.[media]?.url || "未配置"}`,
+    );
+  }
+  if (!links.web_url && !Object.values(links.media || {}).some((item) => item.url)) {
+    console.log(
+      "请在 00_producer/project.json 增加 canvas.web_url 或 generation_source.web_url，或在登记时加 --web-url；不要把 MCP API 地址或 token 填进来。",
+    );
+  }
+  for (const problem of links.problems || []) console.log(`注意：${problem}`);
+}
+
 function printStatus(state) {
   const probes = confirmedProbeEntries(project);
   console.log(`Computer Use 模型探测（可选）`);
@@ -70,6 +103,13 @@ function printStatus(state) {
     `画布：${probes.state.canvas?.provider || "-"}/${probes.state.canvas?.board || "-"}` +
       `  generation_submit=${probes.state.canvas?.generation_submit || "-"}`,
   );
+  if (probes.state.canvas?.generation_source) {
+    console.log(
+      `生成源：${probes.state.canvas.generation_source.label || probes.state.canvas.generation_source.id}` +
+        `  submit=${probes.state.canvas.generation_source.submit || "-"}`,
+    );
+  }
+  printProbeLinks(probeLinksOf(project, "both"), "both");
   for (const media of PROBE_MEDIA) {
     const section = state.media?.[media];
     const entries = section?.entries || [];
@@ -117,15 +157,18 @@ function printStatus(state) {
 
 try {
   if (args.plan) {
+    const media = mediaOf(args.media);
+    const links = probeLinksOf(project, media);
     const state = createProbePlan({
       project,
-      media: mediaOf(args.media),
+      media,
       note: args.note ? String(args.note) : "",
     });
     if (args.json) {
-      console.log(JSON.stringify(state, null, 2));
+      console.log(JSON.stringify({ ...state, links }, null, 2));
     } else {
       console.log(`已生成模型探测计划：${probeFile(project)}`);
+      printProbeLinks(links, media);
       for (const item of PROBE_CHECKLIST) console.log(`- ${item}`);
       console.log(
         `下一步：观察后运行 --record --media <类型> --label "<显示名>" --evidence ${"08_records/cu-model-probe/evidence/<截图>"}。`,

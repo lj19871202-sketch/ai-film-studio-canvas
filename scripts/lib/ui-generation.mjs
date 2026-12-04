@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { canvasConfigOf } from "./canvas-provider.mjs";
+import {
+  canvasConfigOf,
+  generationSourceOf,
+  usesComputerUseGeneration,
+} from "./canvas-provider.mjs";
 import { CanvasRuntime } from "./canvas-runtime.mjs";
 import { isPaidAllowed } from "./budget.mjs";
 import { syncAssetManifest } from "./asset-manifest.mjs";
@@ -10,6 +14,7 @@ import { GRID_PRESETS } from "./style-library.mjs";
 
 export const UI_TASK_STATUSES = ["pending_ui_submit", "submitted", "succeeded", "failed", "reconciled"];
 export const UI_STAGES = ["assets", "frames", "videos"];
+export const GENERATION_SOURCE_INTAKE = "08_records/generation-source/intake";
 
 const digest = (value) => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -53,12 +58,22 @@ export function planDigest(plan) {
     version: plan.version,
     stage: plan.stage,
     canvas: plan.canvas,
+    generation_source: plan.generation_source
+      ? {
+          id: plan.generation_source.id,
+          provider: plan.generation_source.provider,
+          web_url: plan.generation_source.web_url,
+          submit: plan.generation_source.submit,
+          intake_dir: plan.generation_source.intake_dir,
+        }
+      : null,
     tasks: (plan.tasks || []).map((task) => ({
       id: task.id,
       kind: task.kind,
       label: task.label,
       node_id: task.node_id,
       expected_output: task.expected_output,
+      source_stem: task.source_stem || null,
       prompt_sha256: task.prompt_sha256 || null,
     })),
   });
@@ -122,6 +137,67 @@ function expectedOutputOf(stage, task) {
   return null;
 }
 
+function sourceStemOf(value) {
+  return String(value || "task")
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120) || "task";
+}
+
+function sourceMediaFor(project, entry) {
+  const dir = path.join(project, GENERATION_SOURCE_INTAKE);
+  if (!fs.existsSync(dir)) return null;
+  const stem = sourceStemOf(entry.source_stem || entry.id);
+  const pattern =
+    entry.kind === "video"
+      ? /\.(mp4|mov|webm|mkv)$/i
+      : /\.(png|jpe?g|webp|bmp)$/i;
+  const files = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((item) => item.isFile())
+    .map((item) => path.join(dir, item.name))
+    .filter((file) => {
+      const name = path.basename(file);
+      return name.startsWith(`${stem}.`) && pattern.test(name);
+    })
+    .map((file) => {
+      const stat = fs.statSync(file);
+      return { file, mtimeMs: stat.mtimeMs, size: stat.size };
+    })
+    .sort((left, right) => right.mtimeMs - left.mtimeMs);
+  return files[0] ? { ...files[0], status: "succeeded", source: "generation-source" } : null;
+}
+
+function mimeOf(file) {
+  const ext = path.extname(String(file || "")).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".bmp") return "image/bmp";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webm") return "video/webm";
+  if (ext === ".mov") return "video/quicktime";
+  if (ext === ".mkv") return "video/x-matroska";
+  return "video/mp4";
+}
+
+async function injectSourceMedia(runtime, target, workspace, entry, file) {
+  const ext = path.extname(file);
+  const mirrorRel = `05_assets/generation-source/${sourceStemOf(entry.source_stem || entry.id)}${ext}`;
+  const mirrorAbs = path.join(workspace, mirrorRel);
+  fs.mkdirSync(path.dirname(mirrorAbs), { recursive: true });
+  fs.copyFileSync(file, mirrorAbs);
+  await runtime.nodeTool(
+    entry.node_id,
+    entry.kind === "video" ? "node:setVideo" : "node:setImage",
+    {
+      path: mirrorRel.replaceAll("\\", "/"),
+      mimeType: mimeOf(file),
+    },
+    target,
+  );
+  return mirrorRel.replaceAll("\\", "/");
+}
+
 function pendingOf(stage, task) {
   if (stage === "assets") return !["exists", "generated", "skipped"].includes(task.status);
   if (stage === "frames") return task.frame_ready !== true;
@@ -140,12 +216,32 @@ async function nodesByLabel(runtime, target) {
 export async function buildUiPlan({ project, stage, skillDir }) {
   if (!UI_STAGES.includes(stage)) throw new Error(`--plan 的 --stage 只能是 ${UI_STAGES.join(" / ")}。`);
   const canvas = canvasConfigOf(project);
-  if (canvas.generationSubmit !== "computer-use") {
+  const source = generationSourceOf(project);
+  if (!usesComputerUseGeneration(project)) {
     throw new Error(
       `当前画布 generation_submit=${canvas.generationSubmit}，不需要 Computer Use 提交。` +
-        "只有 MCP 不能提交生成的画布才运行本命令。",
+        "只有画布 MCP 不能提交生成，或配置了网页端生成源时才运行本命令。",
     );
   }
+  if (source.enabled && !source.webUrl) {
+    throw new Error(
+      `生成源 ${source.label || source.id} 缺少 web_url；Computer Use 无法打开模型网页端。` +
+        "先在 project.json 的 generation_source 补 web_url。",
+    );
+  }
+  const sourceInfo = source.enabled
+    ? {
+        id: source.id,
+        provider: source.provider,
+        label: source.label,
+        web_url: source.webUrl,
+        submit: "computer-use",
+        intake_dir: GENERATION_SOURCE_INTAKE,
+        ...(Object.keys(source.modelProbeUrls || {}).length
+          ? { model_probe_urls: source.modelProbeUrls }
+          : {}),
+      }
+    : null;
   const ledger = readLedger(project, stage);
   if (!ledger.data) throw new Error(`找不到 ${stage} 台账：${path.relative(project, ledger.file)}。先运行对应的配置步骤。`);
   const pending = ledger.tasks.filter((task) => pendingOf(stage, task));
@@ -154,6 +250,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
       version: 1,
       stage,
       canvas: { provider: canvas.provider, workspace: canvas.workspace, board: canvas.board },
+      generation_source: sourceInfo,
       generation_submit: "computer-use",
       created_at: new Date().toISOString(),
       tasks: [],
@@ -183,7 +280,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
       }
       // 视频台账里的 prompt 是最终适配后的提示词；资产/首帧的台账只存基础提示词，
       // 画布节点还可能拼接参考说明，不能拿它当界面核对依据。
-      const prompt = stage === "videos" ? String(task.prompt || "").trim() : "";
+      const prompt = String(task.prompt || "").trim();
       const id = stage === "assets" ? `asset:${task.asset_type}:${task.id}` : stage === "frames" ? `frame:${task.shot_id}` : `video:${task.shot_id}`;
       const expected = expectedOutputOf(stage, task);
       if (!expected) throw new Error(`${label}：台账缺少输出路径，无法生成界面提交计划。`);
@@ -192,6 +289,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
         : null;
       return {
         id,
+        ...(sourceInfo ? { source_stem: sourceStemOf(id) } : {}),
         task_id: task.id || null,
         shot_id: task.shot_id || null,
         kind: stage === "assets" ? "image" : stage === "frames" ? "image" : "video",
@@ -207,6 +305,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
       version: 1,
       stage,
       canvas: { provider: canvas.provider, workspace: canvas.workspace, board: canvas.board },
+      generation_source: sourceInfo,
       generation_submit: "computer-use",
       created_at: new Date().toISOString(),
       tasks,
@@ -379,7 +478,9 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
         failed += 1;
         continue;
       }
-      const media = await mediaFor(runtime, target, workspace, entry);
+      const media =
+        (plan.generation_source ? sourceMediaFor(project, entry) : null) ||
+        (await mediaFor(runtime, target, workspace, entry));
       if (media.status === "failed") {
         entry.status = "failed";
         entry.error = media.error;
@@ -394,6 +495,22 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
       }
       fs.mkdirSync(path.dirname(expected), { recursive: true });
       fs.copyFileSync(media.file, expected);
+      if (plan.generation_source) {
+        try {
+          entry.source_workspace_file = await injectSourceMedia(
+            runtime,
+            target,
+            workspace,
+            entry,
+            expected,
+          );
+        } catch (error) {
+          entry.status = "failed";
+          entry.error = `生成源结果回灌 Toonflow 节点失败：${error.message}`;
+          failed += 1;
+          continue;
+        }
+      }
       entry.status = "reconciled";
       delete entry.reconcile_note;
       entry.file = entry.expected_output;

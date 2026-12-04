@@ -10,11 +10,16 @@ import {
 } from "./lib/canvas-provider.mjs";
 import { probeCanvasContract } from "./lib/canvas-mcp.mjs";
 import {
+  addGenerationSource,
   addCanvas,
   applySelection,
+  currentGenerationSource,
   currentSelection,
   listCandidates,
+  listGenerationSources,
+  sanitizeCanvasWebConfig,
   selectCanvas,
+  selectGenerationSource,
 } from "./lib/canvas-registry.mjs";
 
 const args = parseArgs(process.argv.slice(2));
@@ -22,17 +27,23 @@ if (args.help) {
   console.log(`用法：
   node scripts/canvas_registry.mjs --menu [--json]
   node scripts/canvas_registry.mjs --select <ID或序号>
-  node scripts/canvas_registry.mjs --add --id <ID> --label <名称> --provider <提供商> --workspace <目录> --board <画布名> --codex-server <Codex MCP 服务名> [--generation-submit mcp|computer-use] [--allow-stdio-command]
+  node scripts/canvas_registry.mjs --select-source <S1|ID|none>
+  node scripts/canvas_registry.mjs --add-source --id <ID> --label <名称> --provider <提供商> --web-url <生成源网页端> [--codex-server <Codex MCP 服务名>|--url <MCP URL>] [--model-probe-urls '<JSON>']
+  node scripts/canvas_registry.mjs --add --id <ID> --label <名称> --provider <提供商> --workspace <目录> --board <画布名> --codex-server <Codex MCP 服务名> [--web-url <画布网页端>] [--model-probe-urls '<JSON>'] [--generation-submit mcp|computer-use] [--allow-stdio-command]
   node scripts/canvas_registry.mjs --add ... [--transport http|stdio] [--url <URL>|--command <命令> --args '<JSON数组>'] [--token-env <环境变量名>]
   node scripts/canvas_registry.mjs --apply --project <项目目录> [--force]
 
 每次加载技能后先运行 --menu，把候选原样交给用户选择；用户选“添加新画布”时用 --add。
+默认画布是 Toonflow。其他 MCP 能力完整时可用 --add 作为画布；能力不完整时用 --add-source
+登记为生成源，仍由 Toonflow 承载全链路，Computer Use 在生成源网页端提交。
 注册表默认在 ~/.codex/canvas-registry.json，可用 AI_FILM_CANVAS_REGISTRY 覆盖。
 优先用 --codex-server 引用 ~/.codex/config.toml 已配置的 MCP 服务；项目只保存服务名，不保存地址和凭据。
 登记前会探测 MCP 画布契约：只有实现完整画布工具的 MCP 才能登记为画布；
 只有模型清单/草稿能力的 MCP 请改用 model_source.mjs --set-server 登记为模型源。
 --generation-submit computer-use 表示画布 MCP 不能提交生成，生成按钮由 Computer Use 点击。
 直接填写 URL/命令时才会用到 tokenEnv；token 不写入注册表。
+--web-url 是给人打开的画布界面，不是 MCP API；可用 --model-probe-urls '{"image":"...","video":"..."}' 指定模型选择页。
+网页链接会拒绝用户名密码、token/API key 查询参数；请依赖浏览器登录态。
 stdio 画布会启动本地命令，只有确认画布来源可信时才加 --allow-stdio-command。`);
   process.exit(0);
 }
@@ -75,6 +86,15 @@ function mcpFromArgs() {
   return mcp;
 }
 
+function modelProbeUrlsFromArgs() {
+  if (args["model-probe-urls"] === undefined) return {};
+  const value = jsonValue(args["model-probe-urls"], {});
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("--model-probe-urls 必须是 JSON 对象，例如 '{\"image\":\"...\",\"video\":\"...\"}'。");
+  }
+  return value;
+}
+
 async function assertFullCanvas(mcp, provider, label, generationSubmit = "") {
   if (provider === "toonflow") return { role: "full", builtin: true };
   const profiles = readProviderProfiles();
@@ -115,8 +135,40 @@ async function assertFullCanvas(mcp, provider, label, generationSubmit = "") {
   );
 }
 
+async function assertGenerationSource(mcp, provider, label) {
+  const profiles = readProviderProfiles();
+  const profile = profiles[provider] || {};
+  const serverConfig = mcp.server ? readCodexMcpServer(mcp.server) : null;
+  if (!mcp.server && !mcp.url && !mcp.command && !serverConfig) {
+    throw new Error(
+      "新增生成源必须配置 MCP：加 --codex-server <服务名>，或直接给 --url/--command。",
+    );
+  }
+  const contract = await probeCanvasContract({
+    provider,
+    label,
+    mcp: {
+      ...(serverConfig ? codexMcpServerConfig(serverConfig) || {} : {}),
+      ...(profile.mcp || {}),
+      ...mcp,
+    },
+    tools: { ...(profile.tools || {}) },
+    nodeTools: { ...(profile.nodeTools || {}) },
+    nodeToolMode: profile.nodeToolMode || "subcommand",
+    generationSubmit: "computer-use",
+  });
+  if (["unreachable", "unconfigured"].includes(contract.role)) {
+    throw new Error(
+      `无法验证生成源 "${label}" 的 MCP：${contract.error || contract.role}。` +
+        "先确认服务已启动、Codex 配置和凭据有效后重试。",
+    );
+  }
+  return contract;
+}
+
 function printMenu() {
   const { registry, candidates } = listCandidates();
+  const sources = listGenerationSources();
   console.log("画布候选（每次加载技能都必须重新选择）：\n");
   for (const item of candidates) {
     const mark = registry.selection?.id === item.id ? "  ← 上次选择" : "";
@@ -127,6 +179,10 @@ function printMenu() {
     } else if (item.mcp?.server) {
       console.log(`    mcp=Codex 服务 ${item.mcp.server}`);
     }
+    if (item.web_url) console.log(`    网页端=${item.web_url}`);
+    if (item.web_url_warnings?.length) {
+      console.log(`    ⚠ 已忽略无效网页端地址：${item.web_url_warnings.join("；")}`);
+    }
     if (item.last_used_at) console.log(`    上次使用=${item.last_used_at} 次数=${item.use_count}`);
     if (item.credential_warnings?.length) {
       console.log(`    ⚠ 已忽略注册表中的明文凭据：${item.credential_warnings.join("、")}；请改用 tokenEnv。`);
@@ -135,10 +191,77 @@ function printMenu() {
   console.log("\n[0] 添加新画布");
   console.log("\n选择序号或 ID 后运行：node scripts/canvas_registry.mjs --select <序号|ID>");
   console.log("选择 0 时，先收集新画布的名称、provider、MCP 连接方式、工作区、画布名，再运行 --add。");
+  console.log("\n生成源（可选，Computer Use；默认不使用）：");
+  if (!sources.length) {
+    console.log("  （无）其他 MCP 画布能力不完整时，用 --add-source 登记为生成源。");
+  } else {
+    for (const item of sources) {
+      const mark =
+        registry.generation_source_selection?.id === item.id ? "  ← 上次选择" : "";
+      console.log(`[${item.menu_id}] ${item.label}${mark}`);
+      console.log(
+        `    id=${item.id} provider=${item.provider} mcp=${item.mcp?.server || item.mcp?.url || item.mcp?.command || "-"}`,
+      );
+      console.log(`    网页端=${item.web_url || "未配置"} 角色=${item.contract_role || "-"}`);
+      if (item.web_url_warnings?.length) {
+        console.log(`    ⚠ ${item.web_url_warnings.join("；")}`);
+      }
+    }
+  }
+  console.log("\n选择生成源：node scripts/canvas_registry.mjs --select-source <S1|ID|none>");
+  console.log("Toonflow 仍是默认画布；生成源只负责网页端生成，结果回灌 Toonflow 节点。");
 }
 
 try {
-  if (args.select !== undefined) {
+  if (args["select-source"] !== undefined) {
+    const selected = selectGenerationSource(args["select-source"]);
+    if (args.json) {
+      console.log(JSON.stringify({ selected }, null, 2));
+    } else if (!selected) {
+      console.log("已关闭外部生成源；Toonflow 画布继续执行全链路。");
+    } else {
+      console.log(`已选择生成源：${selected.label}`);
+      console.log(`provider=${selected.provider} role=${selected.contract_role || "-"}`);
+      console.log(`网页端=${selected.web_url}`);
+      console.log("生成提交：computer-use（结果回灌 Toonflow 节点）");
+    }
+  } else if (args["add-source"]) {
+    const mcp = mcpFromArgs();
+    const serverConfig = mcp.server ? readCodexMcpServer(mcp.server) : null;
+    const provider = String(args.provider || args.id || "").trim();
+    const label = String(args.label || args.id || provider).trim();
+    const usesStdio =
+      String(mcp.transport || "") === "stdio" || Boolean(mcp.command) || Boolean(serverConfig?.command);
+    if (usesStdio) {
+      if (!args["allow-stdio-command"]) {
+        throw new Error(
+          "新增 stdio 生成源会启动本地命令，必须确认真实来源可信后显式加 --allow-stdio-command。",
+        );
+      }
+      mcp.allowCommand = true;
+    }
+    if (!args["web-url"]) {
+      throw new Error("--add-source 必须提供 --web-url（Computer Use 要打开的生成源网页端）。");
+    }
+    const contract = await assertGenerationSource(mcp, provider, label);
+    const added = addGenerationSource({
+      id: args.id,
+      label,
+      provider,
+      mcp,
+      web_url: args["web-url"] ? String(args["web-url"]) : "",
+      model_probe_urls: modelProbeUrlsFromArgs(),
+      contract_role: contract.role,
+    });
+    if (args.json) {
+      console.log(JSON.stringify({ added, contract }, null, 2));
+    } else {
+      console.log(`已添加生成源：${added.label} (${added.id})`);
+      console.log(`MCP 角色：${contract.role}`);
+      console.log(`网页端：${added.web_url}`);
+      console.log(`下一步：node scripts/canvas_registry.mjs --select-source ${added.id}`);
+    }
+  } else if (args.select !== undefined) {
     const selected = selectCanvas(args.select);
     if (selected.credential_warnings?.length) {
       console.error(
@@ -151,6 +274,7 @@ try {
     } else {
       console.log(`已选择画布：${selected.label}`);
       console.log(`provider=${selected.provider} workspace=${selected.workspace} board=${selected.board}`);
+      if (selected.web_url) console.log(`网页端=${selected.web_url}`);
     }
   } else if (args.add) {
     const mcp = mcpFromArgs();
@@ -183,6 +307,8 @@ try {
       workspace: args.workspace,
       board: args.board,
       mcp,
+      web_url: args["web-url"] ? String(args["web-url"]) : "",
+      model_probe_urls: modelProbeUrlsFromArgs(),
       generation_submit: generationSubmit,
       role: "canvas",
     });
@@ -197,6 +323,10 @@ try {
       console.log(`已添加画布：${added.label} (${added.id})`);
       console.log(`契约检查：role=${contract.role}${contract.missing?.length ? ` 缺少=${contract.missing.join("、")}` : ""}`);
       console.log(`生成提交：${added.generation_submit}`);
+      if (added.web_url) console.log(`画布网页端：${added.web_url}`);
+      for (const [media, url] of Object.entries(added.model_probe_urls || {})) {
+        console.log(`模型选择页（${media}）：${url}`);
+      }
       console.log(`下一步：node scripts/canvas_registry.mjs --select ${added.id}`);
     }
   } else if (args.apply) {
@@ -222,18 +352,46 @@ try {
     } else {
       console.log(`已应用画布：${applied.label}`);
       console.log(`provider=${applied.provider} workspace=${applied.workspace_absolute} board=${applied.board}`);
+      if (applied.web_url) console.log(`网页端=${applied.web_url}`);
+      if (applied.generation_source) {
+        console.log(
+          `生成源=${applied.generation_source.label}（${applied.generation_source.id}）` +
+            ` 提交=computer-use 网页端=${applied.generation_source.web_url}`,
+        );
+      } else {
+        console.log("生成源=不使用（Toonflow 直接生成）");
+      }
     }
   } else {
     if (args.json) {
       const { registry, candidates } = listCandidates();
       const registryView = {
         ...registry,
-        canvases: registry.canvases.map((item) => ({
-          ...item,
-          mcp: sanitizeMcpConfig(item.mcp || {}).mcp,
-        })),
+        canvases: registry.canvases.map((item) => {
+          const web = sanitizeCanvasWebConfig(item);
+          const clean = {
+            ...item,
+            mcp: sanitizeMcpConfig(item.mcp || {}).mcp,
+          };
+          delete clean.web_url;
+          delete clean.model_probe_urls;
+          if (web.web_url) clean.web_url = web.web_url;
+          if (Object.keys(web.model_probe_urls).length) {
+            clean.model_probe_urls = web.model_probe_urls;
+          }
+          if (web.warnings.length) clean.web_url_warnings = web.warnings;
+          return clean;
+        }),
       };
-      console.log(JSON.stringify({ registry: registryView, selection: currentSelection(), candidates: candidates.map(({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin, credential_warnings }) => ({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin, ...(credential_warnings?.length ? { credential_warnings } : {}) })) }, null, 2));
+      console.log(JSON.stringify({
+        registry: {
+          ...registryView,
+          generation_sources: listGenerationSources(),
+        },
+        selection: currentSelection(),
+        generation_source: currentGenerationSource(),
+        candidates: candidates.map(({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin, credential_warnings }) => ({ index, id, label, provider, workspace, board, mcp, last_used_at, use_count, builtin, ...(credential_warnings?.length ? { credential_warnings } : {}) })),
+      }, null, 2));
     } else {
       printMenu();
     }

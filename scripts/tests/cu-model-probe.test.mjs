@@ -8,6 +8,7 @@ import {
   confirmedProbeEntries,
   createProbePlan,
   probeEntryProblems,
+  probeLinksOf,
   probeModelDecision,
   rawModelFromProbe,
   readProbeState,
@@ -34,6 +35,10 @@ write(
       provider: "cu-test",
       workspace: "canvas",
       board: "board",
+      web_url: "https://canvas.example.com/board",
+      model_probe_urls: {
+        video: "https://canvas.example.com/board?panel=models&media=video",
+      },
       generation_submit: "computer-use",
       mcp: { url: "http://127.0.0.1:1/mcp" },
     },
@@ -57,6 +62,94 @@ try {
 
   createProbePlan({ project, media: "video" });
   assert.ok(readProbeState(project).media.video.planned_at);
+  const links = probeLinksOf(project, "video");
+  assert.equal(links.web_url, "https://canvas.example.com/board");
+  assert.equal(
+    links.media.video.url,
+    "https://canvas.example.com/board?panel=models&media=video",
+  );
+  assert.equal(links.media.video.source, "model_probe_urls.video");
+  const allLinks = probeLinksOf(project, "both");
+  assert.equal(allLinks.media.image.url, "https://canvas.example.com/board");
+  assert.equal(allLinks.media.image.source, "web_url");
+
+  const sourceProject = path.join(root, "source-project");
+  write(
+    "source-project/00_producer/project.json",
+    JSON.stringify({
+      canvas: {
+        provider: "cu-test",
+        workspace: "canvas",
+        board: "board",
+        web_url: "https://canvas.example.com/board",
+        generation_submit: "mcp",
+      },
+      generation_source: {
+        id: "external-source",
+        provider: "external",
+        label: "外部生成源",
+        web_url: "https://source.example.com/ui",
+        model_probe_urls: {
+          video: "https://source.example.com/ui?panel=video",
+        },
+        submit: "computer-use",
+      },
+    }),
+  );
+  const sourceLinks = probeLinksOf(sourceProject, "both");
+  assert.equal(sourceLinks.web_url, "https://source.example.com/ui");
+  assert.equal(sourceLinks.generation_source.id, "external-source");
+  assert.equal(sourceLinks.media.video.url, "https://source.example.com/ui?panel=video");
+  assert.equal(sourceLinks.media.video.source, "generation_source.model_probe_urls.video");
+  assert.equal(sourceLinks.media.image.url, "https://source.example.com/ui");
+  assert.equal(sourceLinks.media.image.source, "generation_source.web_url");
+
+  const noLink = path.join(root, "no-link");
+  write(
+    "no-link/00_producer/project.json",
+    JSON.stringify({
+      canvas: {
+        provider: "cu-test",
+        workspace: "canvas",
+        board: "board",
+      },
+    }),
+  );
+  assert.equal(probeLinksOf(noLink, "video").media.video.url, null);
+
+  const unsafeLink = path.join(root, "unsafe-link");
+  write(
+    "unsafe-link/00_producer/project.json",
+    JSON.stringify({
+      canvas: {
+        provider: "cu-test",
+        workspace: "canvas",
+        board: "board",
+        web_url: "https://canvas.example.com/board?token=should-not-leak",
+      },
+    }),
+  );
+  const unsafe = probeLinksOf(unsafeLink, "video");
+  assert.equal(unsafe.web_url, null);
+  assert.match(unsafe.problems.join("\n"), /含凭据/);
+  assert.equal(JSON.stringify(unsafe).includes("should-not-leak"), false);
+
+  const mcpAsWeb = path.join(root, "mcp-as-web");
+  write(
+    "mcp-as-web/00_producer/project.json",
+    JSON.stringify({
+      canvas: {
+        provider: "cu-test",
+        workspace: "canvas",
+        board: "board",
+        web_url: "http://127.0.0.1:1/mcp",
+        mcp: { url: "http://127.0.0.1:1/mcp" },
+      },
+    }),
+  );
+  const endpoint = probeLinksOf(mcpAsWeb, "video");
+  assert.equal(endpoint.web_url, null);
+  assert.match(endpoint.problems.join("\n"), /MCP API/);
 
   assert.throws(
     () =>

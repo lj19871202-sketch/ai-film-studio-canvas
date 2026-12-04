@@ -25,6 +25,11 @@ import { clipFingerprint } from "./lib/clip-fingerprint.mjs";
 import { promptSpecProblemsForConfig } from "./lib/model-prompt-specs.mjs";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
+  generationSourceOf,
+  usesComputerUseGeneration,
+} from "./lib/canvas-provider.mjs";
+import { channelModelOf } from "./lib/channel-model.mjs";
+import {
   composeNegative,
   composePositive,
   findStyle,
@@ -960,6 +965,25 @@ function resolveModel(list, spec, label) {
   return result.model;
 }
 
+/**
+ * 生成源网页端模型不在 Toonflow 的模型清单里。它仍可参与渠道、
+ * 提示词和参考预算，但只复用渠道预检已确认的能力；找不到确认记录
+ * 就继续走原来的失败路径，不能按模型名猜。
+ */
+function resolveNodeModel(list, spec, media, label) {
+  const local = resolveModel(list, spec, label);
+  if (local) return local;
+  if (!usesComputerUseGeneration(project)) return null;
+  const external = channelModelOf(project, spec, media);
+  if (external) {
+    console.log(
+      `${media === "image" ? "首帧" : "视频"}模型：${external.providerId} · ${external.modelId}` +
+        `（生成源 ${generationSourceOf(project).label}，Computer Use 提交；Toonflow 节点不绑定该外部模型）`,
+    );
+  }
+  return external;
+}
+
 function failMissingModel(kind, spec, list, flagOverride = null) {
   const flag =
     flagOverride || (kind === "image" ? "--image-model" : "--model");
@@ -1594,11 +1618,18 @@ async function generateFrame(
   const list = cfg.models || [];
   if (imageModelChoice === null) {
     if (!imageModelSpec) failMissingModel("image", imageModelSpec, list);
-    imageModelChoice = resolveModel(list, imageModelSpec, "--image-model");
-    if (!imageModelChoice) failMissingModel("image", imageModelSpec, list);
-    console.log(
-      `首帧模型：${imageModelChoice.providerId} · ${imageModelChoice.modelId}`,
+    imageModelChoice = resolveNodeModel(
+      list,
+      imageModelSpec,
+      "image",
+      "--image-model",
     );
+    if (!imageModelChoice) failMissingModel("image", imageModelSpec, list);
+    if (!imageModelChoice.external_source) {
+      console.log(
+        `首帧模型：${imageModelChoice.providerId} · ${imageModelChoice.modelId}`,
+      );
+    }
   }
   const chosen = imageModelChoice;
   const modes = modelModes(chosen);
@@ -1688,8 +1719,12 @@ async function generateFrame(
       nodeId,
       name: "node:setConfig",
       args: {
-        providerId: chosen.providerId,
-        modelId: chosen.modelId,
+        ...(!chosen.external_source
+          ? {
+              providerId: chosen.providerId,
+              modelId: chosen.modelId,
+            }
+          : {}),
         ...(size ? { size } : {}),
         ratio: pickImageRatio(chosen, ratio),
       },
@@ -2689,12 +2724,14 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   if (!routeModel) {
     const routeSpec = videoModelSpecs[shotVideoRoute];
     if (!routeSpec) failMissingModel("video", routeSpec, models, routeFlag);
-    routeModel = resolveModel(models, routeSpec, routeFlag);
+    routeModel = resolveNodeModel(models, routeSpec, "video", routeFlag);
     if (!routeModel) failMissingModel("video", routeSpec, models, routeFlag);
     routeModels.set(shotVideoRoute, routeModel);
-    console.log(
-      `${shotId}: ${shotVideoRoute.toUpperCase()} 视频模型：${routeModel.providerId} · ${routeModel.modelId}`,
-    );
+    if (!routeModel.external_source) {
+      console.log(
+        `${shotId}: ${shotVideoRoute.toUpperCase()} 视频模型：${routeModel.providerId} · ${routeModel.modelId}`,
+      );
+    }
   }
   model = routeModel;
   const ratioProblem = videoRatioSupportProblem(routeModel, ratio);
@@ -3064,8 +3101,12 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       nodeId: videoNodeId,
       name: "node:setConfig",
       args: {
-        providerId: model.providerId,
-        modelId: model.modelId,
+        ...(!model.external_source
+          ? {
+              providerId: model.providerId,
+              modelId: model.modelId,
+            }
+          : {}),
         mode,
         duration: picked.duration,
         resolution: picked.resolution,

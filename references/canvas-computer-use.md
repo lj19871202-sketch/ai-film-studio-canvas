@@ -1,10 +1,17 @@
 # Computer Use 提交生成
 
-适用于画布 MCP 能建节点、改提示词和读状态，但不能在 MCP 内提交图片/视频生成的画布。MCP 仍是唯一画布操作入口；Computer Use 只补“点击生成按钮”这一段。
+适用于两类场景：
+
+- 主画布 MCP 能建节点、改提示词和读状态，但不能在 MCP 内提交图片/视频生成；
+- 另一个画布的 MCP 能力不完整，但网页端能生成；此时 Toonflow 仍是主画布，该工具登记为外部生成源，Computer Use 在生成源网页端提交，结果回灌 Toonflow 节点。
+
+MCP 仍是画布操作入口；Computer Use 只补“在正确的网页端点击生成按钮”这一段。
 
 ## 0. 可选：模型探测（不提交生成）
 
 如果模型只存在于网页端模型选择器、MCP 模型清单没有返回，先用 `cu_model_probe.mjs` 做一次模型探测，再进入渠道预检：
+
+默认读 `canvas.web_url` / `canvas.model_probe_urls`；启用外部生成源时优先读 `generation_source.web_url` / `generation_source.model_probe_urls`。`--plan` 会先输出实际链接；先把它发给用户或用 Computer Use 打开，再观察模型选择器。链接不得带 token、API key 或用户名密码。
 
 ```powershell
 node scripts/cu_model_probe.mjs --project <项目> --plan --media video
@@ -18,7 +25,47 @@ node scripts/cu_model_probe.mjs --project <项目> --confirm --media video --id 
 
 探测阶段只打开模型选择器并截图，**不点击生成**；不改提示词、比例、参考图和模型配置。探测确认只证明用户认定了网页显示名对应的 `providerId/modelId` 与能力，不会写入 `project.json` 的 `channels`，也不能绕过渠道闸门。
 
-`generation_submit=mcp` 时，网页端独有模型会被 `plan_channels.mjs` 阻断；只有 `computer-use` 画布可以纳入。即使纳入，配置阶段仍要验证 MCP `node:setConfig` 是否接受该 `modelId`；被拒绝时换回 MCP 清单内模型，不能在界面里临时换模型。
+画布 `generation_submit=mcp` 且没有外部生成源时，网页端独有模型会被 `plan_channels.mjs` 阻断。启用 `generation_source.submit=computer-use` 后，模型与内置模型一起进入渠道清单；生成源模型不会写入 Toonflow 节点的 `providerId/modelId`，避免未知模型被 `node:setConfig` 拒绝。
+
+## 0.1 外部生成源模式
+
+项目同时保留主画布和生成源：
+
+```json
+{
+  "canvas": {
+    "provider": "toonflow",
+    "workspace": "toonflow",
+    "board": "ai-film-studio-canvas",
+    "generation_submit": "mcp"
+  },
+  "generation_source": {
+    "id": "<SOURCE_ID>",
+    "label": "<SOURCE_LABEL>",
+    "provider": "<SOURCE_PROVIDER>",
+    "server": "<CODEX_MCP_SERVER>",
+    "web_url": "https://<生成源网页端>",
+    "model_probe_urls": {
+      "image": "https://<生成源网页端>/<图片模型选择页>",
+      "video": "https://<生成源网页端>/<视频模型选择页>"
+    },
+    "submit": "computer-use"
+  }
+}
+```
+
+行为约束：
+
+1. `channels` 预检把生成源模型与主画布内置模型放在同一清单，仍由用户正式选择路线与模型。
+2. 配置阶段只把提示词、比例、分辨率和参考接到主画布节点；不把生成源模型 ID 强写进节点。
+3. 生成计划里带 `source_stem`。结果文件放到：
+
+```text
+08_records/generation-source/intake/<source_stem>.<png|jpg|jpeg|webp|bmp|mp4|mov|webm|mkv>
+```
+
+4. `--reconcile` 只接受本轮授权后、有提交留痕的结果；复制到预期路径后，用 `node:setImage` / `node:setVideo` 回灌主画布节点。
+5. 生成源不是画布，不改变 13 阶段、单画布、首帧验收或内容验收。
 
 ## 1. 启用条件
 
@@ -39,8 +86,8 @@ node scripts/cu_model_probe.mjs --project <项目> --confirm --media video --id 
 
 只有同时满足以下条件才使用本流程：
 
-- 画布通过完整结构契约（`canvas-contract` 为 `full`）。
-- 画布界面能提交生成，且 MCP 没有 `node:generateImage` / `node:generateVideo`，或生成工具不可用。
+- 画布通过完整结构契约（`canvas-contract` 为 `full`），或者主画布是 Toonflow 且已配置外部生成源。
+- 主画布/生成源界面能提交生成；主画布 MCP 没有生成工具，或当前模型只存在于生成源网页端。
 - 用户已确认本轮生成预算。界面点击和 MCP 提交一样计费。
 
 ## 2. 配置节点
@@ -121,9 +168,10 @@ node scripts/canvas_workflow.mjs --project <项目> --stage assets --detach
 回填会：
 
 - 只接受本轮授权后、且有界面提交留痕的节点媒体。
-- 从节点状态或工作区 `assets/<nodeId>/` 找到媒体；计划输出路径里已有旧文件不会被当成完成。
+- 有外部生成源时，优先从 `08_records/generation-source/intake/<source_stem>.<ext>` 读取结果；否则从节点状态或工作区 `assets/<nodeId>/` 找到媒体。计划输出路径里已有旧文件不会被当成完成。
 - 媒体时间早于本轮授权时保持待完成，必须重新提交节点。
 - 复制到计划声明的输出路径。
+- 有外部生成源时，调用主画布的 `node:setImage` / `node:setVideo` 把结果回灌计划节点，并记录 `source_workspace_file`；回灌失败标 `failed`，不能继续。
 - 更新 `asset-tasks.json` / `frame-tasks.json` / `video-tasks.json`。
 - 资产阶段同步更新 `asset-manifest.json`。
 

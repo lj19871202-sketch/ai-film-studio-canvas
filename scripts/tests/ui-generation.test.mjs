@@ -18,6 +18,7 @@ const skillDir = path.resolve(here, "..", "..");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "film-ui-generation-"));
 const previousProviders = process.env.AI_FILM_CANVAS_PROVIDERS_FILE;
 process.env.AI_FILM_CANVAS_PROVIDERS_FILE = path.join(root, "providers.json");
+const toolCalls = [];
 
 const fullTools = [
   "getCanvas",
@@ -60,6 +61,7 @@ const server = http.createServer(async (request, response) => {
   if (message.method === "tools/call") {
     const name = message.params.name;
     const args = message.params.arguments || {};
+    toolCalls.push({ name, args });
     let result;
     if (name === "getCanvas") result = { canvases: [{ id: "c1", name: "board" }], availableNodeTypes: [] };
     else if (name === "addCanvas") result = { canvasId: "c1" };
@@ -176,6 +178,98 @@ try {
   assert.equal(ledger.tasks[0].status, "generated");
   const manifest = JSON.parse(fs.readFileSync(path.join(project, "05_assets/asset-manifest.json"), "utf8"));
   assert.equal(manifest.characters[0].master, "05_assets/characters/C01_master_v01.png");
+
+  const sourceProject = path.join(root, "source-project");
+  fs.mkdirSync(path.join(sourceProject, "00_producer"), { recursive: true });
+  fs.mkdirSync(path.join(sourceProject, "05_assets"), { recursive: true });
+  fs.writeFileSync(path.join(sourceProject, "00_producer/project.json"), JSON.stringify({
+    title: "生成源回灌测试",
+    budget: { paid_allowed: true },
+    canvas: {
+      provider: "ui-canvas",
+      workspace: "canvas",
+      board: "board",
+      generation_submit: "mcp",
+      mcp: { transport: "http", url: `http://127.0.0.1:${port}/mcp` },
+    },
+    generation_source: {
+      id: "external-source",
+      label: "外部生成源",
+      provider: "external",
+      web_url: "https://source.example.com",
+      submit: "computer-use",
+    },
+  }, null, 2));
+  fs.writeFileSync(path.join(sourceProject, "05_assets/asset-tasks.json"), JSON.stringify({
+    version: 1,
+    tasks: [{
+      id: "C01",
+      name: "主角",
+      asset_type: "master",
+      subject_type: "character",
+      status: "dry-run",
+      output: "05_assets/characters/C01_master_v01.png",
+    }],
+  }, null, 2));
+
+  const sourcePlan = await buildUiPlan({ project: sourceProject, stage: "assets", skillDir });
+  assert.equal(sourcePlan.generation_source.id, "external-source");
+  assert.equal(sourcePlan.tasks.length, 1);
+  assert.ok(sourcePlan.tasks[0].source_stem);
+  beginUiGeneration({
+    project: sourceProject,
+    stage: "assets",
+    budgetNote: "生成源测试",
+    fromUser: true,
+  });
+  const sourceEvidence = path.join(
+    sourceProject,
+    "08_records/ui-generation/evidence/source-submit.png",
+  );
+  fs.mkdirSync(path.dirname(sourceEvidence), { recursive: true });
+  fs.writeFileSync(sourceEvidence, "png");
+  markUiTask({
+    project: sourceProject,
+    id: "C01",
+    status: "submitted",
+    note: "已在生成源网页端提交",
+    evidence: "08_records/ui-generation/evidence/source-submit.png",
+  });
+  const intake = path.join(
+    sourceProject,
+    "08_records/generation-source/intake",
+  );
+  fs.mkdirSync(intake, { recursive: true });
+  fs.writeFileSync(
+    path.join(intake, `${sourcePlan.tasks[0].source_stem}.png`),
+    "source-image-bytes",
+  );
+  const sourceResult = await reconcileUiGeneration({
+    project: sourceProject,
+    stage: "assets",
+    skillDir,
+  });
+  assert.equal(sourceResult.ready, 1);
+  assert.equal(
+    fs.readFileSync(
+      path.join(sourceProject, "05_assets/characters/C01_master_v01.png"),
+      "utf8",
+    ),
+    "source-image-bytes",
+  );
+  const finalSourcePlan = readUiPlan(sourceProject);
+  assert.equal(finalSourcePlan.tasks[0].status, "reconciled");
+  assert.ok(finalSourcePlan.tasks[0].source_workspace_file);
+  assert.equal(
+    toolCalls.some(
+      (call) =>
+        call.name === "nodeTools" &&
+        call.args.name === "node:setImage" &&
+        call.args.args?.path === finalSourcePlan.tasks[0].source_workspace_file,
+    ),
+    true,
+    "生成源结果必须回灌到主画布节点",
+  );
   console.log("ui-generation：计划、授权、证据、回填与资产清单均通过");
 } finally {
   server.close();

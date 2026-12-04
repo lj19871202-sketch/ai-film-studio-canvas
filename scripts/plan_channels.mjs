@@ -21,13 +21,18 @@ import {
   resolveCanvasName,
   resolveWorkspacePath,
 } from "./lib/canvas-binding.mjs";
-import { canvasConfigOf } from "./lib/canvas-provider.mjs";
+import {
+  canvasConfigOf,
+  generationSourceOf,
+  usesComputerUseGeneration,
+} from "./lib/canvas-provider.mjs";
 import { channelConfirmed } from "./lib/channel-gate.mjs";
 import { listModelSourceModels } from "./lib/model-source.mjs";
 import { resolveDeclaredModel } from "./lib/model-selection.mjs";
 import {
   confirmedProbeEntries,
   probeModelDecision,
+  probeLinksOf,
   rawModelFromProbe,
 } from "./lib/cu-model-probe.mjs";
 import { outputSpecProblems, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
@@ -44,7 +49,8 @@ const project = path.resolve(String(args.project || ""));
 if (args.help && !args.project) {
   console.log(`用法：node scripts/plan_channels.mjs --project <项目目录> [选项]
 
-立项后、写剧本前运行。只读取 Toonflow 当前图片/视频模型，不生成、不计费。
+立项后、写剧本前运行。读取 Toonflow 当前图片/视频模型；已启用的
+Computer Use 生成源网页端模型也会并入同一份渠道清单，不生成、不计费。
 把可用模型和状态输出到 00_producer/channel-plan.md，由用户选定后再回填。
 
   --workspace <目录>       Toonflow 工作区，默认 <项目>/toonflow
@@ -65,13 +71,15 @@ if (args.help && !args.project) {
 
 若模型只在网页选择器里、MCP 清单没有：先运行 cu_model_probe.mjs --plan，
 用 Computer Use 观察并截图；用户确认型号后，已确认记录才会进入本清单。
-画布 generation_submit=mcp 时，网页端独有模型会被阻断，不能走自动生成。`);
+画布 generation_submit=mcp 且没有启用 Computer Use 生成源时，网页端独有模型
+会被阻断；启用 generation_source 后可与内置模型一起选择。`);
   process.exit(0);
 }
 if (!args.project || !fs.existsSync(project)) {
   console.error(`用法：node scripts/plan_channels.mjs --project <项目目录> [选项]
 
-立项后、写剧本前运行。只读取 Toonflow 当前图片/视频模型，不生成、不计费。
+立项后、写剧本前运行。读取 Toonflow 当前图片/视频模型；已启用的
+Computer Use 生成源网页端模型也会并入同一份渠道清单，不生成、不计费。
 把可用模型和状态输出到 00_producer/channel-plan.md，由用户选定后再回填。
 
   --workspace <目录>       Toonflow 工作区，默认 <项目>/toonflow
@@ -97,7 +105,8 @@ if (!args.project || !fs.existsSync(project)) {
 
 若模型只在网页选择器里、MCP 清单没有：先运行 cu_model_probe.mjs --plan，
 用 Computer Use 观察并截图；用户确认型号后，已确认记录才会进入本清单。
-画布 generation_submit=mcp 时，网页端独有模型会被阻断，不能走自动生成。`);
+画布 generation_submit=mcp 且没有启用 Computer Use 生成源时，网页端独有模型
+会被阻断；启用 generation_source 后可与内置模型一起选择。`);
   process.exit(1);
 }
 
@@ -347,6 +356,9 @@ try {
 // 画布绑定未变化”的记录；旧计划里的探测模型先移除，避免确认失效后
 // 仍从缓存清单里被选中。
 const canvasConfig = canvasConfigOf(project);
+const generationSource = generationSourceOf(project);
+const computerUseGeneration = usesComputerUseGeneration(project);
+const probeLinks = probeLinksOf(project, "both");
 const probeResult = confirmedProbeEntries(project);
 imageModels = imageModels.filter((item) => item.source !== "cu-probe");
 videoModels = videoModels.filter((item) => item.source !== "cu-probe");
@@ -358,6 +370,8 @@ for (const entry of probeResult.entries) {
   const decision = probeModelDecision({
     entry,
     generationSubmit: canvasConfig.generationSubmit,
+    computerUse: computerUseGeneration,
+    generationSource: generationSource.enabled ? generationSource : null,
     existingSpecs: list.map((item) => item.spec),
   });
   if (decision.action === "skip") {
@@ -372,9 +386,22 @@ for (const entry of probeResult.entries) {
   const summary = summarizeModel(rawModelFromProbe(entry), settings);
   const model = {
     ...summary,
-    availability: "网页端已确认（Computer Use 提交）",
+    availability: generationSource.enabled
+      ? `网页端已确认（${generationSource.label} / Computer Use 提交）`
+      : "网页端已确认（Computer Use 提交）",
     selectable: true,
     source: "cu-probe",
+    generation_submit: "computer-use",
+    ...(generationSource.enabled
+      ? {
+          generation_source: {
+            id: generationSource.id,
+            provider: generationSource.provider,
+            label: generationSource.label,
+            web_url: probeLinks.generation_source?.web_url || null,
+          },
+        }
+      : {}),
     probe_id: entry.id,
     probe_evidence: entry.evidence?.file || null,
   };
@@ -386,6 +413,12 @@ for (const entry of probeResult.entries) {
     label: model.label,
     reason: null,
   });
+}
+
+for (const item of [...imageModels, ...videoModels]) {
+  if (!item.generation_submit) {
+    item.generation_submit = item.source === "cu-probe" ? "computer-use" : "mcp";
+  }
 }
 
 imageModels.sort(byUsableThenName);
@@ -1043,6 +1076,16 @@ const modelsComplete =
             : effectiveVideo),
       )
     : effectiveRoute === "B" || effectiveRoute === "C";
+function modelRouteOf(item) {
+  if (!item) return null;
+  return {
+    spec: item.spec,
+    submit: item.generation_submit || (item.source === "cu-probe" ? "computer-use" : "mcp"),
+    ...(item.generation_source
+      ? { generation_source: item.generation_source }
+      : {}),
+  };
+}
 const modelSelection =
   selectsModels && effectiveRoute && effectiveRoute !== "C"
     ? {
@@ -1061,6 +1104,12 @@ const modelSelection =
         ...(args.note ? { note: String(args.note) } : {}),
       }
     : previousModelSelection;
+const modelRoutes = {
+  image: modelRouteOf(effectiveImage),
+  video: wantsMixed ? null : modelRouteOf(effectiveVideo),
+  video_fl2va: wantsMixed ? modelRouteOf(effectiveVideoFl2va) : null,
+  video_ref2va: wantsMixed ? modelRouteOf(effectiveVideoRef2va) : null,
+};
 const routeGateReady =
   Boolean(effectiveRoute) && Boolean(priorSource(routeSelection));
 const modelGateReady =
@@ -1142,6 +1191,19 @@ const plan = {
     optional: true,
     file: "00_producer/cu-model-probe.json",
     generation_submit: canvasConfig.generationSubmit,
+    computer_use: computerUseGeneration,
+    ...(generationSource.enabled
+      ? {
+          generation_source: {
+            id: generationSource.id,
+            provider: generationSource.provider,
+            label: generationSource.label,
+            web_url: probeLinks.generation_source?.web_url || null,
+            submit: generationSource.submit,
+          },
+        }
+      : {}),
+    links: probeLinks,
     confirmed: probeResult.entries.length,
     invalid: probeResult.invalid.map(({ entry, problems }) => ({
       id: entry.id,
@@ -1391,7 +1453,9 @@ FL2VA 与 Ref2VA 即使同属一个模型，也必须各用各的结构。
 
 - 记录文件：\`00_producer/cu-model-probe.json\`
 - 当前画布提交方式：${canvasConfig.generationSubmit}
-- 已确认且可用的网页端模型：${probeResult.entries.length}
+- 画布网页端：${probeLinks.web_url ? `\`${probeLinks.web_url}\`` : "未配置"}
+- 模型选择页：图片 ${probeLinks.media.image?.url ? `\`${probeLinks.media.image.url}\`` : "未配置"}；视频 ${probeLinks.media.video?.url ? `\`${probeLinks.media.video.url}\`` : "未配置"}
+${probeLinks.problems.length ? `- 链接配置问题：${probeLinks.problems.join("；")}\n` : ""}- 已确认且可用的网页端模型：${probeResult.entries.length}
 - 已失效的确认记录：${probeResult.invalid.length}
 
 ${
@@ -1407,6 +1471,7 @@ ${
 
 探测记录只有同时具备截图证据、完整 \`provider/modelId\`、视频 \`mode\` 和用户确认时才会进入上表。
 \`generation_submit=mcp\` 时，网页端独有模型不会列入可选清单。
+需要探测时，先运行 \`cu_model_probe.mjs --plan\`，把上面列出的网页端链接发给用户或用 Computer Use 打开，再观察模型选择器；不要把 MCP API 地址当网页端。
 
 ## 阻塞项
 
@@ -1468,6 +1533,7 @@ if (needsWrite) {
     video_model: wantsMixed ? null : plan.video.selected,
     video_model_fl2va: wantsMixed ? plan.video.selected_fl2va : null,
     video_model_ref2va: wantsMixed ? plan.video.selected_ref2va : null,
+    model_routes: modelRoutes,
     resolution: resolutionArg,
     plan_file: "00_producer/channel-plan.json",
     workspace: boundWorkspace,
@@ -1523,6 +1589,7 @@ if (args.json) {
       "\n如果模型只出现在网页端选择器、MCP 清单没有返回：先运行 " +
         "scripts/cu_model_probe.mjs --plan --media video，再按提示观察截图并让用户确认。",
     );
+    if (probeLinks.web_url) console.log(`画布网页端：${probeLinks.web_url}`);
   }
   console.log(`\n选择卡：${planMdFile}`);
   if (!needsWrite) {

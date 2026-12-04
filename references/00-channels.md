@@ -66,8 +66,12 @@ node "$skill/scripts/plan_channels.mjs" --project $project --provider "<供应�
 
 探测不是新的工作流阶段，不改变 13 阶段顺序，也不产生费用：
 
+外部画布 MCP 能力不完整时，继续用 Toonflow 作主画布，并把该工具登记为 `generation_source`。`plan_channels.mjs` 会把其网页端模型与 Toonflow 内置模型放进同一清单，并给模型标记 `generation_submit: "computer-use"` 与来源 ID。
+
+先补网页端地址。默认读 `canvas.web_url` 和 `canvas.model_probe_urls.image/video`；启用外部生成源时优先读 `generation_source.web_url` 和 `generation_source.model_probe_urls`。省略分媒体链接时回退到对应 `web_url`。链接不要带 token、API key 或用户名密码。
+
 ```powershell
-# 1. 生成探测计划，只观察模型选择器
+# 1. 生成探测计划；先打印画布网页端/模型选择页，只观察模型选择器
 node scripts/cu_model_probe.mjs --project <项目> --plan --media video
 
 # 2. Computer Use 打开画布，截图模型列表；不点击生成
@@ -88,11 +92,12 @@ node scripts/plan_channels.mjs --project <项目>
 规则：
 
 - 记录状态是 `planned → observed → confirmed`。没有 `--plan` 不能登记；没有截图不能 `observed`；没有 `--from-user` 和 `--note` 不能 `confirmed`。
+- `--plan` 输出实际 `网页端` 和 `模型选择页`；启用生成源时明确标注“外部生成源网页端”。缺失时提示补配置，不要用 MCP API 地址代替。
 - 网页显示名不等于真实型号。必须同时给出 `providerId`、`modelId` 和视频 `mode`；缺任一项只能作为候选，不能用于生成。
 - 截图必须放在 `08_records/cu-model-probe/evidence/`，记录会保存 SHA-256。截图被替换或删除后，旧确认自动失效。
-- 探测记录在确认后被修改、画布 `provider/workspace/board/generation_submit` 变化，旧确认也会失效。
-- `generation_submit=mcp` 时，MCP 无法提交网页端独有模型，`plan_channels.mjs` 会阻断；只有 `generation_submit=computer-use` 才能纳入。
-- 网页端独有模型即使确认，也只证明“界面里能看到并可由用户确认能力”，不证明画布 MCP 一定接受该 `modelId`。配置阶段若 `node:setConfig` 拒绝，必须换回 MCP 清单内模型，不能靠 Computer Use 临时改模型绕过。
+- 探测记录在确认后被修改，或画布 `provider/workspace/board`、生成源 `id/web_url/submit` 变化，旧确认会失效。
+- 画布 `generation_submit=mcp` 且没有外部生成源时，网页端独有模型会被阻断。启用 `generation_source.submit=computer-use` 后，它与主画布内置模型一起进入同一份渠道清单。
+- 生成源模型不会强写进 Toonflow 节点的 `providerId/modelId`；节点只承载提示词、比例、分辨率和参考，结果由 Computer Use 生成后回灌。
 - 探测确认不写 `channel_status`，不替代路线/模型选择。用户仍需用 `plan_channels.mjs --from-user` 正式选路线和模型。
 
 ## 可用状态
@@ -198,7 +203,7 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 | `toonflow_bridge.mjs` | 同上（只读对账模式除外）；`--allow-paid` 前自动跑 `preflight_paid.mjs`，可用 `--skip-preflight` 跳过 | 退出码 2 |
 | `auto_film.mjs` | 同上 | 退出码 2 |
 
-换模型、换路线、换 `segment_link_mode` 或改单镜上限，`digest` 变；手改任何镜头，`storyboard_digest` 变。两种情况都必须重跑 `plan_shot_prompts.mjs`，审计通过后自动重盖；`seal_storyboard.mjs --force` 只用于单独重盖，且必须有同渠道、同镜头内容的审计报告。分镜文件早于 `channels.checked_at` 时，必须加 `--confirm-reviewed "<复审说明>"`，否则拒绝盖章。
+换模型、换路线、换 `segment_link_mode`、改单镜上限，或把同一模型从画布内置通道换成外部生成源（`model_routes` 里的提交方式或来源变化），`digest` 变；手改任何镜头，`storyboard_digest` 变。两种情况都必须重跑 `plan_shot_prompts.mjs`，审计通过后自动重盖；`seal_storyboard.mjs --force` 只用于单独重盖，且必须有同渠道、同镜头内容的审计报告。分镜文件早于 `channels.checked_at` 时，必须加 `--confirm-reviewed "<复审说明>"`，否则拒绝盖章。
 
 ### `00_producer/channel-plan.json`
 

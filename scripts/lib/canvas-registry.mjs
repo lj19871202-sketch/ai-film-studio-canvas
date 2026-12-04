@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   canvasConfigOf,
+  generationSourceOf,
+  inspectPublicWebUrl,
   plaintextCredentialPaths,
   readProviderProfiles,
   sanitizeMcpConfig,
@@ -31,7 +33,11 @@ export function readRegistry() {
   return {
     version: 1,
     canvases: Array.isArray(registry.canvases) ? registry.canvases : [],
+    generation_sources: Array.isArray(registry.generation_sources)
+      ? registry.generation_sources
+      : [],
     selection: registry.selection || null,
+    generation_source_selection: registry.generation_source_selection || null,
   };
 }
 
@@ -61,17 +67,44 @@ function profileLabel(provider) {
   return profile?.label || provider;
 }
 
+export function sanitizeCanvasWebConfig(entry = {}) {
+  const web = inspectPublicWebUrl(entry.web_url, "web_url");
+  const warnings = [...web.problems];
+  const modelProbeUrls = {};
+  for (const media of ["image", "video"]) {
+    const raw = entry.model_probe_urls?.[media];
+    if (!raw) continue;
+    const checked = inspectPublicWebUrl(raw, `model_probe_urls.${media}`);
+    warnings.push(...checked.problems);
+    if (checked.url) modelProbeUrls[media] = checked.url;
+  }
+  return {
+    web_url: web.url,
+    model_probe_urls: modelProbeUrls,
+    warnings: [...new Set(warnings)],
+  };
+}
+
 export function listCandidates() {
   const registry = readRegistry();
   const byId = new Map(registry.canvases.map((item) => [item.id, item]));
   if (!byId.has(BUILTIN_ID)) byId.set(BUILTIN_ID, builtinCandidate());
   const candidates = [...byId.values()].map((item, index) => {
     const { mcp, removed } = sanitizeMcpConfig(item.mcp || {});
+    const rest = { ...item };
+    delete rest.web_url;
+    delete rest.model_probe_urls;
+    const web = sanitizeCanvasWebConfig(item);
     return {
-      ...item,
+      ...rest,
       label: item.label || profileLabel(item.provider),
       mcp,
+      ...(web.web_url ? { web_url: web.web_url } : {}),
+      ...(Object.keys(web.model_probe_urls).length
+        ? { model_probe_urls: web.model_probe_urls }
+        : {}),
       ...(removed.length ? { credential_warnings: removed } : {}),
+      ...(web.warnings.length ? { web_url_warnings: web.warnings } : {}),
       index: index + 1,
       last_used_at: item.last_used_at || null,
       use_count: Number(item.use_count || 0),
@@ -90,11 +123,153 @@ export function listCandidates() {
   return { registry, candidates };
 }
 
+export function listGenerationSources() {
+  const registry = readRegistry();
+  const sources = registry.generation_sources
+    .map((item, index) => {
+      const { mcp, removed } = sanitizeMcpConfig(item.mcp || {});
+      const rest = { ...item };
+      delete rest.web_url;
+      delete rest.model_probe_urls;
+      delete rest.mcp;
+      const web = sanitizeCanvasWebConfig(item);
+      return {
+        ...rest,
+        mcp,
+        ...(web.web_url ? { web_url: web.web_url } : {}),
+        ...(Object.keys(web.model_probe_urls).length
+          ? { model_probe_urls: web.model_probe_urls }
+          : {}),
+        ...(removed.length ? { credential_warnings: removed } : {}),
+        ...(web.warnings.length ? { web_url_warnings: web.warnings } : {}),
+        index: index + 1,
+        last_used_at: item.last_used_at || null,
+        use_count: Number(item.use_count || 0),
+      };
+    })
+    .sort((left, right) => {
+      const leftTime = left.last_used_at ? Date.parse(left.last_used_at) : 0;
+      const rightTime = right.last_used_at ? Date.parse(right.last_used_at) : 0;
+      if (leftTime !== rightTime) return rightTime - leftTime;
+      return String(left.label || left.id).localeCompare(String(right.label || right.id), "zh-CN");
+    });
+  sources.forEach((item, index) => {
+    item.index = index + 1;
+    item.menu_id = `S${index + 1}`;
+  });
+  return sources;
+}
+
+export function addGenerationSource(entry = {}) {
+  const registry = readRegistry();
+  const id = String(entry.id || "").trim();
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(id)) {
+    throw new Error("生成源 ID 只能包含字母、数字、点、下划线和短横线。");
+  }
+  const web = sanitizeCanvasWebConfig(entry);
+  if (web.warnings.length) throw new Error(web.warnings.join("\n"));
+  if (!web.web_url) {
+    throw new Error("生成源必须提供 --web-url，供 Computer Use 打开模型网页端。");
+  }
+  const next = {
+    id,
+    label: String(entry.label || id).trim(),
+    provider: String(entry.provider || id).trim(),
+    role: "generation-source",
+    server: String(entry.mcp?.server || entry.server || "").trim() || null,
+    mcp: sanitizeMcpConfig(entry.mcp || {}).mcp,
+    web_url: web.web_url,
+    ...(Object.keys(web.model_probe_urls).length
+      ? { model_probe_urls: web.model_probe_urls }
+      : {}),
+    generation_submit: "computer-use",
+    ...(entry.contract_role ? { contract_role: String(entry.contract_role) } : {}),
+    created_at: entry.created_at || new Date().toISOString(),
+    last_used_at: entry.last_used_at || null,
+    use_count: Number(entry.use_count || 0),
+  };
+  const index = registry.generation_sources.findIndex((item) => item.id === id);
+  if (index >= 0) registry.generation_sources[index] = next;
+  else registry.generation_sources.push(next);
+  writeRegistry(registry);
+  return next;
+}
+
+export function selectGenerationSource(idOrIndex = "none") {
+  const registry = readRegistry();
+  const key = String(idOrIndex || "none").trim();
+  if (["none", "off", "0", "-"].includes(key.toLowerCase())) {
+    registry.generation_source_selection = null;
+    writeRegistry(registry);
+    return null;
+  }
+  const sources = listGenerationSources();
+  const byMenu = sources.find(
+    (item) => item.menu_id.toLowerCase() === key.toLowerCase(),
+  );
+  const byIndex = /^\d+$/.test(key)
+    ? sources.find((item) => item.index === Number(key))
+    : null;
+  const selected = byMenu || byIndex || sources.find((item) => item.id === key);
+  if (!selected) {
+    throw new Error(`找不到生成源：${key}。先运行 canvas_registry.mjs --menu 查看候选。`);
+  }
+  if (!selected.web_url) {
+    throw new Error(
+      `生成源 ${selected.id} 没有有效网页端地址${selected.web_url_warnings?.length ? `：${selected.web_url_warnings.join("；")}` : "。"}`,
+    );
+  }
+  const now = new Date().toISOString();
+  const entry = {
+    ...selected,
+    last_used_at: now,
+    use_count: Number(selected.use_count || 0) + 1,
+  };
+  delete entry.index;
+  delete entry.menu_id;
+  delete entry.credential_warnings;
+  delete entry.web_url_warnings;
+  const index = registry.generation_sources.findIndex((item) => item.id === entry.id);
+  if (index >= 0) registry.generation_sources[index] = entry;
+  else registry.generation_sources.push(entry);
+  registry.generation_source_selection = { id: entry.id, selected_at: now };
+  writeRegistry(registry);
+  return entry;
+}
+
+export function currentGenerationSource() {
+  const registry = readRegistry();
+  if (!registry.generation_source_selection?.id) return null;
+  const item = registry.generation_sources.find(
+    (source) => source.id === registry.generation_source_selection.id,
+  );
+  if (!item) return null;
+  const { mcp, removed } = sanitizeMcpConfig(item.mcp || {});
+  const rest = { ...item };
+  delete rest.web_url;
+  delete rest.model_probe_urls;
+  const web = sanitizeCanvasWebConfig(item);
+  return {
+    ...rest,
+    mcp,
+    ...(web.web_url ? { web_url: web.web_url } : {}),
+    ...(Object.keys(web.model_probe_urls).length
+      ? { model_probe_urls: web.model_probe_urls }
+      : {}),
+    ...(removed.length ? { credential_warnings: removed } : {}),
+    ...(web.warnings.length ? { web_url_warnings: web.warnings } : {}),
+  };
+}
+
 export function addCanvas(entry) {
   const registry = readRegistry();
   const id = String(entry.id || "").trim();
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(id)) {
     throw new Error("画布 ID 只能包含字母、数字、点、下划线和短横线。");
+  }
+  const web = sanitizeCanvasWebConfig(entry);
+  if (web.warnings.length) {
+    throw new Error(web.warnings.join("\n"));
   }
   const next = {
     id,
@@ -103,6 +278,10 @@ export function addCanvas(entry) {
     workspace: String(entry.workspace || "toonflow").trim(),
     board: String(entry.board || "ai-film-studio-canvas").trim(),
     mcp: sanitizeMcpConfig(entry.mcp || {}).mcp,
+    ...(web.web_url ? { web_url: web.web_url } : {}),
+    ...(Object.keys(web.model_probe_urls).length
+      ? { model_probe_urls: web.model_probe_urls }
+      : {}),
     ...(entry.generation_submit ? { generation_submit: String(entry.generation_submit) } : {}),
     ...(entry.role ? { role: String(entry.role) } : {}),
     created_at: entry.created_at || new Date().toISOString(),
@@ -131,6 +310,7 @@ export function selectCanvas(idOrIndex) {
   delete entry.index;
   delete entry.builtin;
   delete entry.credential_warnings;
+  delete entry.web_url_warnings;
   const index = registry.canvases.findIndex((item) => item.id === entry.id);
   if (index >= 0) registry.canvases[index] = entry;
   else registry.canvases.push(entry);
@@ -146,10 +326,19 @@ export function currentSelection() {
   const item = registry.canvases.find((canvas) => canvas.id === registry.selection.id);
   if (!item) return null;
   const { mcp, removed } = sanitizeMcpConfig(item.mcp || {});
+  const rest = { ...item };
+  delete rest.web_url;
+  delete rest.model_probe_urls;
+  const web = sanitizeCanvasWebConfig(item);
   return {
-    ...item,
+    ...rest,
     mcp,
+    ...(web.web_url ? { web_url: web.web_url } : {}),
+    ...(Object.keys(web.model_probe_urls).length
+      ? { model_probe_urls: web.model_probe_urls }
+      : {}),
     ...(removed.length ? { credential_warnings: removed } : {}),
+    ...(web.warnings.length ? { web_url_warnings: web.warnings } : {}),
   };
 }
 
@@ -218,12 +407,46 @@ export function canvasSelectionProblems(project) {
   if (!record.applied_at && !record.selected_at) {
     problems.push("画布选择留痕缺少 selected_at/applied_at，无法证明本次加载已选择画布。重新执行 --apply。");
   }
+  const recordedSource = record.generation_source?.id
+    ? String(record.generation_source.id).trim()
+    : "";
+  const currentSource = generationSourceOf(project);
+  const currentSourceId = currentSource.enabled ? currentSource.id : "";
+  if (recordedSource !== currentSourceId) {
+    problems.push(
+      `画布选择留痕与当前生成源不一致：记录=${recordedSource || "(空)"}，项目=${currentSourceId || "(空)"}。重新执行 --apply。`,
+    );
+  }
+  const recordedSourceWeb = String(record.generation_source?.web_url || "").trim();
+  const currentSourceWeb = currentSource.enabled
+    ? String(currentSource.webUrl || "").trim()
+    : "";
+  if (recordedSourceWeb !== currentSourceWeb) {
+    problems.push(
+      `画布选择留痕与当前生成源网页端不一致：记录=${recordedSourceWeb || "(空)"}，项目=${currentSourceWeb || "(空)"}。重新执行 --apply。`,
+    );
+  }
+  const recordedSourceSubmit = String(record.generation_source?.submit || "").trim();
+  const currentSourceSubmit = currentSource.enabled
+    ? String(currentSource.submit || "").trim()
+    : "";
+  if (recordedSourceSubmit !== currentSourceSubmit) {
+    problems.push(
+      `画布选择留痕与当前生成源提交方式不一致：记录=${recordedSourceSubmit || "(空)"}，项目=${currentSourceSubmit || "(空)"}。重新执行 --apply。`,
+    );
+  }
   return problems;
 }
 
 export function applySelection(project, { force = false } = {}) {
   const selection = currentSelection();
   if (!selection) throw new Error("还没有选择画布。先运行 canvas_registry.mjs --menu 并选择或添加画布。");
+  const generationSource = currentGenerationSource();
+  if (generationSource && !generationSource.web_url) {
+    throw new Error(
+      `生成源 ${generationSource.id} 缺少有效网页端地址；Computer Use 无法导航。重新登记时提供 --web-url。`,
+    );
+  }
   const { mcp: safeMcp, removed } = sanitizeMcpConfig(selection.mcp || {});
   const credentialWarnings = [...new Set([...(selection.credential_warnings || []), ...removed])];
   const file = path.join(project, "00_producer/project.json");
@@ -255,16 +478,44 @@ export function applySelection(project, { force = false } = {}) {
       );
     }
   }
+  const nextCanvas = {
+    ...(config.canvas || {}),
+    provider: selection.provider,
+    workspace: selection.workspace,
+    board: selection.board,
+    generation_submit: selection.generation_submit || current.generationSubmit || "mcp",
+    ...(Object.keys(safeMcp).length ? { mcp: safeMcp } : {}),
+  };
+  if (selection.web_url) nextCanvas.web_url = selection.web_url;
+  else delete nextCanvas.web_url;
+  if (Object.keys(selection.model_probe_urls || {}).length) {
+    nextCanvas.model_probe_urls = selection.model_probe_urls;
+  } else {
+    delete nextCanvas.model_probe_urls;
+  }
   const next = {
     ...config,
-    canvas: {
-      ...(config.canvas || {}),
-      provider: selection.provider,
-      workspace: selection.workspace,
-      board: selection.board,
-      generation_submit: selection.generation_submit || current.generationSubmit || "mcp",
-      ...(Object.keys(safeMcp).length ? { mcp: safeMcp } : {}),
-    },
+    canvas: nextCanvas,
+    ...(generationSource
+      ? {
+          generation_source: {
+            id: generationSource.id,
+            provider: generationSource.provider,
+            label: generationSource.label,
+            server: generationSource.server || null,
+            mcp:
+              generationSource.mcp && Object.keys(generationSource.mcp).length
+                ? generationSource.mcp
+                : null,
+            web_url: generationSource.web_url,
+            ...(generationSource.model_probe_urls
+              ? { model_probe_urls: generationSource.model_probe_urls }
+              : {}),
+            submit: "computer-use",
+            contract_role: generationSource.contract_role || null,
+          },
+        }
+      : { generation_source: null }),
     toonflow: {
       ...(config.toonflow || {}),
       workspace: selection.workspace,
@@ -276,6 +527,18 @@ export function applySelection(project, { force = false } = {}) {
   const record = {
     ...selection,
     mcp: safeMcp,
+    ...(generationSource
+      ? {
+          generation_source: {
+            id: generationSource.id,
+            provider: generationSource.provider,
+            label: generationSource.label,
+            server: generationSource.server || null,
+            web_url: generationSource.web_url,
+            submit: "computer-use",
+          },
+        }
+      : {}),
     source: "registry-apply",
     applied_at: new Date().toISOString(),
     ...(credentialWarnings.length ? { credential_warnings: credentialWarnings } : {}),

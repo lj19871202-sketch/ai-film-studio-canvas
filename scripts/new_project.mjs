@@ -7,7 +7,7 @@ import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { channelConfirmed } from "./lib/channel-gate.mjs";
 import { normalizeStoryboardRules } from "./lib/storyboard-rules.mjs";
 import { writeAutoProfile } from "./lib/auto-profile.mjs";
-import { currentSelection } from "./lib/canvas-registry.mjs";
+import { currentGenerationSource, currentSelection } from "./lib/canvas-registry.mjs";
 import {
   formatPlatformProfiles,
   resolvePlatformProfile,
@@ -49,6 +49,7 @@ const existingProject = fs.existsSync(projectFile)
   : null;
 const title = String(args.title || existingProject?.title || path.basename(root));
 const registeredCanvas = args["canvas-from-registry"] ? currentSelection() : null;
+const registeredSource = args["canvas-from-registry"] ? currentGenerationSource() : null;
 if (args["canvas-from-registry"] && !registeredCanvas) {
   console.error("registry 中还没有画布选择。先运行 canvas_registry.mjs --menu 并选择或添加画布。");
   process.exit(1);
@@ -77,6 +78,34 @@ const canvasExplicit =
   args["canvas-provider"] !== undefined ||
   args["canvas-workspace"] !== undefined ||
   args["canvas-board"] !== undefined;
+const canvasWebUrl = registeredCanvas
+  ? registeredCanvas.web_url || ""
+  : canvasExplicit
+    ? ""
+    : existingProject?.canvas?.web_url || "";
+const canvasModelProbeUrls = registeredCanvas
+  ? registeredCanvas.model_probe_urls || {}
+  : canvasExplicit
+    ? {}
+    : existingProject?.canvas?.model_probe_urls || {};
+const generationSource = registeredSource
+  ? {
+      id: registeredSource.id,
+      provider: registeredSource.provider,
+      label: registeredSource.label,
+      server: registeredSource.server || null,
+      mcp:
+        registeredSource.mcp && Object.keys(registeredSource.mcp).length
+          ? registeredSource.mcp
+          : null,
+      web_url: registeredSource.web_url,
+      ...(registeredSource.model_probe_urls
+        ? { model_probe_urls: registeredSource.model_probe_urls }
+        : {}),
+      submit: "computer-use",
+      contract_role: registeredSource.contract_role || null,
+    }
+  : existingProject?.generation_source || null;
 const rawFps = args.fps ?? existingProject?.fps ?? 30;
 const fps = Number(rawFps);
 if (!Number.isFinite(fps) || fps < 12 || fps > 120) {
@@ -632,8 +661,13 @@ const project = {
     board: canvasBoard,
     generation_submit: canvasGeneration,
     ...(canvasMcp ? { mcp: canvasMcp } : {}),
+    ...(canvasWebUrl ? { web_url: canvasWebUrl } : {}),
+    ...(Object.keys(canvasModelProbeUrls).length
+      ? { model_probe_urls: canvasModelProbeUrls }
+      : {}),
   },
   model_source: null,
+  generation_source: generationSource,
   toonflow: {
     workspace: canvasWorkspace,
     canvas: canvasBoard,
@@ -721,6 +755,8 @@ if (brief || assumeAll || hasCliInput) {
     ...previous,
     ...project,
     canvas: previous.canvas || project.canvas,
+    generation_source:
+      previous.generation_source ?? project.generation_source,
     toonflow: previous.toonflow || project.toonflow,
     channels: previous.channels || project.channels,
     production_profile:
@@ -750,6 +786,22 @@ if (registeredCanvas || canvasExplicit || !fs.existsSync(selectionFile)) {
     board: canvasBoard,
     generation_submit: canvasGeneration,
     ...(canvasMcp ? { mcp: canvasMcp } : {}),
+    ...(canvasWebUrl ? { web_url: canvasWebUrl } : {}),
+    ...(Object.keys(canvasModelProbeUrls).length
+      ? { model_probe_urls: canvasModelProbeUrls }
+      : {}),
+    ...(generationSource
+      ? {
+          generation_source: {
+            id: generationSource.id,
+            provider: generationSource.provider,
+            label: generationSource.label,
+            server: generationSource.server || null,
+            web_url: generationSource.web_url,
+            submit: "computer-use",
+          },
+        }
+      : {}),
     source: registeredCanvas ? "registry" : canvasExplicit ? "explicit" : "default",
     selected_at: now,
     applied_at: now,

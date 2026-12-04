@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { canvasConfigOf } from "./canvas-provider.mjs";
+import {
+  canvasConfigOf,
+  generationSourceOf,
+  inspectPublicWebUrl,
+} from "./canvas-provider.mjs";
 
 export const PROBE_MEDIA = ["image", "video"];
 export const PROBE_FILE = "00_producer/cu-model-probe.json";
@@ -88,17 +92,147 @@ function durationResolutionOf(value) {
 
 function canvasContextOf(project) {
   const canvas = canvasConfigOf(project);
+  const source = generationSourceOf(project);
   return {
     provider: canvas.provider,
     workspace: canvas.workspace,
     board: canvas.board,
     generation_submit: canvas.generationSubmit,
+    generation_source: source.enabled
+      ? {
+          id: source.id,
+          provider: source.provider,
+          web_url: source.webUrl || null,
+          submit: source.submit,
+        }
+      : null,
   };
 }
 
 function canvasDigestOf(project) {
-  const { provider, workspace, board } = canvasContextOf(project);
-  return digest({ provider, workspace, board });
+  const context = canvasContextOf(project);
+  return digest({
+    provider: context.provider,
+    workspace: context.workspace,
+    board: context.board,
+    generation_source: context.generation_source
+      ? {
+          id: context.generation_source.id,
+          provider: context.generation_source.provider,
+          web_url: context.generation_source.web_url,
+          submit: context.generation_source.submit,
+        }
+      : null,
+  });
+}
+
+function sameEndpoint(left, right) {
+  try {
+    const a = new URL(left);
+    const b = new URL(right);
+    return (
+      a.protocol === b.protocol &&
+      a.host === b.host &&
+      a.pathname.replace(/\/+$/, "") === b.pathname.replace(/\/+$/, "")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 返回给人打开的网页端地址，以及当前媒体类型对应的模型选择页。
+ * 这不是 MCP 端点；调用方应先把它发给用户或用 CU 打开，再开始观察。
+ */
+export function probeLinksOf(project, media = "both") {
+  const mediaList = media === "both" ? PROBE_MEDIA : [media];
+  if (!mediaList.every((item) => PROBE_MEDIA.includes(item))) {
+    throw new Error("探测链接的 media 只能是 image / video / both。");
+  }
+  const canvas = canvasConfigOf(project);
+  const source = generationSourceOf(project);
+  const canvasWeb = inspectPublicWebUrl(canvas.webUrl, "canvas.web_url");
+  const problems = [...canvasWeb.problems];
+  let canvasWebUrl = canvasWeb.url;
+  if (canvasWebUrl && canvas.mcp?.url && sameEndpoint(canvasWebUrl, canvas.mcp.url)) {
+    problems.push(
+      "canvas.web_url 指向了 MCP API 端点；请改成浏览器里可打开的画布网页端地址。",
+    );
+    canvasWebUrl = null;
+  }
+  const sourceWeb = source.enabled
+    ? inspectPublicWebUrl(source.webUrl, "generation_source.web_url")
+    : { url: null, problems: [] };
+  problems.push(...sourceWeb.problems);
+  let sourceWebUrl = sourceWeb.url;
+  if (source.enabled && !sourceWebUrl && !sourceWeb.problems.length) {
+    problems.push(
+      `生成源 ${source.label || source.id} 缺少 web_url；Computer Use 无法打开模型网页端。`,
+    );
+  }
+  if (sourceWebUrl && source.mcp?.url && sameEndpoint(sourceWebUrl, source.mcp.url)) {
+    problems.push(
+      "generation_source.web_url 指向了 MCP API 端点；请改成浏览器里可打开的生成源网页端地址。",
+    );
+    sourceWebUrl = null;
+  }
+  const activeWebUrl = sourceWebUrl || canvasWebUrl;
+  const activeWebSource = sourceWebUrl
+    ? "generation_source.web_url"
+    : canvasWebUrl
+      ? "web_url"
+      : null;
+  const specificOf = (item) => {
+    if (source.enabled && source.modelProbeUrls?.[item]) {
+      return {
+        value: source.modelProbeUrls[item],
+        label: `generation_source.model_probe_urls.${item}`,
+        source: `generation_source.model_probe_urls.${item}`,
+      };
+    }
+    if (canvas.modelProbeUrls?.[item]) {
+      return {
+        value: canvas.modelProbeUrls[item],
+        label: `canvas.model_probe_urls.${item}`,
+        source: `model_probe_urls.${item}`,
+      };
+    }
+    return null;
+  };
+  const links = {};
+  for (const item of mediaList) {
+    const specific = specificOf(item);
+    if (specific) {
+      const checked = inspectPublicWebUrl(specific.value, specific.label);
+      problems.push(...checked.problems);
+      if (checked.url) {
+        links[item] = { url: checked.url, source: specific.source };
+        continue;
+      }
+    }
+    links[item] = {
+      url: activeWebUrl,
+      source: activeWebSource,
+    };
+  }
+  return {
+    web_url: activeWebUrl,
+    web_source: activeWebSource,
+    canvas_web_url: canvasWebUrl,
+    ...(source.enabled
+      ? {
+          generation_source: {
+            id: source.id,
+            provider: source.provider,
+            label: source.label,
+            web_url: sourceWebUrl,
+            submit: source.submit,
+          },
+        }
+      : {}),
+    media: links,
+    problems: [...new Set(problems)],
+  };
 }
 
 export function probeFile(project) {
@@ -381,7 +515,13 @@ export function confirmProbes({
   if (!targets.length) throw new Error("没有待确认的探测记录。");
   const problems = [];
   for (const entry of targets) {
-    const found = probeEntryProblems(project, entry, { requireConfirmed: false });
+    // 用户重新确认时，旧 confirmation 只代表上一次绑定，不能反过来
+    // 阻止这次显式确认；仍要校验身份、模式和截图这些观察证据。
+    const found = probeEntryProblems(
+      project,
+      { ...entry, status: "observed" },
+      { requireConfirmed: false },
+    );
     for (const problem of found) problems.push(`${entry.label || entry.id}：${problem}`);
   }
   if (problems.length) throw new Error(problems.join("\n"));
@@ -458,7 +598,13 @@ export function rawModelFromProbe(entry) {
   };
 }
 
-export function probeModelDecision({ entry, generationSubmit, existingSpecs = [] } = {}) {
+export function probeModelDecision({
+  entry,
+  generationSubmit,
+  computerUse = false,
+  generationSource = null,
+  existingSpecs = [],
+} = {}) {
   const spec = `${entry.provider_id}/${entry.model_id}`;
   if (existingSpecs.includes(spec)) {
     return {
@@ -467,14 +613,22 @@ export function probeModelDecision({ entry, generationSubmit, existingSpecs = []
       reason: "MCP 模型清单已返回同名模型，以 MCP 清单为准。",
     };
   }
-  if (String(generationSubmit || "mcp") !== "computer-use") {
+  const canComputerUse =
+    computerUse === true || String(generationSubmit || "mcp") === "computer-use";
+  if (!canComputerUse) {
     return {
       action: "block",
       spec,
       reason:
         `网页端模型 ${spec} 不在 MCP 模型清单里，当前画布 generation_submit=` +
-        `${generationSubmit || "mcp"}，MCP 无法提交该模型；不能纳入自动生成。`,
+        `${generationSubmit || "mcp"}，也没有启用 Computer Use 生成源；不能纳入自动生成。`,
     };
   }
-  return { action: "add", spec, reason: null };
+  return {
+    action: "add",
+    spec,
+    reason: null,
+    generation_submit: "computer-use",
+    generation_source: generationSource?.id || null,
+  };
 }

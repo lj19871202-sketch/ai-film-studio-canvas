@@ -170,6 +170,10 @@ try {
       provider: "cu-mock",
       workspace: "canvas",
       board: "board",
+      web_url: "https://canvas.example.com/board",
+      model_probe_urls: {
+        video: "https://canvas.example.com/board?panel=models&media=video",
+      },
       generation_submit: "computer-use",
       mcp: { url: `http://127.0.0.1:${port}/mcp` },
     },
@@ -178,6 +182,34 @@ try {
     "project/08_records/cu-model-probe/evidence/video-models.png",
     "video-model-list",
   );
+
+  const env = {
+    ...process.env,
+    AI_FILM_CANVAS_PROVIDERS_FILE: path.join(root, "providers.json"),
+  };
+  const planned = await run(
+    [
+      path.join(scripts, "cu_model_probe.mjs"),
+      "--project",
+      project,
+      "--plan",
+      "--media",
+      "video",
+    ],
+    env,
+  );
+  assert.equal(planned.status, 0, planned.stderr);
+  assert.match(planned.stdout, /画布网页端：https:\/\/canvas\.example\.com\/board/);
+  assert.match(
+    planned.stdout,
+    /视频模型选择页：https:\/\/canvas\.example\.com\/board\?panel=models&media=video/,
+  );
+  const status = await run(
+    [path.join(scripts, "cu_model_probe.mjs"), "--project", project],
+    env,
+  );
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /https:\/\/canvas\.example\.com\/board/);
 
   createProbePlan({ project, media: "video" });
   const entry = recordProbe({
@@ -199,10 +231,6 @@ try {
     note: "用户确认网页显示名对应 web-provider/web-video-1，走 FL2VA，时长 5/10 秒",
   });
 
-  const env = {
-    ...process.env,
-    AI_FILM_CANVAS_PROVIDERS_FILE: path.join(root, "providers.json"),
-  };
   const preflight = await run(
     [path.join(scripts, "plan_channels.mjs"), "--project", project, "--json"],
     env,
@@ -264,6 +292,67 @@ try {
   assert.match(
     blockedPlan.blockers.join("\n"),
     /generation_submit=mcp/,
+  );
+
+  mcpConfig.generation_source = {
+    id: "external-source",
+    label: "外部生成源",
+    provider: "external",
+    web_url: "https://source.example.com",
+    submit: "computer-use",
+  };
+  fs.writeFileSync(
+    path.join(project, "00_producer/project.json"),
+    JSON.stringify(mcpConfig, null, 2),
+  );
+  confirmProbes({
+    project,
+    media: "video",
+    id: entry.id,
+    fromUser: true,
+    note: "用户确认生成源网页端模型与参考上限",
+  });
+  const sourcePlanResult = await run(
+    [path.join(scripts, "plan_channels.mjs"), "--project", project, "--json"],
+    env,
+  );
+  assert.equal(sourcePlanResult.status, 0, sourcePlanResult.stderr);
+  const sourcePlan = jsonOf(sourcePlanResult);
+  const sourceModel = sourcePlan.video.models.find(
+    (item) => item.spec === "web-provider/web-video-1",
+  );
+  assert.ok(sourceModel, "生成源模型应和内置模型一起进入渠道清单");
+  assert.equal(sourceModel.generation_submit, "computer-use");
+  assert.equal(sourceModel.generation_source.id, "external-source");
+  assert.equal(
+    sourcePlan.cu_probe.generation_source.web_url,
+    "https://source.example.com",
+  );
+  const sourceSelected = await run(
+    [
+      path.join(scripts, "plan_channels.mjs"),
+      "--project",
+      project,
+      "--route",
+      "A",
+      "--from-user",
+      "--image-model",
+      "mock-provider/image-1",
+      "--video-model",
+      "web-provider/web-video-1",
+      "--json",
+    ],
+    env,
+  );
+  assert.equal(sourceSelected.status, 0, sourceSelected.stderr);
+  const sourceConfig = JSON.parse(
+    fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(sourceConfig.channels.video_model, "web-provider/web-video-1");
+  assert.equal(sourceConfig.channels.model_routes.video.submit, "computer-use");
+  assert.equal(
+    sourceConfig.channels.model_routes.video.generation_source.id,
+    "external-source",
   );
 
   console.log("cu-model-probe-plan.test.mjs: ok");

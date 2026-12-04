@@ -37,15 +37,17 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 默认画布为 `ai-film-studio-canvas`，默认提供商为 `toonflow`，项目工作区为 `<项目>/toonflow/`。新建时可传 `--canvas-provider`、`--canvas-workspace`、`--canvas-board`。移动技能后无需改脚本；已有影片项目若显式绑定其他画布名，会保留该绑定，不自动覆盖。
 
-每次重新加载技能后先运行 `node scripts/canvas_registry.mjs --menu`，由用户从历史画布中选择或添加新画布。选择写入 `~/.codex/canvas-registry.json`；新建项目可加 `--canvas-from-registry`，已有项目用 `canvas_registry.mjs --apply --project <项目>` 应用。注册表只保存 Codex MCP 服务名；直接连接时才保存 `tokenEnv` 环境变量名，不保存 token 明文。
+每次重新加载技能后先运行 `node scripts/canvas_registry.mjs --menu`，由用户从历史画布中选择或添加新画布。选择写入 `~/.codex/canvas-registry.json`；新建项目可加 `--canvas-from-registry`，已有项目用 `canvas_registry.mjs --apply --project <项目>` 应用。注册表只保存 Codex MCP 服务名；可另存供浏览器打开的 `web_url` / `model_probe_urls`，但不得含凭据。直接连接时才保存 `tokenEnv` 环境变量名，不保存 token 明文。
 
 迁移旧配置时，若注册表或项目里仍有明文 `mcp.token`、`Authorization`、API Key 或同类凭据，脚本会在写入前脱敏并提示；预检的 `canvas-credentials` 检查和画布阶段会直接阻断，直到改为 `mcp.server` 引用 Codex MCP，或直接连接时改用 `mcp.tokenEnv` 并在新环境设置对应环境变量。stdio 画布必须在 `canvas.mcp` 显式写 `"allowCommand": true`，或在 `canvas_registry.mjs --add` 时加 `--allow-stdio-command`；未授权时不会启动本地命令。只接入可信画布，不要把本机 Codex 配置或含凭据的项目目录提交到公开仓库。
 
-只有模型清单、草稿准备和任务查询能力的 MCP 不能当画布。用 `node scripts/model_source.mjs --project <项目> --set-server <Codex MCP 服务名>` 登记为 `model_source`；预检的 `canvas-contract` 会拒绝把这类服务绑定为 canvas。`prepare_creation` 只准备站内草稿，`canvas/assets/frames/videos` 仍要使用完整画布。
+只有模型清单、草稿准备和任务查询能力的 MCP 不能当主画布。仍用 Toonflow 或另一个完整画布承载全链路：有网页生成界面时，用 `node scripts/canvas_registry.mjs --add-source ... --web-url <生成源网页端>` 登记为 Computer Use 生成源；只列模型/准备草稿时，用 `node scripts/model_source.mjs --project <项目> --set-server <Codex MCP 服务名>` 登记为 `model_source`。`canvas/assets/frames/videos` 仍由主画布执行。
 
-画布结构完整但 MCP 不能提交生成时，把 `00_producer/project.json` 的 `canvas.generation_submit` 设为 `"computer-use"`（或登记画布时加 `--generation-submit computer-use`）。此时 `assets/frames/videos` 只配置节点并停在 `awaiting_ui`；必须用 `ui_generation.mjs --begin --allow-paid --from-user` 取得本轮授权，Computer Use 点击后 `--reconcile` 回填，再重跑阶段。迁移到新环境时保留 `00_producer/ui-generation-plan.json` 与 `00_producer/ui-generation-approval.json` 可恢复进度，但换环境后必须重新核对计划与画布节点是否一致。
+画布结构完整但 MCP 不能提交生成时，把 `00_producer/project.json` 的 `canvas.generation_submit` 设为 `"computer-use"`（或登记画布时加 `--generation-submit computer-use`）。外部生成源则写 `generation_source`，其中 `submit` 固定为 `"computer-use"`，主画布仍保持 Toonflow/完整画布。两种模式都会让 `assets/frames/videos` 只配置节点并停在 `awaiting_ui`；必须用 `ui_generation.mjs --begin --allow-paid --from-user` 取得本轮授权，Computer Use 点击后 `--reconcile` 回填，再重跑阶段。
 
-如果使用可选的网页端模型探测，迁移时同时保留 `00_producer/cu-model-probe.json` 和 `08_records/cu-model-probe/evidence/`。换画布 `provider/workspace/board`、替换截图或修改探测字段后旧确认自动失效，必须重新观察、截图并由用户确认；探测确认不写 `channel_status`，换环境后仍要重新选择路线与模型。
+生成源的结果先放 `08_records/generation-source/intake/<source_stem>.<ext>`；`--reconcile` 会复制到预期输出并回灌主画布节点。Toonflow 节点不会写入生成源专属的 provider/model ID。迁移到新环境时保留 `00_producer/ui-generation-plan.json` 与 `00_producer/ui-generation-approval.json` 可恢复进度，但换环境后必须重新核对计划、画布节点和生成源登录态是否一致。
+
+如果使用可选的网页端模型探测，迁移时同时保留 `00_producer/cu-model-probe.json`、`08_records/cu-model-probe/evidence/` 和 `canvas.web_url` / `canvas.model_probe_urls`。网页端地址必须是浏览器可打开的界面，不是 MCP API；新环境需要重新登录画布。换画布 `provider/workspace/board`、替换截图或修改探测字段后旧确认自动失效，必须重新观察、截图并由用户确认；探测确认不写 `channel_status`，换环境后仍要重新选择路线与模型。
 
 新建项目会写 `00_producer/canvas-selection.json`；`canvas_workflow.mjs` 在进入 `canvas` 及后续画布阶段前会硬校验该记录与 `project.json` 的 `provider/workspace/board` 一致。默认值、缺失记录或绑定不一致都会退出 2，旧项目必须先执行一次 `canvas_registry.mjs --apply --project <项目>`。
 

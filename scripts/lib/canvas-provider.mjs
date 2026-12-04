@@ -76,6 +76,48 @@ function redactUrl(value, removed, label) {
   }
 }
 
+/**
+ * 校验用户要打开的网页端地址。它只用于浏览器/CU 导航，不能混入 MCP
+ * 凭据；带 token、API key 或用户名密码的地址一律不返回。
+ */
+export function inspectPublicWebUrl(value, label = "网页端链接") {
+  const raw = String(value ?? "").trim();
+  if (!raw) return { url: null, problems: [] };
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { url: null, problems: [`${label}不是有效的 http/https 地址。`] };
+  }
+  const problems = [];
+  if (!["http:", "https:"].includes(url.protocol)) {
+    problems.push(`${label}只能使用 http/https。`);
+  }
+  if (url.username || url.password) {
+    problems.push(`${label}不能包含用户名或密码。`);
+  }
+  const secretParams = (params, where) => {
+    for (const [key, item] of params) {
+      if (isSecretKey(key) || looksLikeSecretValue(item)) {
+        problems.push(`${label}的 ${where}.${key} 含凭据；请先登录画布，不要把 token 放进 URL。`);
+      }
+    }
+  };
+  secretParams(url.searchParams, "query");
+  const hash = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
+  if (hash && looksLikeSecretValue(hash)) {
+    problems.push(`${label}的 hash 含凭据；请先登录画布，不要把 token 放进 URL。`);
+  }
+  const hashQuery = hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : hash;
+  if (hashQuery.includes("=")) {
+    secretParams(new URLSearchParams(hashQuery), "hash");
+  }
+  if (looksLikeSecretValue(raw)) {
+    problems.push(`${label}疑似包含 API key/token；请改用浏览器登录态。`);
+  }
+  return { url: problems.length ? null : raw, problems: [...new Set(problems)] };
+}
+
 function redactArgs(args, removed) {
   let previousWasSecretFlag = false;
   return args.map((item, index) => {
@@ -183,6 +225,45 @@ export function resolveCanvasProviderName(project) {
   ).trim();
 }
 
+/**
+ * 外部生成源：Toonflow 仍是唯一画布，生成源只提供模型网页端。
+ * MCP 能力不完整时，由 Computer Use 在它的网页端提交，再把结果回灌画布节点。
+ */
+export function generationSourceOf(project) {
+  const config = readProjectJson(project) || {};
+  const raw = config.generation_source || config.canvas?.generation_source || {};
+  const mcp = raw.mcp && typeof raw.mcp === "object" ? raw.mcp : {};
+  const webUrl = String(raw.web_url || raw.webUrl || "").trim();
+  const server = String(raw.server || mcp.server || "").trim();
+  const provider = String(raw.provider || raw.id || server || "").trim();
+  const enabled =
+    raw.enabled !== false && Boolean(provider || server || webUrl || Object.keys(mcp).length);
+  const modelProbeUrls = {
+    ...(raw.model_probe_urls && typeof raw.model_probe_urls === "object"
+      ? raw.model_probe_urls
+      : {}),
+  };
+  return {
+    enabled,
+    id: String(raw.id || provider || "generation-source").trim(),
+    provider,
+    label: String(raw.label || provider || "外部生成源").trim(),
+    server,
+    webUrl,
+    modelProbeUrls,
+    submit: String(raw.submit || raw.generation_submit || "computer-use").trim(),
+    contractRole: String(raw.contract_role || raw.contractRole || "").trim() || null,
+    mcp,
+  };
+}
+
+export function usesComputerUseGeneration(project) {
+  const canvas = canvasConfigOf(project);
+  const source = generationSourceOf(project);
+  return canvas.generationSubmit === "computer-use" ||
+    Boolean(source.enabled && source.submit === "computer-use");
+}
+
 export function canvasConfigOf(project) {
   const config = readProjectJson(project) || {};
   const legacy = config.toonflow || {};
@@ -199,11 +280,23 @@ export function canvasConfigOf(project) {
   };
   const tools = { ...(base.tools || {}), ...(own.tools || {}) };
   const nodeTools = { ...(base.nodeTools || {}), ...(own.nodeTools || {}) };
+  const modelProbeUrls = {
+    ...(base.model_probe_urls || {}),
+    ...(own.model_probe_urls || {}),
+  };
   return {
     provider,
     label: String(base.label || own.label || (provider === "toonflow" ? "Toonflow" : provider)),
     workspace: String(own.workspace || legacy.workspace || base.workspace || DEFAULT_WORKSPACE),
     board: String(own.board || own.canvas || legacy.canvas || base.board || DEFAULT_BOARD),
+    webUrl: String(
+      own.web_url || own.webUrl || base.web_url || base.webUrl || "",
+    ).trim(),
+    modelProbeUrls: Object.fromEntries(
+      Object.entries(modelProbeUrls)
+        .map(([key, value]) => [String(key).trim(), String(value ?? "").trim()])
+        .filter(([key, value]) => key && value),
+    ),
     archived: Array.isArray(own.archived_canvases)
       ? own.archived_canvases.map((item) => String(item).trim()).filter(Boolean)
       : Array.isArray(legacy.archived_canvases)

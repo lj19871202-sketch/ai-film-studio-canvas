@@ -112,12 +112,30 @@ try {
   assert.equal(empty.candidates[0].id, "toonflow-default");
   assert.equal(empty.candidates[0].builtin, true);
 
+  assert.throws(
+    () =>
+      addCanvas({
+        id: "unsafe-web",
+        label: "不安全网页端",
+        provider: "mock",
+        workspace: "canvas",
+        board: "board-unsafe",
+        web_url: "https://canvas.example.com/board?token=should-not-persist",
+      }),
+    /含凭据/,
+  );
+
   addCanvas({
     id: "mock-canvas",
     label: "模拟画布",
     provider: "mock",
     workspace: "canvas",
     board: "board-a",
+    web_url: "https://canvas.example.com/board",
+    model_probe_urls: {
+      image: "https://canvas.example.com/board?panel=models&media=image",
+      video: "https://canvas.example.com/board?panel=models&media=video",
+    },
     mcp: {
       transport: "http",
       url: "http://127.0.0.1:9/mcp?api_key=should-not-persist-url",
@@ -157,6 +175,11 @@ try {
   assert.equal(config.canvas.provider, "mock");
   assert.equal(config.canvas.workspace, "canvas");
   assert.equal(config.canvas.board, "board-a");
+  assert.equal(config.canvas.web_url, "https://canvas.example.com/board");
+  assert.equal(
+    config.canvas.model_probe_urls.video,
+    "https://canvas.example.com/board?panel=models&media=video",
+  );
   assert.equal(config.canvas.mcp.tokenEnv, "MOCK_CANVAS_TOKEN");
   assert.equal(config.canvas.mcp.headers["X-Trace-Id"], "trace-ok");
   assert.equal(config.canvas.mcp.env.SAFE_MODE, "1");
@@ -184,6 +207,7 @@ try {
     provider: "legacy",
     workspace: "canvas",
     board: "board-legacy",
+    web_url: "https://canvas.example.com/legacy?token=legacy-web-secret",
     mcp: {
       transport: "http",
       url: "http://127.0.0.1:9/mcp",
@@ -194,6 +218,9 @@ try {
   });
   legacyRegistry.selection = { id: "legacy-canvas", selected_at: new Date().toISOString() };
   writeRegistry(legacyRegistry);
+  const legacyJson = await runCli(["--json"]);
+  assert.equal(legacyJson.status, 0, legacyJson.stderr);
+  assert.equal(legacyJson.stdout.includes("legacy-web-secret"), false);
   const legacySelection = currentSelection();
   assert.ok(legacySelection.credential_warnings.length >= 3);
   const legacyProject = path.join(root, "legacy-project");
@@ -203,7 +230,12 @@ try {
   const legacyProjectText = fs.readFileSync(path.join(legacyProject, "00_producer/project.json"), "utf8");
   const legacySelectionText = fs.readFileSync(path.join(legacyProject, "00_producer/canvas-selection.json"), "utf8");
   for (const text of [legacyProjectText, legacySelectionText]) {
-    for (const secret of ["legacy-plaintext-token", "legacy-header-secret", "legacy-env-secret"]) {
+    for (const secret of [
+      "legacy-plaintext-token",
+      "legacy-header-secret",
+      "legacy-env-secret",
+      "legacy-web-secret",
+    ]) {
       assert.equal(text.includes(secret), false, `旧版明文凭据不应写入项目：${secret}`);
     }
   }
@@ -229,6 +261,11 @@ try {
   assert.equal(secondConfig.canvas.provider, "mock");
   assert.equal(secondConfig.canvas.workspace, "canvas");
   assert.equal(secondConfig.canvas.board, "board-a");
+  assert.equal(secondConfig.canvas.web_url, "https://canvas.example.com/board");
+  assert.equal(
+    secondConfig.canvas.model_probe_urls.image,
+    "https://canvas.example.com/board?panel=models&media=image",
+  );
   const secondSelection = JSON.parse(fs.readFileSync(path.join(second, "00_producer/canvas-selection.json"), "utf8"));
   assert.equal(secondSelection.source, "registry");
   assert.equal(secondSelection.provider, "mock");
@@ -280,6 +317,10 @@ try {
     "canvas",
     "--board",
     "board-codex",
+    "--web-url",
+    "https://canvas.example.com/codex-board",
+    "--model-probe-urls",
+    '{"video":"https://canvas.example.com/codex-board?panel=models&media=video"}',
     "--codex-server",
     "mock-codex",
     "--generation-submit",
@@ -290,8 +331,93 @@ try {
   assert.equal(codexEntry.mcp.server, "mock-codex");
   assert.equal(codexEntry.role, "canvas");
   assert.equal(codexEntry.generation_submit, "computer-use");
+  assert.equal(codexEntry.web_url, "https://canvas.example.com/codex-board");
+  assert.equal(
+    codexEntry.model_probe_urls.video,
+    "https://canvas.example.com/codex-board?panel=models&media=video",
+  );
   assert.equal(codexEntry.mcp.url, undefined);
   assert.equal(JSON.stringify(codexEntry).includes("test-token"), false);
+
+  const sourceAdded = await runCli([
+    "--add-source",
+    "--id",
+    "external-source",
+    "--label",
+    "外部生成源",
+    "--provider",
+    "external",
+    "--codex-server",
+    "mock-draft",
+    "--web-url",
+    "https://source.example.com/ui",
+    "--model-probe-urls",
+    '{"image":"https://source.example.com/ui?panel=image","video":"https://source.example.com/ui?panel=video"}',
+  ]);
+  assert.equal(sourceAdded.status, 0, `${sourceAdded.stdout}\n${sourceAdded.stderr}`);
+  const sourceEntry = readRegistry().generation_sources.find(
+    (item) => item.id === "external-source",
+  );
+  assert.equal(sourceEntry.role, "generation-source");
+  assert.equal(sourceEntry.contract_role, "draft");
+  assert.equal(sourceEntry.web_url, "https://source.example.com/ui");
+  assert.equal(
+    sourceEntry.model_probe_urls.video,
+    "https://source.example.com/ui?panel=video",
+  );
+  assert.equal(
+    readRegistry().selection.id,
+    "mock-canvas",
+    "添加/选择生成源不能改动画布选择",
+  );
+
+  const sourceSelected = await runCli(["--select-source", "external-source"]);
+  assert.equal(sourceSelected.status, 0, `${sourceSelected.stdout}\n${sourceSelected.stderr}`);
+  const sourceProject = path.join(root, "source-project");
+  fs.mkdirSync(path.join(sourceProject, "00_producer"), { recursive: true });
+  fs.writeFileSync(
+    path.join(sourceProject, "00_producer/project.json"),
+    JSON.stringify({ title: "生成源应用", canvas: { provider: "mock", workspace: "canvas", board: "board-a" } }, null, 2),
+  );
+  const sourceApplied = applySelection(sourceProject, { force: true });
+  assert.equal(sourceApplied.generation_source.id, "external-source");
+  const sourceConfig = JSON.parse(
+    fs.readFileSync(path.join(sourceProject, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(sourceConfig.canvas.provider, "mock");
+  assert.equal(sourceConfig.generation_source.id, "external-source");
+  assert.equal(sourceConfig.generation_source.submit, "computer-use");
+  assert.deepEqual(canvasSelectionProblems(sourceProject), []);
+
+  const noWebSource = await runCli([
+    "--add-source",
+    "--id",
+    "no-web-source",
+    "--label",
+    "缺网页端",
+    "--provider",
+    "external",
+    "--codex-server",
+    "mock-draft",
+  ]);
+  assert.notEqual(noWebSource.status, 0);
+  assert.match(noWebSource.stderr, /--web-url/);
+
+  const unsafeSource = await runCli([
+    "--add-source",
+    "--id",
+    "unsafe-source",
+    "--label",
+    "不安全网页端",
+    "--provider",
+    "external",
+    "--codex-server",
+    "mock-draft",
+    "--web-url",
+    "https://source.example.com/ui?token=should-not-persist",
+  ]);
+  assert.notEqual(unsafeSource.status, 0);
+  assert.match(unsafeSource.stderr, /含凭据/);
 
   const limitedAdded = await runCli([
     "--add",

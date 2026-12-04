@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import {
+  GENERATION_SOURCE_INTAKE,
   beginUiGeneration,
   buildUiPlan,
   markUiTask,
@@ -46,6 +47,12 @@ function printStatus(plan) {
   }
   const count = (status) => (plan.tasks || []).filter((task) => task.status === status).length;
   console.log(`计划阶段：${plan.stage}  画布：${plan.canvas?.provider}/${plan.canvas?.board}`);
+  if (plan.generation_source) {
+    console.log(
+      `生成源：${plan.generation_source.label}（${plan.generation_source.provider}）` +
+        ` 提交=computer-use 网页端=${plan.generation_source.web_url}`,
+    );
+  }
   console.log(`总数 ${(plan.tasks || []).length}；待提交 ${count("pending_ui_submit")}；已提交 ${count("submitted")}；成功 ${count("succeeded")}；失败 ${count("failed")}；已回填 ${count("reconciled")}`);
   for (const task of plan.tasks || []) {
     console.log(`- ${task.id} [${task.status}] ${task.label} → ${task.expected_output}`);
@@ -60,8 +67,20 @@ try {
     if (args.json) console.log(JSON.stringify(plan, null, 2));
     else {
       console.log(`已生成 Computer Use 计划：${plan.tasks.length} 个节点。`);
+      if (plan.generation_source) {
+        console.log(`生成源网页端：${plan.generation_source.web_url}`);
+        console.log(`生成结果保存目录：${GENERATION_SOURCE_INTAKE}/`);
+        console.log(
+          "把生成源网页端的结果下载为 <source_stem>.png/jpg/webp 或 .mp4/.mov/webm；--reconcile 会自动复制并回灌 Toonflow 节点。",
+        );
+      }
       console.log("下一步：核对节点后取得用户付费授权，再运行 --begin --allow-paid --from-user --budget-note \"<额度>\"。");
-      for (const task of plan.tasks) console.log(`- ${task.id} ${task.label} (${task.node_id}) → ${task.expected_output}`);
+      for (const task of plan.tasks) {
+        console.log(
+          `- ${task.id} ${task.label} (${task.node_id}) → ${task.expected_output}` +
+            (task.source_stem ? `；生成源文件 ${GENERATION_SOURCE_INTAKE}/${task.source_stem}.*` : ""),
+        );
+      }
     }
   } else if (args.begin) {
     if (!args["allow-paid"]) throw new Error("--begin 需要 --allow-paid，表示用户已授权本轮界面提交计费。");

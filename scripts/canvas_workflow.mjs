@@ -7,7 +7,7 @@ import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./lib/workflow-state.mjs";
 import { canvasCredentialProblems, canvasSelectionProblems } from "./lib/canvas-registry.mjs";
-import { canvasConfigOf } from "./lib/canvas-provider.mjs";
+import { canvasConfigOf, generationSourceOf, usesComputerUseGeneration } from "./lib/canvas-provider.mjs";
 import { probeCanvasContract } from "./lib/canvas-mcp.mjs";
 import { writeHandoff } from "./lib/handoff.mjs";
 import {
@@ -77,7 +77,8 @@ async function assertCanvasContract(stage) {
   throw Object.assign(
     new Error(
       `当前画布 ${canvasConfig.label || canvasConfig.provider} 不是完整画布（角色：${contract.role}）。` +
-        "有限 MCP 只能作为 model_source 生成草稿或模型清单；请改用完整画布完成 canvas/assets/frames/videos 阶段。",
+        "有限 MCP 不能承载全链路；请改用 Toonflow/完整画布，或用 canvas_registry.mjs --add-source " +
+        "把它登记为 Computer Use 生成源，再由主画布串联。",
     ),
     { code: 2 },
   );
@@ -286,7 +287,8 @@ if (runtime) {
 
 const configFile = "00_producer/project.json";
 const config = readJson(path.join(project, configFile), {});
-const uiGenerationMode = canvasConfigOf(project).generationSubmit === "computer-use";
+const uiGenerationMode = usesComputerUseGeneration(project);
+const externalSource = generationSourceOf(project);
 const paidArgs = args["allow-paid"] ? ["--allow-paid", "--budget-note", String(args["budget-note"] || "用户已确认本批生成")] : [];
 if (paidArgs.length && config.budget?.paid_allowed !== true) {
   console.error("当前项目未授权付费；请先通过 new_project.mjs --brief 确认 budget。");

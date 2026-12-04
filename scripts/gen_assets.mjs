@@ -14,6 +14,11 @@ import {
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
+  generationSourceOf,
+  usesComputerUseGeneration,
+} from "./lib/canvas-provider.mjs";
+import { channelModelOf } from "./lib/channel-model.mjs";
+import {
   channelGate,
   confirmedModelOf,
   storyboardContractProblems,
@@ -120,6 +125,8 @@ function readJson(file, fallback) {
 
 const bible = readJson(bibleFile, {});
 const config = readJson(projectFile, {});
+const generationSource = generationSourceOf(project);
+const computerUseMode = usesComputerUseGeneration(project);
 const assetManifest = readJson(manifestFile, { characters: [], locations: [], props: [] });
 // 路线 C 是实拍混剪：必须在风格/版式检查之前拒绝，
 // 否则会先报“缺 style_ref”，让人误以为补个风格就能生成资产。
@@ -1308,6 +1315,15 @@ for (const [index, task] of pending.entries()) {
     );
     const models = cfg.models || [];
     modelChoice = resolveModel(models, imageModelSpec);
+    if (!modelChoice && generationSource.enabled && computerUseMode) {
+      modelChoice = channelModelOf(project, imageModelSpec, "image");
+      if (modelChoice) {
+        console.log(
+          `图片模型：${modelChoice.providerId} · ${modelChoice.modelId}` +
+            `（生成源 ${generationSource.label}，Computer Use 提交；Toonflow 节点不绑定该外部模型）`,
+        );
+      }
+    }
     if (!modelChoice) {
       console.error(
         `--image-model "${imageModelSpec}" 不在当前可用图片模型里。\n` +
@@ -1336,9 +1352,10 @@ for (const [index, task] of pending.entries()) {
   ).catch(() => null);
   const bound = nodeConfig?.config || {};
   if (
-    modelOverride ||
+    !modelChoice.external_source &&
+    (modelOverride ||
     (bound.providerId && bound.providerId !== modelChoice.providerId) ||
-    (bound.modelId && bound.modelId !== modelChoice.modelId)
+    (bound.modelId && bound.modelId !== modelChoice.modelId))
   ) {
     await client.call("deleteNodes", { nodeIds: [nodeId] }, canvasTarget);
     const created = await client.call(
@@ -1396,8 +1413,12 @@ for (const [index, task] of pending.entries()) {
       nodeId,
       name: "node:setConfig",
       args: {
-        providerId: modelChoice.providerId,
-        modelId: modelChoice.modelId,
+        ...(!modelChoice.external_source
+          ? {
+              providerId: modelChoice.providerId,
+              modelId: modelChoice.modelId,
+            }
+          : {}),
         ...(size ? { size } : {}),
         ratio: pickImageRatio(modelChoice, task.ratio),
       },

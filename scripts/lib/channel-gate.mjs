@@ -140,6 +140,7 @@ export function channelContractOf(config, project = null) {
   // 老项目没有分辨率字段，不能塞一个 null 进摘要：
   // 那会让已封印的分镜全部被判成“渠道变了”。
   const resolution = resolutionOf(config);
+  const externalSources = externalSourceContractOf(channels);
   const payload = {
     route: String(channels.route || "").trim().toUpperCase(),
     segment_link_mode: String(
@@ -159,6 +160,7 @@ export function channelContractOf(config, project = null) {
       image: profile.image || null,
       video: profile.video || null,
     }).digest,
+    ...(externalSources ? { external_sources: externalSources } : {}),
     ...(project ? styleContractOf(project) || {} : {}),
   };
   return {
@@ -169,6 +171,31 @@ export function channelContractOf(config, project = null) {
       .digest("hex")
       .slice(0, 16),
   };
+}
+
+/**
+ * 外部生成源摘要：只收 “提交方式 + 来源身份”。
+ *
+ * 同样的 provider/modelId，从画布内置通道换成网页生成源（Computer Use），
+ * 制作方式已经不同，旧分镜不能继续算定稿。内置通道不写 model_routes，
+ * 或没有 generation_source 时返回 null，老项目摘要保持不变。
+ */
+function externalSourceContractOf(channels = {}) {
+  const routes = channels?.model_routes;
+  if (!routes || typeof routes !== "object") return null;
+  const out = {};
+  for (const slot of ["image", "video", "video_fl2va", "video_ref2va"]) {
+    const route = routes[slot];
+    if (!route || !route.generation_source) continue;
+    const source = route.generation_source;
+    out[slot] = {
+      spec: route.spec || null,
+      submit: route.submit || "computer-use",
+      source: String(source.id || source.provider || source.label || ""),
+      web: String(source.web_url || ""),
+    };
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 /** 老项目没有分辨率字段；新项目才有。两者要能区分。 */
@@ -207,12 +234,15 @@ export function contractDiff(sealed = {}, current = {}) {
     "style_ref",
     "style_choice_digest",
   ];
+  const stable = (value) =>
+    value && typeof value === "object" ? JSON.stringify(value) : String(value ?? "");
   // 只在现有值里出现时才比较分辨率，避免老项目被误报。
   if (sealed.aspect || current.aspect) fields.push("aspect");
   if (sealed.resolution || current.resolution) fields.push("resolution");
+  if (sealed.external_sources || current.external_sources) fields.push("external_sources");
   return fields
-    .filter((field) => String(sealed[field] ?? "") !== String(current[field] ?? ""))
-    .map((field) => `${field}: ${sealed[field] ?? "-"} → ${current[field] ?? "-"}`);
+    .filter((field) => stable(sealed[field]) !== stable(current[field]))
+    .map((field) => `${field}: ${stable(sealed[field]) || "-"} → ${stable(current[field]) || "-"}`);
 }
 
 export function storyboardContractIssues(board, config, project = null) {
