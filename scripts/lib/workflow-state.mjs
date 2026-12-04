@@ -31,7 +31,7 @@ export const WORKFLOW_STAGES = [
   ["videos", "逐镜视频任务", false],
   ["render", "主片渲染与技术质检", false],
   ["review", "七项内容人工验收", true],
-  ["publish", "发布包与衍生交付", false],
+  ["publish", "发布包与衍生交付", true],
 ].map(([id, label, manual], index) => ({ id, label, manual, order: index + 1 }));
 
 const ids = WORKFLOW_STAGES.map((stage) => stage.id);
@@ -290,7 +290,22 @@ export function stageProblems(project, id, { approval = false, approving = false
     });
   }
   if (id === "review") return deliveryUnits(project).flatMap((unit) => contentAcceptanceProblems(project, unit).map((problem) => `${unit.id}：${problem}`));
-  if (id === "publish") return deliveryUnits(project).filter((unit) => !fs.existsSync(file(project, unit.kit))).map((unit) => `${unit.id}：缺少本阶段发布记录 ${unit.kit}。`);
+  if (id === "publish") {
+    return deliveryUnits(project).flatMap((unit) => {
+      const problems = [];
+      if (!fs.existsSync(file(project, unit.kit))) {
+        problems.push(`${unit.id}：缺少本阶段发布记录 ${unit.kit}。`);
+        return problems;
+      }
+      const cover = path.join(path.dirname(unit.kit), "cover.jpg");
+      if (!fs.existsSync(file(project, cover))) {
+        problems.push(
+          `${unit.id}：缺少发布封面 ${cover.replaceAll("\\", "/")}；发布前必须确认封面取帧，不能用“未生成”直接交付。`,
+        );
+      }
+      return problems;
+    });
+  }
   return [`未知阶段 ${id}。`];
 }
 

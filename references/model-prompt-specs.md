@@ -132,7 +132,11 @@ node scripts/prompt_specs.mjs --detect --project "<项目>" --strict
 
 规范目录的 `policy` 可被项目 `00_producer/project.json` 的 `prompt_spec_policy` 覆盖。
 
-- `compatible`（默认）：缺规范时回退能力推导模板并警告；`provisional` 允许使用但提示；
+- `compatible`（默认）：缺规范时回退能力推导模板，但必须在渠道阶段由用户显式接受：
+  `plan_channels.mjs` 把未覆盖/仅 `provisional` 的模型写进
+  `channels.prompt_spec_gaps`，渠道停在 `partial`；用户确认后加
+  `--accept-provisional-specs "<依据>" --from-user` 重跑，才写
+  `channels.prompt_spec_ack` 并升到 `confirmed`。换模型后摘要变化，旧接受记录自动失效。
   `deprecated` 始终阻断。
 - `verified`：缺规范、`provisional` 都阻断；只允许 `verified`。
 - 路线/媒体不匹配在任何策略下都阻断：模型声明只覆盖 `ref2va` 时不能拿它做
@@ -151,6 +155,9 @@ node scripts/prompt_specs.mjs --validate
 node scripts/prompt_specs.mjs --validate --strict
 node scripts/prompt_specs.mjs --check --project "<项目>"
 node scripts/prompt_specs.mjs --check --project "<项目>" --strict
+node scripts/plan_channels.mjs --project "<项目>" --route A --from-user `
+  --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>" `
+  --accept-provisional-specs "<用户接受能力推导写法的依据>"
 ```
 
 `--validate --strict` 只用于发布前把关：它要求目录里每个条目都是 `verified`。

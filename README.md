@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.12.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.13.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-47%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -178,8 +178,9 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `canvas_workflow.mjs --stage <阶段>` | 执行指定阶段，仍校验全部前置 |
 | `canvas_workflow.mjs --approve <阶段> --note <说明>` | 登记人工通过 |
 | `canvas_workflow.mjs --job-status <批次ID>` | 只读后台批次摘要 |
-| `canvas_workflow.mjs --job-resume <批次ID>` | 查询原任务状态后恢复资产批次 |
+| `canvas_workflow.mjs --job-resume <批次ID>` | 查询原任务状态后恢复 `assets / frames / videos` 批次 |
 | `cleanup_canvas.mjs --project <项目>` | 预览画布多余节点，默认只读 |
+| `cleanup_canvas.mjs --policy safe --apply --failed --include-board` | 只删可证明无用的节点；`canvas` 阶段会自动执行 |
 | `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 |
 | `review_media.mjs --project <项目>` | 登记单张看图记录 |
 | `prompt_specs.mjs --check --project <项目>` | 检查已选模型是否有可用提示词规范 |
@@ -189,7 +190,7 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `cu_model_probe.mjs --confirm --media <类型> --from-user --note <说明>` | 确认网页模型身份、线路与参考上限 |
 | `cu_model_probe.mjs --status` | 查看探测计划、待确认和失效原因 |
 
-`cleanup_canvas.mjs` 只有加 `--apply` 才删除；活动批次、状态未知或成功但未落盘的工位不会被自动清理。
+`cleanup_canvas.mjs` 只有加 `--apply` 才删除；活动批次、状态未知或成功但未落盘的工位不会被自动清理。`--policy safe` 只回收撤镜节点、旧创作节点、预检探针、失效看板和失败工位；已落盘工位与共享参考仍留给人工确认。`canvas` 阶段在发布节点前会自动跑一次安全清理，报告写入 `08_records/canvas-cleanup-auto.json`。
 
 ## 模型提示词规范
 
@@ -203,9 +204,14 @@ node scripts/prompt_specs.mjs --check --project "<项目>"
 node scripts/prompt_specs.mjs --validate
 ```
 
-默认 `compatible` 策略允许缺规范时回退能力推导并警告；路线/媒体不匹配在任何策略下
-都阻断，模型规范没覆盖的线路不能靠通用模板兜底。`prompt_spec_policy: "verified"`
-或命令加 `--strict-prompt-specs` 时，缺规范和 `provisional` 也阻断。
+默认 `compatible` 策略允许缺规范时回退能力推导，但必须由用户显式接受：
+`plan_channels.mjs` 会把未覆盖或仅 `provisional` 的模型写入
+`channels.prompt_spec_gaps`，渠道停在 `partial`；用户确认后用
+`--accept-provisional-specs "<依据>" --from-user` 重跑才写
+`channels.prompt_spec_ack` 并升到 `confirmed`。换模型后旧接受记录自动失效。
+路线/媒体不匹配在任何策略下都阻断，模型规范没覆盖的线路不能靠通用模板兜底。
+`prompt_spec_policy: "verified"` 或命令加 `--strict-prompt-specs` 时，
+缺规范和 `provisional` 直接阻断。
 仓库内置条目均为 `provisional` + `capability-derived`，不是厂商文档核验过的私有规范；
 拿到官方文档、模型声明或可复现样例后再升级为 `verified`。详见
 [references/model-prompt-specs.md](references/model-prompt-specs.md)。

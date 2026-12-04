@@ -42,6 +42,7 @@ export function channelGate(project) {
       missing.push("视频模型");
     }
   }
+  missing.push(...promptSpecAckProblems(channels));
   // 路线 B 允许没有图片模型：此时用 make_cards.mjs 出排版信息卡，
   // 不是写实首帧。若把图片模型列为必需，会在下游把这条保底路线锁死。
   return {
@@ -53,6 +54,33 @@ export function channelGate(project) {
     route_selection: routeSelection,
     model_selection: modelSelection,
   };
+}
+
+/**
+ * 提示词规范确认。
+ *
+ * compatible 策略允许没有专属规范的新模型用能力推导模板，但那是“未验证写法”，
+ * 不能由脚本默默放行。plan_channels 会把未覆盖/仅 provisional 的模型写进
+ * channels.prompt_spec_gaps；用户明确接受后才写 prompt_spec_ack。
+ * 换模型导致 gaps 变了，旧确认自动失效。
+ */
+export function promptSpecAckProblems(channels = {}) {
+  const gaps = Array.isArray(channels?.prompt_spec_gaps) ? channels.prompt_spec_gaps : [];
+  if (!gaps.length) return [];
+  const digest = String(channels?.prompt_spec_gaps_digest || "").trim();
+  const ack = channels?.prompt_spec_ack;
+  const source = String(ack?.source || "").trim().toLowerCase();
+  const specs = gaps.map((item) => item?.spec || item?.label || "未知模型").join("、");
+  if (!digest || !ack) {
+    return [`提示词规范确认（${specs} 无专属规范，需用户接受能力推导写法）`];
+  }
+  if (!["user", "assumed"].includes(source) || !String(ack.note || "").trim()) {
+    return [`提示词规范确认（${specs} 的接受说明缺少用户来源或依据）`];
+  }
+  if (String(ack.digest || "") !== digest) {
+    return [`提示词规范确认（所选模型已变化，${specs} 需重新确认）`];
+  }
+  return [];
 }
 
 const SELECTION_SOURCES = new Set(["user", "assumed"]);
@@ -97,6 +125,7 @@ export function channelConfirmed(config = {}) {
   if (!route) return false;
   if (!routeSelectionOf(config)) return false;
   if (route !== "C" && !modelSelectionOf(config)) return false;
+  if (promptSpecAckProblems(config?.channels || {}).length) return false;
   return true;
 }
 

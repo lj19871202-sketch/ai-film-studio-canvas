@@ -193,6 +193,8 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 
 渠道确认不是写进 `project.json` 就结束。分镜定稿时，`plan_shot_prompts.mjs` 会把路线、衔接方式、图片/视频模型与单镜上限算成渠道摘要（`channel_contract.digest`），连同镜头内容摘要（`channel_contract.storyboard_digest`）写进 `04_storyboard/storyboard.json`。这才是“这份分镜按这套模型写的”的证据。
 
+提示词规范也是渠道确认的一部分：`compatible` 策略下若所选模型没有专属规范或只有 `provisional` 规范，`plan_channels.mjs` 会写入 `channels.prompt_spec_gaps`，渠道停在 `partial`。用户明确接受能力推导写法后，用 `--accept-provisional-specs "<依据>" --from-user` 重跑，写入 `channels.prompt_spec_ack` 才升到 `confirmed`；换模型后旧确认自动失效。
+
 闸门链：
 
 | 脚本 | 检查 | 未通过 |

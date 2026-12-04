@@ -11,6 +11,22 @@ export const VIDEO_WORK_NODE = /^S\d{3,} · 视频$/;
 export const SHARED_REFERENCE_NODE = /^共享参考 · .+ · [a-f0-9]{12}$/;
 export const nodeLabel = (node) => String(node?.label || node?.data?.label || "").trim();
 
+/**
+ * 安全自动清理只收“可证明不再被当前流程使用”的节点。
+ * 已落盘工位（settled-work）和共享参考可能仍是后续视频的图源，
+ * 不能自动删，只能由人工确认后显式清理。
+ */
+export const SAFE_CLEANUP_CATEGORIES = new Set([
+  "probe",
+  "retired",
+  "retired-shot",
+  "retired-creation",
+  "stale-board",
+  "failed-work",
+]);
+export const isSafeCleanupCategory = (category) =>
+  SAFE_CLEANUP_CATEGORIES.has(String(category || ""));
+
 export function sharedReferenceLabel(project, id, relativeFile, kind = "") {
   const file = path.resolve(project, relativeFile);
   const sha256 = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");

@@ -4,7 +4,7 @@ import path from "node:path";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { assertNoCanvasSplit, canvasBindingOf, ensureCanvasBinding, resolveCanvasName, resolveWorkspacePath } from "./lib/canvas-binding.mjs";
-import { findRetiredCanvasNodes, findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory } from "./lib/canvas-cleanup.mjs";
+import { findRetiredCanvasNodes, findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, isSafeCleanupCategory } from "./lib/canvas-cleanup.mjs";
 import { isProcessAlive, listJobs } from "./lib/job.mjs";
 
 const args = parseArgs(process.argv.slice(2));
@@ -17,6 +17,9 @@ if (args.help || !args.project) {
   --settled           同时回收已落盘、已登记的临时资产/首帧工位
   --orphan-references 回收任务台账中引用数为零的共享/旧版临时参考节点
   --include-board     同时回收已不在资产清单中的看板节点
+  --policy safe       只删可证明无用的节点（撤镜、旧创作、预检、失效看板、失败工位）；
+                      已落盘工位与共享参考仍需人工确认
+  --ignore-job <ID>   仅允许忽略环境变量 AI_FILM_JOB_ID 对应的当前批次
   --delete-node <IDs> 明确指定额外节点，逗号分隔
   --json              输出结构化预览/清理结果
 
@@ -27,6 +30,16 @@ if (args.help || !args.project) {
 
 const project = path.resolve(String(args.project));
 const apply = Boolean(args.apply);
+const policy = String(args.policy || "").trim().toLowerCase();
+if (policy && policy !== "safe") {
+  console.error(`未知清理策略 ${policy}；目前只支持 safe，或不传策略按原行为预览/清理。`);
+  process.exit(2);
+}
+const ignoreJob = String(args["ignore-job"] || "").trim();
+if (ignoreJob && ignoreJob !== String(process.env.AI_FILM_JOB_ID || "").trim()) {
+  console.error("--ignore-job 只能忽略当前进程环境变量 AI_FILM_JOB_ID 对应的批次。");
+  process.exit(2);
+}
 const readJson = (file, fallback = null) => {
   try { return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch { return fallback; }
 };
@@ -38,7 +51,12 @@ const tasks = readJson(path.join(project, "05_assets/asset-tasks.json"), {}).tas
 const frameTasks = readJson(path.join(project, "05_assets/frame-tasks.json"), {}).tasks || [];
 const hasTaskLedger = ["05_assets/asset-tasks.json", "05_assets/frame-tasks.json"]
   .some((file) => fs.existsSync(path.join(project, file)));
-const activeJobs = listJobs(project, { limit: 100 }).filter((job) => ["queued", "running"].includes(job.status) && isProcessAlive(job.pid));
+const activeJobs = listJobs(project, { limit: 100 }).filter(
+  (job) =>
+    ["queued", "running"].includes(job.status) &&
+    isProcessAlive(job.pid) &&
+    job.batch_id !== ignoreJob,
+);
 if (apply && activeJobs.length) {
   console.error(`不能清理：以下批次仍在运行：${activeJobs.map((job) => job.batch_id).join(", ")}`);
   process.exit(2);
@@ -111,13 +129,15 @@ if (needsLiveStatus) {
     }
   }
 }
-const rows = [...candidates.values()].sort((left, right) => left.label.localeCompare(right.label, "zh-CN"));
 const categoryOf = (node) => node.category || (node.reason === "镜头已撤出当前分镜" ? "retired-shot" : node.reason === "已不在同步清单的创作节点" ? "retired-creation" : "retired");
+const allRows = [...candidates.values()].sort((left, right) => left.label.localeCompare(right.label, "zh-CN"));
+const rows = policy === "safe" ? allRows.filter((node) => isSafeCleanupCategory(categoryOf(node))) : allRows;
 const report = {
   version: 1,
   project,
   canvas: canvasName,
   mode: apply ? "apply" : "preview",
+  ...(policy ? { policy } : {}),
   generated_at: new Date().toISOString(),
   active_jobs: activeJobs.map((job) => job.batch_id),
   inventory: canvasNodeInventory(nodes),
@@ -148,6 +168,11 @@ else {
   console.log(`分类统计：${JSON.stringify(report.inventory.counts)}`);
   for (const node of rows) console.log(`- ${node.label} (${node.id})：${node.reason}`);
   if (!rows.length) console.log("没有匹配的清理候选。");
+  if (policy === "safe" && allRows.length !== rows.length) {
+    console.log(
+      `安全策略跳过 ${allRows.length - rows.length} 个需人工确认的节点（已落盘工位、共享参考等）。`,
+    );
+  }
   if (apply) console.log(`已删除 ${report.deleted.length} 个节点；记录：${path.relative(project, outputReportFile)}`);
   else console.log("确认后加 --apply 执行；已落盘工位加 --settled，零引用参考加 --orphan-references，失败/超时工位加 --failed，失效看板加 --include-board。");
 }

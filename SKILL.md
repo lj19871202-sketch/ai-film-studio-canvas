@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.12.0"
+  version: "1.13.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -164,6 +164,8 @@ Computer Use 只能执行计划内的界面操作：不得代替用户做资产/
 
 路线 A 内部还要**先看模型、再看线路**：`channel-plan.md` 的“视频模型 → 线路 → 渲染器”表会先列出每个视频模型实际可用的 FL2VA / Ref2VA 及对应渲染器。用户先选模型，再从该模型标为“可选”的线路里选衔接方式；标为“不可选”的线路不要展示，也不要传 `--segment-link`。模型规范未覆盖某条线路时直接阻断，不能靠 `compatible` 策略回退通用模板。
 
+提示词规范同样要落到用户确认：`compatible` 策略下，未覆盖或仅 provisional 的模型会把缺口写入 `channels.prompt_spec_gaps`，渠道停在 `partial`；把缺口表交给用户，明确接受能力推导写法后再用 `--accept-provisional-specs "<依据>" --from-user` 重跑，才写 `channels.prompt_spec_ack` 并升到 `confirmed`。换模型后摘要变化，旧接受记录自动失效。严格项目可改用 `--strict-prompt-specs`，缺规范直接阻断。
+
 #### 可选：网页端模型探测（Computer Use）
 
 当模型只出现在画布网页端选择器、`plan_channels.mjs` 的 MCP 清单里看不到时，先做一次可选探测；否则会把真实可用模型误判为不存在。探测不是新的第 14 阶段，也不改变 13 阶段顺序，只作为 `channels` 阶段前的补充证据。
@@ -238,6 +240,10 @@ node $s/plan_channels.mjs --project $p --route A --from-user
 # 第二步：用户选定模型后再写回，状态才升到 confirmed
 node $s/plan_channels.mjs --project $p --route A --from-user `
   --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>"
+# 若 channel-plan.md 列出“待用户接受”的模型，用户确认后再补一次：
+node $s/plan_channels.mjs --project $p --route A --from-user `
+  --image-model "<供应商>/<图片模型>" --video-model "<供应商>/<视频模型>" `
+  --accept-provisional-specs "<用户接受能力推导写法的依据>"
 node $s/pick_style.mjs --project $p
 # 用户选风格后：pick_style.mjs --show <ID> --apply $p --from-user
 # 用户说“你定”才：pick_style.mjs --project $p --assume
@@ -328,7 +334,7 @@ node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
 node $s/canvas_workflow.mjs --project $p --job-resume <批次ID>
 ```
 
-`--detach` 立即返回 `batch_id`，主 turn 可以结束；后台进程继续生成。`--job-status` 只读 `00_producer/jobs/*.summary.json`，不给模型返回完整任务清单。`--job-resume` 先查未完成任务的原节点状态，`timeout` 不等于失败，确认没有有效输出才重提。首帧与视频阶段暂未接入后台恢复，仍按单阶段人工推进。
+`--detach` 立即返回 `batch_id`，主 turn 可以结束；后台进程继续生成。`--job-status` 只读 `00_producer/jobs/*.summary.json`，不给模型返回完整任务清单。`--job-resume` 支持 `assets / frames / videos`：先查未完成任务的原节点状态，`timeout` 不等于失败，确认没有有效输出才重提。恢复会跳过已落盘且未过期的镜头；中断瞬间仍在途的请求没有输出文件，会重新提交，可能产生一次重复计费。
 
 先用 5 张图测一次耗时，再决定并发与批次大小：
 
@@ -369,6 +375,8 @@ node $s/canvas_workflow.mjs --project $p --stage review
 # review_content.mjs 逐项标记后，登记本阶段人工验收。
 node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看片，七项验收与接缝证据已逐项复核"
 node $s/canvas_workflow.mjs --project $p --stage publish
+# 发布包生成后停在 awaiting_approval；核对封面取帧、标题候选与平台清单后再确认。
+node $s/canvas_workflow.mjs --project $p --approve publish --note "已核对封面、标题候选与平台发布清单"
 ```
 
 渲染后继续接缝审计、联系表检查、冷观众四问、静音观看和物理/说话人复核。`auto_film.mjs` 在验收待完成时保留成片并停止发布步骤；按原技能记录验收结论后，重跑 `--deliver` 完成发布包。七项内容验收及接缝证据齐全前不生成发布包与衍生版本。90 秒亮点和预告只从主片已有时间线二次剪辑，不重新生成。
@@ -404,10 +412,11 @@ Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材
 | `canvas_workflow.mjs --check` | 查看 13 阶段、当前下一歩与失效原因 | 只读，不启动画布会话 |
 | `canvas_workflow.mjs --stage <阶段> --detach` | 后台执行单个阶段并立即返回批次 | 写 `00_producer/jobs/` 台账与日志 |
 | `canvas_workflow.mjs --job-status [ID]` | 只读批次进度与异常摘要 | 无 |
-| `canvas_workflow.mjs --job-resume [ID]` | 查原任务状态后恢复资产批次 | 仅重提确认失败的项 |
+| `canvas_workflow.mjs --job-resume [ID]` | 查原任务状态后恢复 `assets / frames / videos` 批次 | 已落盘且未过期的镜头跳过；在途无输出会重提 |
 | `benchmark_assets.mjs --count 5` | 记录 5 张图的提交/等待耗时 | 真实计费，必须显式 `--allow-paid` |
 | `make_review_thumbs.mjs --input <目录>` | 生成 512px 单图缩略图 | 不替代联系表；先登记后查看 |
 | `cleanup_canvas.mjs --project <项目>` | 预览撤镜节点、旧创作节点和预检探针 | 默认只读；`--apply` 才删除，活动批次拒绝清理 |
+| `cleanup_canvas.mjs --policy safe --apply --failed --include-board` | 只删可证明无用的节点（撤镜、旧创作、预检、失效看板、失败工位） | `canvas` 阶段会自动跑一次；已落盘工位与共享参考仍留给人工 |
 | `cleanup_canvas.mjs --failed --include-board` | 预览分类统计、失败/超时工位及失效资产看板 | 先查实时状态；成功输出未落盘核验的节点不自动删除 |
 | `cleanup_canvas.mjs --settled --orphan-references` | 预览已落盘临时工位与零引用参考节点 | 仍须 `--apply` 才删除；使用中的共享引用绝不删除 |
 | `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 | 只读；有风险时退出码 2 |
@@ -443,7 +452,7 @@ Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材
 - 所有节点类型、模型、端口与函数名以实时画布 MCP 清单为准，不能猜参数。
 - `assets/toonflow-plugin/` 是 Toonflow 专用的可选中枢源码，不是默认运行依赖；未完成构建和安装验证前不得宣称已安装或可用。
 - 优化针对通信、重复读取和差量执行，不宣称模型生成速度提升，也不编造性能倍数。
-- 画布清理由 `cleanup_canvas.mjs` 统一预览和执行。只按技能固定标签、同步清单与任务台账识别，不按“看起来没用”删除；默认不改画布。执行前加 `--apply`，失败工位另加 `--failed`，已落盘工位加 `--settled`，零引用参考加 `--orphan-references`，失效看板另加 `--include-board`。清理记录写入 `08_records/canvas-cleanup.json`，不删除本地媒体或人工验收记录。
+- 画布清理由 `cleanup_canvas.mjs` 统一预览和执行。只按技能固定标签、同步清单与任务台账识别，不按“看起来没用”删除；默认不改画布。`canvas` 阶段在发布节点前会自动执行一次 `--policy safe --apply --failed --include-board`，只回收撤镜节点、旧创作节点、预检探针、失效看板和失败工位；已落盘工位、共享参考和成功输出一律保留。需要回收这些节点时才手动加 `--settled` / `--orphan-references` 和 `--apply`。自动清理记录写入 `08_records/canvas-cleanup-auto.json`，不删除本地媒体或人工验收记录。
 - 同一资产的参考节点按“资产 ID＋源文件 SHA-256”共享复用；资产与首帧任务台账记录节点 ID，形成引用计数。生成成功并落盘、免费配置完成、明确失败时，本次临时工位默认回收；共享参考保留到不再被任何任务引用。活动、超时、状态未知或成功但未落盘的工位不自动删除。视频生成节点是正式结果与尾帧接力输入，不按临时工位自动回收。资产/首帧阶段收尾自动写只读分类预览，仍不绕过 `--apply` 扩大删除范围。
 - 安全边界：只接入可信画布。项目配置和选择留痕出现明文 `token`、`Authorization`、API Key 或同类凭据时，预检与画布阶段直接阻断；stdio 画布未显式授权时不会启动本地命令。不要把 `~/.codex/config.toml`、提供商档案或含凭据的项目目录提交到公开仓库。
 

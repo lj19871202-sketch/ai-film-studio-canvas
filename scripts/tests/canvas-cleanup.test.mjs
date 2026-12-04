@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { findRetiredCanvasNodes } from "../lib/canvas-cleanup.mjs";
+import { findRetiredCanvasNodes, isSafeCleanupCategory } from "../lib/canvas-cleanup.mjs";
 
 const nodes = [
   { id: "old-frame", label: "S001 · 首帧" },
@@ -52,5 +52,13 @@ assert.deepEqual(
   }).map((node) => node.id),
   ["manual", "legacy"],
 );
+
+// 安全自动清理只能删可证明无用的节点；已落盘工位与共享参考必须留给人工。
+for (const category of ["retired", "retired-shot", "retired-creation", "stale-board", "failed-work", "probe"]) {
+  assert.equal(isSafeCleanupCategory(category), true, `${category} 应允许安全清理`);
+}
+for (const category of ["settled-work", "orphan-reference", "review-required", "retained-work", "video-work"]) {
+  assert.equal(isSafeCleanupCategory(category), false, `${category} 不能自动删除`);
+}
 
 console.log("canvas-cleanup.test.mjs: ok");

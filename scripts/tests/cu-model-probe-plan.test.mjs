@@ -268,8 +268,40 @@ try {
   const config = JSON.parse(
     fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"),
   );
-  assert.equal(config.channel_status, "confirmed");
+  // 网页模型没有专属提示词规范：先停在 partial，用户接受能力推导后才能确认。
+  assert.equal(config.channel_status, "partial");
   assert.equal(config.channels.video_model, "web-provider/web-video-1");
+  assert.ok(
+    config.channels.prompt_spec_gaps.some(
+      (item) => item.spec === "web-provider/web-video-1",
+    ),
+    "未覆盖规范必须写入 prompt_spec_gaps",
+  );
+
+  const accepted = await run(
+    [
+      path.join(scripts, "plan_channels.mjs"),
+      "--project",
+      project,
+      "--route",
+      "A",
+      "--from-user",
+      "--image-model",
+      "mock-provider/image-1",
+      "--video-model",
+      "web-provider/web-video-1",
+      "--accept-provisional-specs",
+      "用户接受该网页模型先用能力推导模板",
+      "--json",
+    ],
+    env,
+  );
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const acceptedConfig = JSON.parse(
+    fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(acceptedConfig.channel_status, "confirmed");
+  assert.equal(acceptedConfig.channels.prompt_spec_ack.source, "user");
 
   const mcpConfig = JSON.parse(
     fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"),

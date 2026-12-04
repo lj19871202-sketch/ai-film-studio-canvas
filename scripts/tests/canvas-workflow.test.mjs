@@ -18,7 +18,22 @@ const write = (relative, value) => {
 const run = (extra) => spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", root, ...extra], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
 
 assert.equal(WORKFLOW_STAGES.length, 13);
+assert.equal(
+  WORKFLOW_STAGES.find((stage) => stage.id === "publish").manual,
+  true,
+  "发布包必须人工确认封面与标题候选，不能自动通过",
+);
 const workflowSource = fs.readFileSync(path.join(scripts, "canvas_workflow.mjs"), "utf8");
+assert.match(
+  workflowSource,
+  /if \(id === "publish"\)[\s\S]*?problems\.length \? "failed" : "awaiting_approval"/,
+  "发布包生成后必须停在待人工确认",
+);
+assert.match(
+  workflowSource,
+  /"cleanup_canvas\.mjs"[\s\S]*?"--policy", "safe"[\s\S]*?"08_records\/canvas-cleanup-auto\.json"/,
+  "发布节点前必须按安全策略自动回收可证明无用的节点",
+);
 assert.match(workflowSource, /runtime\.run\("make_review_sheets\.mjs", \["--project", project, "--input", "05_assets\/frames", "--out", "05_assets\/review\/ai"\]\)/, "首帧联系表必须收到项目目录与项目相对路径");
 assert.match(workflowSource, /if \(pendingFrames\.length\)[\s\S]*?configuration_pending: true/, "缺首帧时必须停在配置记录，不能制作空联系表或登记待验收");
 assert.match(workflowSource, /const status = frameConfig \? "configured"/, "配置完成但尚未付费不是生成失败");

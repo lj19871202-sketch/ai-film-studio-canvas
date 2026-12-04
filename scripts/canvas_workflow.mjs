@@ -209,13 +209,21 @@ if (args["job-resume"]) {
     console.error(`批次 ${job.batch_id} 已到 ${job.status}，无需恢复；请直接处理验收或下一阶段。`);
     process.exit(2);
   }
-  if (job.stage !== "assets") {
-    console.error("--job-resume 当前只支持 assets；首帧与视频将在下一阶段接入。");
+  if (!["assets", "frames", "videos"].includes(job.stage)) {
+    console.error(
+      `--job-resume 只支持 assets / frames / videos；${job.stage} 请重跑 --stage。`,
+    );
     process.exit(2);
   }
   assertCanvasSelection(job.stage);
   launchJob(job.batch_id, job.stage, { resume: true });
   console.log(`批次 ${job.batch_id} 已恢复。`);
+  if (job.stage !== "assets") {
+    console.log(
+      "恢复会重新核对节点与台账，已落盘且未过期的镜头会跳过，不重复提交；" +
+        "中断瞬间仍在途的请求没有输出文件，会重新提交。",
+    );
+  }
   console.log(`查看状态：node scripts/canvas_workflow.mjs --project "${project}" --job-status ${job.batch_id}`);
   process.exit(0);
 }
@@ -464,6 +472,21 @@ async function execute(id) {
       return;
     }
     if (id === "canvas") {
+      jobPhase("canvas:prune");
+      try {
+        await runtime.run("cleanup_canvas.mjs", [
+          "--project", project,
+          "--policy", "safe",
+          "--apply",
+          "--failed",
+          "--include-board",
+          "--json",
+          "--report-file", "08_records/canvas-cleanup-auto.json",
+          ...(activeJob ? ["--ignore-job", activeJob.batch_id] : []),
+        ]);
+      } catch (error) {
+        console.warn(`画布安全清理失败（不阻断发布，稍后可手动重跑）：${error.message}`);
+      }
       jobPhase("canvas:sync");
       await runtime.openCanvas();
       await runtime.run("sync_canvas.mjs", [
@@ -705,7 +728,12 @@ async function execute(id) {
       await runtime.run("auto_film.mjs", ["--project", project, ...(args["allow-silent"] ? ["--allow-silent"] : [])]);
       await runtime.run("canvas_hub.mjs", ["--project", project, "--sync-delivery"]);
       const problems = stageProblems(project, id);
-      workflow.finish(id, problems.length ? "failed" : "passed", { evidence: "07_delivery/publish-kit.md 与单画布交付节点", ...(problems.length ? { error: problems.join("\n") } : {}) });
+      // 发布包是最后一道人工闸门：标题候选、封面取帧与平台清单必须有人看过，
+      // 不能因为文件已生成就自动通过。
+      workflow.finish(id, problems.length ? "failed" : "awaiting_approval", {
+        evidence: "07_delivery/publish-kit.md、cover.jpg 与单画布交付节点；等待人工确认",
+        ...(problems.length ? { error: problems.join("\n") } : {}),
+      });
       await publishRuntimeNode();
     }
   } catch (error) {

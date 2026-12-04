@@ -189,6 +189,61 @@ try {
   assert.equal(gateB.confirmed, true);
   assert.deepEqual(gateB.missing, []);
 
+  // 12. 未覆盖提示词规范必须由用户显式接受；换模型后旧接受记录失效。
+  const gaps = [{
+    label: "视频模型",
+    spec: "vendor/new-video-1",
+    media: "video",
+    route: "ref2va",
+    code: "prompt-spec-missing",
+    status: null,
+  }];
+  const specBase = {
+    channel_status: "confirmed",
+    channels: {
+      route: "A",
+      image_model: "agnesAi/agnes-image-2.5-flash",
+      video_model: "vendor/new-video-1",
+      route_selection: USER_ROUTE,
+      model_selection: USER_MODEL,
+      prompt_spec_gaps: gaps,
+      prompt_spec_gaps_digest: "gaps-1",
+    },
+  };
+  const unacked = makeProject(specBase);
+  roots.push(unacked);
+  assert.equal(channelConfirmed(specBase), false);
+  assert.equal(channelGate(unacked).confirmed, false);
+  assert.match(channelGate(unacked).missing.join("\n"), /提示词规范确认/);
+
+  const staleAck = makeProject({
+    ...specBase,
+    channels: {
+      ...specBase.channels,
+      prompt_spec_ack: {
+        source: "user",
+        note: "接受能力推导",
+        digest: "gaps-0",
+      },
+    },
+  });
+  roots.push(staleAck);
+  assert.equal(channelGate(staleAck).confirmed, false);
+
+  const acked = makeProject({
+    ...specBase,
+    channels: {
+      ...specBase.channels,
+      prompt_spec_ack: {
+        source: "user",
+        note: "用户接受该模型先用能力推导模板",
+        digest: "gaps-1",
+      },
+    },
+  });
+  roots.push(acked);
+  assert.equal(channelGate(acked).confirmed, true);
+
   console.log("channel-gate.test：全部通过");
 } finally {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });

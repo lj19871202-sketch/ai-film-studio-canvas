@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
@@ -67,6 +68,7 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
   --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
   --provider <id>          只看某个供应商
   --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
+  --accept-provisional-specs "<依据>"  用户接受未覆盖模型的能力推导写法；需配合 --from-user
   --json                   终端只输出 channel-plan.json
 
 若模型只在网页选择器里、MCP 清单没有：先运行 cu_model_probe.mjs --plan，
@@ -97,6 +99,7 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
   --provider <id>          只看某个供应商
   --force                  连接失败时也允许把 B/C 路线写进项目（用于明确保底）
   --strict-prompt-specs    要求所选模型都有 verified 提示词规范；缺规范或 provisional 都阻断
+  --accept-provisional-specs "<依据>"  用户接受未覆盖模型的能力推导写法；需配合 --from-user
   --json                   终端只输出 channel-plan.json
 
 不带选择参数时只做预检并输出选择卡；带 --route 只记录“用户已选路线”，
@@ -916,6 +919,92 @@ if (promptSpecCheck.warnings.length) {
       `运行 node scripts/prompt_specs.mjs --check --project "${project}" 查看。`,
   );
 }
+// compatible 策略不能把“没有专属规范”当成静默兜底：未覆盖或仅 provisional
+// 的模型必须让用户明确接受能力推导写法。接受记录绑定当前 gaps 摘要，
+// 之后换模型会自动失效。
+const promptSpecGaps = promptSpecCheck.warnings
+  .filter((item) =>
+    ["prompt-spec-missing", "prompt-spec-provisional"].includes(item.code),
+  )
+  .map((item) => ({
+    label: item.label,
+    spec: item.spec,
+    media: item.media,
+    route: item.route,
+    code: item.code,
+    status: item.prompt_spec_status || null,
+    message: item.message,
+  }));
+const promptSpecGapsDigest = promptSpecGaps.length
+  ? crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify(
+          promptSpecGaps.map(({ label, spec, media, route, code, status }) => ({
+            label,
+            spec,
+            media,
+            route,
+            code,
+            status,
+          })),
+        ),
+      )
+      .digest("hex")
+      .slice(0, 16)
+  : null;
+const promptSpecAckArg =
+  typeof args["accept-provisional-specs"] === "string"
+    ? String(args["accept-provisional-specs"]).trim()
+    : "";
+const previousPromptSpecAck = config.channels?.prompt_spec_ack || null;
+const promptSpecAck = (() => {
+  if (!promptSpecGapsDigest) return null;
+  if (args["accept-provisional-specs"] === true) {
+    console.error(
+      "拒绝写回提示词规范确认：--accept-provisional-specs 必须带一段接受依据。\n" +
+        "例如：--accept-provisional-specs \"用户接受该模型先用能力推导模板\" --from-user",
+    );
+    process.exit(1);
+  }
+  if (promptSpecAckArg) {
+    const source = proofSource || priorSource(previousPromptSpecAck);
+    if (!source) {
+      console.error(
+        "拒绝写回提示词规范确认：缺少用户来源。\n" +
+          "让用户明确接受后，再加 --from-user（或用户说“你定”时用 --assume）。",
+      );
+      process.exit(1);
+    }
+    return {
+      source,
+      note: promptSpecAckArg,
+      digest: promptSpecGapsDigest,
+      decided_at: now,
+    };
+  }
+  if (
+    previousPromptSpecAck &&
+    String(previousPromptSpecAck.digest || "") === promptSpecGapsDigest &&
+    ["user", "assumed"].includes(
+      String(previousPromptSpecAck.source || "").trim().toLowerCase(),
+    ) &&
+    String(previousPromptSpecAck.note || "").trim()
+  ) {
+    return previousPromptSpecAck;
+  }
+  return null;
+})();
+const promptSpecAckReady = !promptSpecGaps.length || Boolean(promptSpecAck);
+if (promptSpecGaps.length && !promptSpecAck) {
+  const list = promptSpecGaps
+    .map((item) => `${item.spec || item.label}（${item.media}/${item.route}，${item.code === "prompt-spec-provisional" ? "provisional" : "无规范"}）`)
+    .join("；");
+  const message =
+    `提示词规范确认：${list} 没有厂商已验证规范，将使用能力推导写法。` +
+    `用户明确接受后加 --accept-provisional-specs "<依据>" --from-user 重跑。`;
+  if (!blockers.includes(message)) blockers.push(message);
+}
 if (productionProfile) {
   productionProfile.prompt_specs = {
     registry_version: promptSpecCheck.registry_version,
@@ -1054,7 +1143,8 @@ const keepsConfirmed =
   !needsWrite &&
   channelConfirmed(config) &&
   staleChannels.length === 0 &&
-  promptSpecBlocks.length === 0;
+  promptSpecBlocks.length === 0 &&
+  (!Array.isArray(config.channels?.prompt_spec_gaps) || promptSpecAckReady);
 
 const routeSelection = routeArg
   ? {
@@ -1119,7 +1209,8 @@ const fullConfirmed =
   routeGateReady &&
   modelGateReady &&
   staleChannels.length === 0 &&
-  promptSpecBlocks.length === 0;
+  promptSpecBlocks.length === 0 &&
+  promptSpecAckReady;
 const nextChannelStatus =
   keepsConfirmed || fullConfirmed
     ? "confirmed"
@@ -1238,6 +1329,8 @@ const plan = {
   },
   production_profile: productionProfile,
   prompt_specs: promptSpecCheck,
+  prompt_spec_gaps: promptSpecGaps,
+  prompt_spec_ack: promptSpecAck,
   blockers,
 };
 writeJson(planJsonFile, plan);
@@ -1482,7 +1575,27 @@ ${blockers.length ? blockers.map((item) => `- ${item}`).join("\n") : "- 无"}
 - 策略：${promptSpecCheck.policy}（目录版本 v${promptSpecCheck.registry_version}）
 - 阻断：${promptSpecBlocks.length} 条
 - 提醒：${promptSpecCheck.warnings.length} 条
+- 待用户接受：${promptSpecGaps.length ? "有（见下表）" : "无"}
 - 详细检查：\`node scripts/prompt_specs.mjs --check --project "${project}"\`
+${
+  promptSpecGaps.length
+    ? `
+| 模型 | 媒体/线路 | 状态 | 处理 |
+| --- | --- | --- | --- |
+${promptSpecGaps
+  .map(
+    (item) =>
+      `| \`${item.spec || "-"}\` | ${item.media}/${item.route} | ${item.code === "prompt-spec-provisional" ? "provisional" : "无专属规范"} | ${promptSpecAck ? "已接受" : "需用户确认"} |`,
+  )
+  .join("\n")}
+
+这些模型没有厂商已验证规范，会使用能力推导写法。用户明确接受后，用：
+\`node scripts/plan_channels.mjs --project "${project}" --route <A|B> --from-user --accept-provisional-specs "<接受依据>"\`
+
+换模型后会重新计算，旧的接受记录自动失效。
+`
+    : ""
+}
 
 ## 回填命令
 
@@ -1542,6 +1655,13 @@ if (needsWrite) {
     connection_error: connectionError,
     ...(routeSelection ? { route_selection: routeSelection } : {}),
     ...(modelSelection ? { model_selection: modelSelection } : {}),
+    ...(promptSpecGaps.length
+      ? {
+          prompt_spec_gaps: promptSpecGaps,
+          prompt_spec_gaps_digest: promptSpecGapsDigest,
+        }
+      : {}),
+    ...(promptSpecAck ? { prompt_spec_ack: promptSpecAck } : {}),
   };
   writeJson(projectFile, {
     ...config,
@@ -1603,9 +1723,15 @@ if (args.json) {
     if (connectionError) {
       console.log("已记录保底路线，但 Toonflow 未连接；恢复后请重跑预检补模型。");
     } else if (nextChannelStatus !== "confirmed") {
+      const specHint =
+        promptSpecGaps.length && !promptSpecAck
+          ? `\n提示词规范：${promptSpecGaps.map((item) => item.spec || item.label).join("、")} 没有专属规范；` +
+            "用户接受能力推导写法后加 --accept-provisional-specs \"<依据>\" --from-user。"
+          : "";
       console.log(
         "已记录用户来源，但路线或模型还没选全：channel_status 停在 partial，\n" +
-          "写分镜前必须补选模型（图片模型 + 视频模型），让状态变成 confirmed。",
+          "写分镜前必须补选模型（图片模型 + 视频模型），让状态变成 confirmed。" +
+          specHint,
       );
     } else {
       console.log("后续生成可直接复用已确认的图片/视频模型。");
