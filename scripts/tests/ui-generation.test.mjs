@@ -8,6 +8,7 @@ import {
   beginUiGeneration,
   buildUiPlan,
   markUiTask,
+  planDigest,
   readUiPlan,
   reconcileUiGeneration,
   uiApprovalFile,
@@ -66,7 +67,13 @@ const server = http.createServer(async (request, response) => {
     if (name === "getCanvas") result = { canvases: [{ id: "c1", name: "board" }], availableNodeTypes: [] };
     else if (name === "addCanvas") result = { canvasId: "c1" };
     else if (name === "findCanvasNodes") {
-      result = { nodes: [{ id: "n1", label: "资产 · C01 · master", type: "image" }], hasMore: false };
+      result = {
+        nodes: [
+          { id: "n1", label: "资产 · C01 · master", type: "image" },
+          { id: "n2", label: "S001 · 视频", type: "video" },
+        ],
+        hasMore: false,
+      };
     } else if (name === "nodeTools" && args.name === "node:getGenerationStatus") {
       result = { status: "succeeded", outputs: { image: { value: { url: "assets/n1/out.png" } } } };
     } else result = { ok: true };
@@ -269,6 +276,54 @@ try {
     ),
     true,
     "生成源结果必须回灌到主画布节点",
+  );
+
+  fs.mkdirSync(path.join(sourceProject, "06_video"), { recursive: true });
+  const videoLedger = {
+    version: 1,
+    tasks: [{
+      shot_id: "S001",
+      status: "configured",
+      prompt: "English submission prompt",
+      prompt_reference: "中文对照提示词",
+      prompt_language: {
+        policy: "bilingual",
+        mode: "bilingual",
+        submit: "en",
+        reference: "zh",
+      },
+      output_file: null,
+    }],
+  };
+  fs.writeFileSync(
+    path.join(sourceProject, "06_video/video-tasks.json"),
+    JSON.stringify(videoLedger, null, 2),
+  );
+  const videoPlan = await buildUiPlan({
+    project: sourceProject,
+    stage: "videos",
+    skillDir,
+  });
+  assert.equal(videoPlan.tasks[0].prompt, "English submission prompt");
+  assert.equal(videoPlan.tasks[0].prompt_reference, "中文对照提示词");
+  assert.equal(videoPlan.tasks[0].prompt_language.mode, "bilingual");
+  assert.ok(videoPlan.tasks[0].prompt_reference_sha256);
+  const changedVideoPlan = structuredClone(videoPlan);
+  changedVideoPlan.tasks[0].prompt_reference_sha256 = "changed";
+  assert.notEqual(
+    planDigest(changedVideoPlan),
+    videoPlan.plan_sha256,
+    "双语对照变化必须使界面提交计划失效",
+  );
+
+  videoLedger.tasks[0].prompt_reference = undefined;
+  fs.writeFileSync(
+    path.join(sourceProject, "06_video/video-tasks.json"),
+    JSON.stringify(videoLedger, null, 2),
+  );
+  await assert.rejects(
+    () => buildUiPlan({ project: sourceProject, stage: "videos", skillDir }),
+    /缺少 prompt_reference/,
   );
   console.log("ui-generation：计划、授权、证据、回填与资产清单均通过");
 } finally {

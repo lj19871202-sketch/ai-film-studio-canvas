@@ -30,6 +30,8 @@ if (args.help) {
 
 计划文件：00_producer/ui-generation-plan.json
 授权文件：00_producer/ui-generation-approval.json
+双语任务的 submit 版与 review 版分别写入 prompt / prompt_reference；
+Computer Use 只提交 prompt，prompt_reference 用于人工核对，不能只带单语版。
 没有授权时 --mark submitted/succeeded 会被拒绝；submitted/succeeded 必须带项目内截图，失败记录可以先写。`);
   process.exit(0);
 }
@@ -55,7 +57,13 @@ function printStatus(plan) {
   }
   console.log(`总数 ${(plan.tasks || []).length}；待提交 ${count("pending_ui_submit")}；已提交 ${count("submitted")}；成功 ${count("succeeded")}；失败 ${count("failed")}；已回填 ${count("reconciled")}`);
   for (const task of plan.tasks || []) {
-    console.log(`- ${task.id} [${task.status}] ${task.label} → ${task.expected_output}`);
+    const pair =
+      task.prompt_language?.mode === "bilingual"
+        ? `；双语=${task.prompt_reference_sha256 ? "提交版+对照版" : "缺对照版"}`
+        : "";
+    console.log(
+      `- ${task.id} [${task.status}] ${task.label} → ${task.expected_output}${pair}`,
+    );
   }
 }
 
@@ -76,9 +84,14 @@ try {
       }
       console.log("下一步：核对节点后取得用户付费授权，再运行 --begin --allow-paid --from-user --budget-note \"<额度>\"。");
       for (const task of plan.tasks) {
+        const pair =
+          task.prompt_language?.mode === "bilingual"
+            ? `；双语对照 ${task.prompt_reference_sha256 ? "已齐" : "缺失"}`
+            : "";
         console.log(
           `- ${task.id} ${task.label} (${task.node_id}) → ${task.expected_output}` +
-            (task.source_stem ? `；生成源文件 ${GENERATION_SOURCE_INTAKE}/${task.source_stem}.*` : ""),
+            (task.source_stem ? `；生成源文件 ${GENERATION_SOURCE_INTAKE}/${task.source_stem}.*` : "") +
+            pair,
         );
       }
     }

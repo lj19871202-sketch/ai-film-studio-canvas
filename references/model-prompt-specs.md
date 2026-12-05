@@ -13,6 +13,11 @@
 不会按模型名称或厂商名猜测私有规则。`MiniMax`、`Seedance`、`Wan` 等名字本身
 不能证明厂商要求某种提示词格式。
 
+外部生成源的探测记录受命令行字段限制，`prompt_profile` 也可以写成字符串：
+规范目录的完整 `provider/modelId`、规范 `id`，或已实现的渲染器名
+（`minimax-h3-fl2va` / `minimax-h3-ref2va` / `seedance2`）。写成其他字符串会在
+渠道预检中按 `prompt-spec-invalid-declared` 阻断，不会被静默当成空对象。
+
 ## 模型 → 线路 → 渲染器
 
 先按完整 `provider/modelId` 命中模型规范，再按这一镜的路线（`fl2va` / `ref2va`）
@@ -57,6 +62,19 @@
 用户确认后由 Agent 写入精确规范；用户否认时不要登记，也不要套专用模板。
 精确命中规范或模型自带专用渲染器时，视为厂商/目录已声明，不需要
 每次重复确认。
+
+外部生成源从网页端确认到 MiniMax H3 时，可在探测记录里显式声明路线渲染器：
+
+```powershell
+node scripts/cu_model_probe.mjs --project "<项目>" --record --media video `
+  --label "<网页显示名>" --provider-id "<供应商ID>" --model-id "<模型ID>" `
+  --mode "imageReference:9" --limit-image 9 `
+  --prompt-profile minimax-h3-ref2va `
+  --evidence "08_records/cu-model-probe/evidence/video-models.png"
+```
+
+这里的 `--prompt-profile` 必须和用户确认的真实路线一致；FL2VA 用
+`minimax-h3-fl2va`，Ref2VA 用 `minimax-h3-ref2va`。
 
 ```powershell
 node scripts/prompt_specs.mjs --detect --project "<项目>"
@@ -116,7 +134,8 @@ node scripts/prompt_specs.mjs --detect --project "<项目>" --strict
 - `language`：`zh` / `en` / `mixed`，表示模型原生提示词的主语言。适配器不自动翻译正文；
   项目 `channels.prompt_language` 另行决定交付语言（`auto / mixed / zh / en / bilingual`）。
   `en` / `bilingual` 要求分镜提供 `prompt_i18n.en`：MiniMax H3 用结构化字段，Seedance
-  与通用模板用整段 `prompt`。节点只提交模型主语言，另一版写入 `prompt_reference`。
+  与通用模板用整段 `prompt`。节点只提交模型主语言，另一版写入 `prompt_reference`；
+  Computer Use 计划会同时带出 `prompt` 与 `prompt_reference`，缺少对照版直接阻断。
 - `max_chars`：可选。适配器按 Unicode 码点计数，超限直接退出 2，不静默截断。
 - `renderer`：可选。已实现 `seedance2`、`minimax-h3-fl2va`、`minimax-h3-ref2va`。
   声明了渲染器就必须由对应实现生成；通用模板会丢失该模型的字段、标签和素材职责，

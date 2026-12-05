@@ -120,6 +120,25 @@ const registry = {
       status: "provisional",
       source: { type: "skill-default", checked_at: "2026-12-04" },
     },
+    "p/minimax-h3-video": {
+      id: "minimax-h3-renderer-test-v1",
+      style: "reference-slots",
+      media: "video",
+      routes: ["ref2va"],
+      route_styles: {
+        ref2va: {
+          style: "reference-slots",
+          renderer: "minimax-h3-ref2va",
+          max_chars: 7000,
+        },
+      },
+      language: "mixed",
+      max_chars: 7000,
+      negative_mode: "inline",
+      basis: "capability-derived",
+      status: "provisional",
+      source: { type: "skill-default", checked_at: "2026-12-04" },
+    },
     "p/seedance-video": {
       id: "seedance-2-test-v1",
       style: "reference-slots",
@@ -193,6 +212,48 @@ try {
   );
   assert.equal(declared.id, "vendor-override-v1");
   assert.equal(declared.spec_source, "model-declared");
+
+  const stringDeclared = modelPromptProfile(
+    {
+      spec: "external/new-minimax",
+      prompt_profile: "minimax-h3-ref2va",
+    },
+    { media: "video", route: "ref2va" },
+  );
+  assert.equal(stringDeclared.renderer, "minimax-h3-ref2va");
+  assert.equal(stringDeclared.max_chars, 7000);
+  assert.equal(stringDeclared.spec_source, "model-declared");
+
+  const stringRegistryId = modelPromptProfile(
+    {
+      spec: "external/new-minimax",
+      prompt_profile: "minimax-h3-renderer-test-v1",
+    },
+    { media: "video", route: "ref2va" },
+  );
+  assert.equal(stringRegistryId.renderer, "minimax-h3-ref2va");
+  assert.equal(stringRegistryId.spec_source, "registry");
+
+  const invalidDeclared = resolvePromptSpec(
+    {
+      spec: "external/unknown",
+      prompt_profile: "external-video",
+    },
+    { media: "video", route: "ref2va" },
+  );
+  assert.equal(invalidDeclared.source, "invalid-model-declared");
+  const invalidDeclaredProblems = promptSpecProblems(
+    [{
+      model: {
+        spec: "external/unknown",
+        prompt_profile: "external-video",
+      },
+      media: "video",
+      route: "ref2va",
+    }],
+    { policy: "compatible", registry: registry, registryResult: loaded },
+  );
+  assert.equal(invalidDeclaredProblems.blocking[0]?.code, "prompt-spec-invalid-declared");
 
   const compatible = promptSpecProblems(
     [

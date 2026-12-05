@@ -26,6 +26,40 @@ function readJson(file, fallback = null) {
   }
 }
 
+function promptLanguageOf(task) {
+  const value = task?.prompt_language;
+  if (typeof value === "string" && value.trim()) return { mode: value.trim() };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const mode = String(value.mode || "").trim();
+  const submit = String(value.submit || "").trim();
+  const reference = String(value.reference || "").trim();
+  if (!mode && !submit && !reference) return null;
+  return {
+    ...(mode ? { mode } : {}),
+    ...(submit ? { submit } : {}),
+    ...(reference ? { reference } : {}),
+  };
+}
+
+function promptPairOf(task, label) {
+  const prompt = String(task.prompt || "").trim();
+  const promptReference = String(task.prompt_reference || "").trim();
+  const promptLanguage = promptLanguageOf(task);
+  if (promptLanguage?.mode === "bilingual" && !promptReference) {
+    throw new Error(
+      `${label}：台账标记为双语，但缺少 prompt_reference。` +
+        "重新运行 prepare_video_tasks.mjs，检查分镜 prompt_i18n.en 和 channels.prompt_language；不能只提交单语版。",
+    );
+  }
+  return {
+    prompt,
+    promptReference,
+    promptLanguage,
+    promptSha256: prompt ? digest(prompt) : null,
+    promptReferenceSha256: promptReference ? digest(promptReference) : null,
+  };
+}
+
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.tmp`;
@@ -75,6 +109,8 @@ export function planDigest(plan) {
       expected_output: task.expected_output,
       source_stem: task.source_stem || null,
       prompt_sha256: task.prompt_sha256 || null,
+      prompt_reference_sha256: task.prompt_reference_sha256 || null,
+      prompt_language: task.prompt_language || null,
     })),
   });
 }
@@ -86,6 +122,18 @@ export function uiPlanProblems(plan) {
   if (pending.length) problems.push(`还有 ${pending.length} 个节点未完成界面提交/回填：${pending.map((task) => task.label || task.id).join("、")}`);
   const missing = plan.tasks.filter((task) => task.node_id && !task.label);
   if (missing.length) problems.push(`计划中有 ${missing.length} 个节点缺少标签，无法在界面定位。`);
+  const bilingual = plan.tasks.filter(
+    (task) =>
+      task.prompt_language?.mode === "bilingual" &&
+      !task.prompt_reference_sha256,
+  );
+  if (bilingual.length) {
+    problems.push(
+      `计划中有 ${bilingual.length} 个双语任务缺少对照版提示词：` +
+        bilingual.map((task) => task.label || task.id).join("、") +
+        "。先重新生成计划，不能只按单语提交。",
+    );
+  }
   return problems;
 }
 
@@ -278,14 +326,21 @@ export async function buildUiPlan({ project, stage, skillDir }) {
           `${label}：台账节点 ${task.node_id} 与画布当前节点 ${found.id} 不一致。先重新配置节点，不能按旧节点提交。`,
         );
       }
-      // 视频台账里的 prompt 是最终适配后的提示词；资产/首帧的台账只存基础提示词，
-      // 画布节点还可能拼接参考说明，不能拿它当界面核对依据。
-      const prompt = String(task.prompt || "").trim();
       const id = stage === "assets" ? `asset:${task.asset_type}:${task.id}` : stage === "frames" ? `frame:${task.shot_id}` : `video:${task.shot_id}`;
       const expected = expectedOutputOf(stage, task);
       if (!expected) throw new Error(`${label}：台账缺少输出路径，无法生成界面提交计划。`);
+      // 视频台账里的 prompt 是最终适配后的提示词；资产/首帧的台账只存基础提示词，
+      // 画布节点还可能拼接参考说明，不能拿它当界面核对依据。
+      const pair = promptPairOf(task, label);
       const prior = previous?.stage === stage
-        ? (previous.tasks || []).find((item) => item.id === id && item.node_id === found.id && item.expected_output === expected)
+        ? (previous.tasks || []).find(
+            (item) =>
+              item.id === id &&
+              item.node_id === found.id &&
+              item.expected_output === expected &&
+              (item.prompt_sha256 || null) === pair.promptSha256 &&
+              (item.prompt_reference_sha256 || null) === pair.promptReferenceSha256,
+          )
         : null;
       return {
         id,
@@ -296,7 +351,21 @@ export async function buildUiPlan({ project, stage, skillDir }) {
         label,
         node_id: found.id,
         expected_output: expected,
-        ...(prompt ? { prompt, prompt_sha256: digest(prompt) } : {}),
+        ...(pair.prompt
+          ? {
+              prompt: pair.prompt,
+              prompt_sha256: pair.promptSha256,
+              prompt_role: "submit",
+            }
+          : {}),
+        ...(pair.promptReference
+          ? {
+              prompt_reference: pair.promptReference,
+              prompt_reference_sha256: pair.promptReferenceSha256,
+              prompt_reference_role: "review",
+            }
+          : {}),
+        ...(pair.promptLanguage ? { prompt_language: pair.promptLanguage } : {}),
         status: prior?.status || "pending_ui_submit",
         events: prior?.events || [],
       };

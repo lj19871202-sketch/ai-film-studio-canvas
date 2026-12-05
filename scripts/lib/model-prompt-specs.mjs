@@ -598,6 +598,68 @@ function withRouteOverride(entry, route) {
   };
 }
 
+function lookupRegistryEntry(reg, ref) {
+  const wanted = String(ref || "").trim();
+  if (!wanted) return null;
+  if (reg.specs?.[wanted]) return { key: wanted, entry: reg.specs[wanted] };
+  for (const [key, entry] of Object.entries(reg.specs || {})) {
+    if (entry?.id === wanted) return { key, entry };
+  }
+  return null;
+}
+
+function resolveRegistryEntry(found, { key, route, media, reg }) {
+  const entry = withRouteOverride(found, route);
+  const base = {
+    key,
+    route,
+    media,
+    entry,
+    digest: promptSpecDigest(entry),
+    registryVersion: reg.version,
+  };
+  if (found.status === "deprecated") {
+    return { ...base, source: "deprecated" };
+  }
+  if (found.media !== media) {
+    return { ...base, source: "media-mismatch" };
+  }
+  if (!found.routes.includes(route)) {
+    return { ...base, source: "route-mismatch" };
+  }
+  return { ...base, source: "registry" };
+}
+
+function declaredRendererEntry(reg, renderer, { media, route, key }) {
+  const found = Object.entries(reg.specs || {}).find(
+    ([, entry]) =>
+      entry?.media === media &&
+      (entry.renderer === renderer ||
+        Object.values(entry.route_styles || {}).some(
+          (override) => override?.renderer === renderer,
+        )),
+  );
+  if (!found) return null;
+  const [sourceKey, sourceEntry] = found;
+  const resolved = resolveRegistryEntry(sourceEntry, {
+    key: sourceKey,
+    route,
+    media,
+    reg,
+  });
+  if (resolved.source !== "registry") return resolved;
+  return {
+    ...resolved,
+    key,
+    source: "model-declared",
+    entry: {
+      ...resolved.entry,
+      source: { type: "vendor-declaration", url: "", checked_at: null },
+      __declared: true,
+    },
+  };
+}
+
 /**
  * 解析顺序：模型声明 prompt_profile > 规范目录精确 provider/modelId > 能力推导。
  * 不按模型名称猜厂商规则；目录里只认完整 key。
@@ -609,7 +671,43 @@ export function resolvePromptSpec(
   const reg = registry || readPromptSpecRegistry().registry;
   const routeKey = route || (media === "image" ? "frame" : "ref2va");
   const key = promptSpecKeyOf(model);
-  const declared = model?.prompt_profile || model?.promptProfile || null;
+  const declaredRaw = model?.prompt_profile || model?.promptProfile || null;
+  const declared =
+    declaredRaw && typeof declaredRaw === "object" && !Array.isArray(declaredRaw)
+      ? declaredRaw
+      : null;
+  // 外部生成源的探测记录通常只能把 prompt_profile 写成字符串。它可以是
+  // 规范目录的完整 key、规范 ID，或已实现的渲染器名；不能再被当成空对象。
+  if (typeof declaredRaw === "string" && declaredRaw.trim()) {
+    const ref = declaredRaw.trim();
+    const found = lookupRegistryEntry(reg, ref);
+    if (found) {
+      return resolveRegistryEntry(found.entry, {
+        key: found.key,
+        route: routeKey,
+        media,
+        reg,
+      });
+    }
+    const rendererResolved = declaredRendererEntry(reg, ref, {
+      media,
+      route: routeKey,
+      key,
+    });
+    if (rendererResolved) return rendererResolved;
+    return {
+      key,
+      route: routeKey,
+      media,
+      source: "invalid-model-declared",
+      entry: null,
+      digest: null,
+      registryVersion: reg.version,
+      message:
+        `prompt_profile "${ref}" 无法解析：请写规范目录的完整 provider/modelId、` +
+        `规范 ID，或已实现的渲染器名（如 minimax-h3-ref2va、seedance2）。`,
+    };
+  }
   if (declared) {
     const entry = declaredEntry(declared, { media, route: routeKey });
     return {
@@ -646,25 +744,12 @@ export function resolvePromptSpec(
       registryVersion: reg.version,
     };
   }
-  const entry = withRouteOverride(found, routeKey);
-  const base = {
+  return resolveRegistryEntry(found, {
     key,
     route: routeKey,
     media,
-    entry,
-    digest: promptSpecDigest(entry),
-    registryVersion: reg.version,
-  };
-  if (found.status === "deprecated") {
-    return { ...base, source: "deprecated" };
-  }
-  if (found.media !== media) {
-    return { ...base, source: "media-mismatch" };
-  }
-  if (!found.routes.includes(routeKey)) {
-    return { ...base, source: "route-mismatch" };
-  }
-  return { ...base, source: "registry" };
+    reg,
+  });
 }
 
 export function promptSpecPolicyOf(
@@ -723,7 +808,16 @@ export function promptSpecProblems(
       prompt_spec_file: result.file,
     };
     entries.push(entry);
-    if (resolved.source === "missing") {
+    if (resolved.source === "invalid-model-declared") {
+      pushProblem(
+        problems,
+        entry,
+        "prompt-spec-invalid-declared",
+        `${label} ${resolved.key || "(未声明 spec)"} 的 prompt_profile 无法解析。` +
+          (resolved.message || "改成规范 ID、完整 provider/modelId 或已实现的渲染器名。"),
+        true,
+      );
+    } else if (resolved.source === "missing") {
       pushProblem(
         problems,
         entry,

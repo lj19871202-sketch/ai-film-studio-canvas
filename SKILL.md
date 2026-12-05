@@ -222,6 +222,7 @@ node $s/plan_channels.mjs --project $p
 - 网页显示名不能自动映射成 `provider/modelId`；缺一项只能登记为候选，候选永远不能用于生成。
 - 画布 `generation_submit=mcp` 且没有外部生成源时，网页端独有模型会被阻断；启用 `generation_source.submit=computer-use` 后，它会与内置模型一起进入渠道清单。
 - 生成源模型不写入 Toonflow 节点的 `providerId/modelId`；节点只写提示词、比例、参考等可承载参数，提交与结果回灌走 Computer Use。
+- 外部生成源确认到 MiniMax H3 时，探测记录可用 `--prompt-profile minimax-h3-fl2va` 或 `minimax-h3-ref2va` 声明路线渲染器；写成无法解析的字符串会在渠道预检阻断，不能静默回退通用模板。
 - 探测确认不写 `channel_status`，不能替代渠道闸门、首帧验收或内容验收；路线与模型仍必须由用户在 `plan_channels.mjs` 中正式选择。
 
 ```powershell
@@ -407,6 +408,7 @@ Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材
 - `auto`：没有 `prompt_i18n.en` 时保持规范声明语言；有英文块时自动输出 `===== EN =====` / `===== ZH =====` 对照。
 - `en` / `bilingual`：分镜阶段强制要求每镜有 `prompt_i18n.en`，缺字段直接阻断，不能等到生成前再补。
 - 节点只提交一种语言：MiniMax H3 提交英文版，Seedance 提交中文原生版；另一版写入 `prompt_reference` 供人工复核，不塞进画布节点。
+- 外部生成源的 Computer Use 计划同时保存 `prompt`（提交版）和 `prompt_reference`（对照版）；双语任务缺 `prompt_reference` 时计划直接阻断。
 - 脚本不翻译中文正文。H3 用结构化字段（`style / subject / scene / start_state / action / mid_state / end_state / camera_move / sound / must_hit` 等），Seedance 与通用模板用整段 `prompt` 覆盖；对话、歌词和画面可见文字保留原文。
 - H3 英文正文建议 350–500 词；中文对照保留英文语法标签、参考标签、关系标记、任务前缀和运镜词，只把描述正文与字段名中文化。
 

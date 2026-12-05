@@ -141,6 +141,10 @@ node scripts/ui_generation.mjs --project <项目> --begin --stage assets `
 2. 点击该节点的生成按钮。一次只提交计划内的一批，不能顺手提交计划外节点。
 3. 每次提交后记录：
 
+双语视频任务必须核对计划里的 `prompt` 与 `prompt_reference`：`prompt` 是实际提交版，
+`prompt_reference` 是对照核对版。计划标记 `prompt_language.mode=bilingual` 却缺少
+`prompt_reference` 时，`--plan` 会直接阻断，不能只提交单语版。
+
 ```powershell
 node scripts/ui_generation.mjs --project <项目> --mark C01 `
   --status submitted --note "已点击生成，节点 n1" `
