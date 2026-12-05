@@ -392,8 +392,8 @@ for (const entry of probeResult.entries) {
   const model = {
     ...summary,
     availability: generationSource.enabled
-      ? `网页端已确认（${generationSource.label} / Computer Use 提交）`
-      : "网页端已确认（Computer Use 提交）",
+      ? `${generationSource.uiTarget === "app" ? "应用" : "网页端"}已确认（${generationSource.label} / Computer Use 提交）`
+      : `${generationSource.uiTarget === "app" ? "应用" : "网页端"}已确认（Computer Use 提交）`,
     selectable: true,
     source: "cu-probe",
     generation_submit: "computer-use",
@@ -403,7 +403,10 @@ for (const entry of probeResult.entries) {
             id: generationSource.id,
             provider: generationSource.provider,
             label: generationSource.label,
-            web_url: probeLinks.generation_source?.web_url || null,
+            ui_target: generationSource.uiTarget || "web",
+            ...(generationSource.uiTarget === "app"
+              ? { app: generationSource.app }
+              : { web_url: probeLinks.generation_source?.web_url || null }),
           },
         }
       : {}),
@@ -1308,7 +1311,10 @@ const plan = {
             id: generationSource.id,
             provider: generationSource.provider,
             label: generationSource.label,
-            web_url: probeLinks.generation_source?.web_url || null,
+            ui_target: generationSource.uiTarget || "web",
+            ...(generationSource.uiTarget === "app"
+              ? { app: generationSource.app }
+              : { web_url: probeLinks.generation_source?.web_url || null }),
             submit: generationSource.submit,
           },
         }
@@ -1728,10 +1734,14 @@ if (args.json) {
   }
   if ((!imageReady || !videoReady) && !probeApplied.length) {
     console.log(
-      "\n如果模型只出现在网页端选择器、MCP 清单没有返回：先运行 " +
+      "\n如果模型只出现在网页端或应用界面选择器、MCP 清单没有返回：先运行 " +
         "scripts/cu_model_probe.mjs --plan --media video，再按提示观察截图并让用户确认。",
     );
-    if (probeLinks.web_url) console.log(`画布网页端：${probeLinks.web_url}`);
+    if (probeLinks.ui_target === "app" && probeLinks.canvas_app?.id) {
+      console.log(`画布应用：${probeLinks.canvas_app.id}`);
+    } else if (probeLinks.web_url) {
+      console.log(`画布网页端：${probeLinks.web_url}`);
+    }
   }
   console.log(`\n选择卡：${planMdFile}`);
   if (!needsWrite) {

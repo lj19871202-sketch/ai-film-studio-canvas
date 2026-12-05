@@ -223,6 +223,86 @@ try {
   assert.equal(sourcePlan.generation_source.id, "external-source");
   assert.equal(sourcePlan.tasks.length, 1);
   assert.ok(sourcePlan.tasks[0].source_stem);
+
+  const appSourceProject = path.join(root, "app-source-project");
+  fs.mkdirSync(path.join(appSourceProject, "00_producer"), { recursive: true });
+  fs.mkdirSync(path.join(appSourceProject, "05_assets"), { recursive: true });
+  fs.writeFileSync(path.join(appSourceProject, "00_producer/project.json"), JSON.stringify({
+    title: "应用生成源计划测试",
+    budget: { paid_allowed: true },
+    canvas: {
+      provider: "ui-canvas",
+      workspace: "canvas",
+      board: "board",
+      generation_submit: "mcp",
+      mcp: { transport: "http", url: `http://127.0.0.1:${port}/mcp` },
+    },
+    generation_source: {
+      id: "app-source",
+      label: "独立应用生成源",
+      provider: "app-external",
+      ui_target: "app",
+      app: { id: "F:\\Apps\\Canvas.exe", window_title: "Canvas", launch: true },
+      submit: "computer-use",
+    },
+  }, null, 2));
+  fs.writeFileSync(path.join(appSourceProject, "05_assets/asset-tasks.json"), JSON.stringify({
+    version: 1,
+    tasks: [{
+      id: "C01",
+      name: "主角",
+      asset_type: "master",
+      subject_type: "character",
+      status: "dry-run",
+      output: "05_assets/characters/C01_master_v01.png",
+    }],
+  }, null, 2));
+  const appSourcePlan = await buildUiPlan({
+    project: appSourceProject,
+    stage: "assets",
+    skillDir,
+  });
+  assert.equal(appSourcePlan.generation_source.ui_target, "app");
+  assert.equal(appSourcePlan.generation_source.app.id, "F:\\Apps\\Canvas.exe");
+  assert.equal(appSourcePlan.generation_source.web_url, undefined);
+  assert.ok(appSourcePlan.tasks[0].source_stem);
+
+  const appCanvasProject = path.join(root, "app-canvas-project");
+  fs.mkdirSync(path.join(appCanvasProject, "00_producer"), { recursive: true });
+  fs.mkdirSync(path.join(appCanvasProject, "05_assets"), { recursive: true });
+  fs.writeFileSync(path.join(appCanvasProject, "00_producer/project.json"), JSON.stringify({
+    title: "独立应用画布计划测试",
+    budget: { paid_allowed: true },
+    canvas: {
+      provider: "ui-canvas",
+      workspace: "canvas",
+      board: "board",
+      ui_target: "app",
+      app: { id: "C:\\Apps\\Editor.exe", window_title: "Editor" },
+      generation_submit: "computer-use",
+      mcp: { transport: "http", url: `http://127.0.0.1:${port}/mcp` },
+    },
+  }, null, 2));
+  fs.writeFileSync(path.join(appCanvasProject, "05_assets/asset-tasks.json"), JSON.stringify({
+    version: 1,
+    tasks: [{
+      id: "C01",
+      name: "主角",
+      asset_type: "master",
+      subject_type: "character",
+      status: "dry-run",
+      output: "05_assets/characters/C01_master_v01.png",
+    }],
+  }, null, 2));
+  const appCanvasPlan = await buildUiPlan({
+    project: appCanvasProject,
+    stage: "assets",
+    skillDir,
+  });
+  assert.equal(appCanvasPlan.canvas.ui_target, "app");
+  assert.equal(appCanvasPlan.canvas.app.id, "C:\\Apps\\Editor.exe");
+  assert.equal(appCanvasPlan.generation_source, null);
+
   beginUiGeneration({
     project: sourceProject,
     stage: "assets",

@@ -16,7 +16,7 @@ node scripts/canvas_registry.mjs --menu
 node scripts/canvas_registry.mjs --select <序号|ID>
 ```
 
-注册表默认写入 `~/.codex/canvas-registry.json`，记录 provider、workspace、board、Codex MCP 服务名，以及可选的 `web_url` / `model_probe_urls`；不保存 token 明文，网页链接也不得带凭据。新建项目用 `--canvas-from-registry` 套用；已有项目用 `--apply --project <项目>`，绑定不同画布时需用户确认后加 `--force`。
+注册表默认写入 `~/.codex/canvas-registry.json`，记录 provider、workspace、board、Codex MCP 服务名，以及可选的 `web_url` / `model_probe_urls` / `ui_target` / `app`；不保存 token 明文，网页链接也不得带凭据。新建项目用 `--canvas-from-registry` 套用；已有项目用 `--apply --project <项目>`，绑定不同画布时需用户确认后加 `--force`。
 
 项目侧必须留下 `00_producer/canvas-selection.json`。`canvas_workflow.mjs` 进入 `canvas` 及后续画布阶段前会校验它存在、来源不是默认值，并且 `provider/workspace/board` 与 `project.json` 一致；缺失或不一致直接阻断，旧项目先补一次 `--apply`。
 
@@ -42,6 +42,8 @@ node scripts/canvas_registry.mjs --select <序号|ID>
 - `board`：单画布名称/ID；一个项目只绑定一张。
 - `web_url`：可选。浏览器里能打开的画布网页端，用于 Computer Use 模型探测和人工核对；不是 MCP API 地址。
 - `model_probe_urls`：可选。`image` / `video` 对应的模型选择页；缺省时回退到 `web_url`。网页链接拒绝用户名密码、token/API key 查询参数，请依赖浏览器登录态。
+- `ui_target`：可选，`web`（默认）或 `app`。`app` 表示 Computer Use 操作独立应用窗口，不需要 `web_url`。
+- `app`：`ui_target: "app"` 时使用。`app.id` 填 Computer Use 返回的应用 ID 或 `.exe` 路径；`app.window_title` 用于多窗口定位；`app.launch: true` 表示窗口未开时先启动。
 - `mcp.server`：推荐方式。引用 `~/.codex/config.toml` 里的 `[mcp_servers.<CODEX_SERVER_NAME>]`，脚本自动读取 `url`、`command`、`args`、`http_headers`、`env_http_headers` 和 `bearer_token_env_var`。项目只保存服务名。
 - `mcp.url` / `mcp.command`：可选。画布没有配置到 Codex 时，才直接在项目里写 HTTP 或 stdio 连接参数。
 - `mcp.tokenEnv`：仅用于直接连接 HTTP 端点的兼容方式，只保存环境变量名。禁止把 token、`Authorization` 或 API Key 明文写进项目。
@@ -50,7 +52,7 @@ node scripts/canvas_registry.mjs --select <序号|ID>
 - `envelope`：`toonflow` 表示调用参数包成 `{ target, args }`；`direct` 表示参数直接作为工具参数。
 - `targetMode`：`toonflow` 表示原样传 target；`flat` 表示把 `canvasId`/`directory` 合并进参数。
 - `nodeToolMode`：`subcommand` 表示仍调用 `nodeTools` 工具的 `name` 字段；`tool` 表示每个节点函数是独立 MCP 工具。
-- `generation_source`：可选，外部 Computer Use 生成源。它不是画布；只提供模型网页端和提交入口，主画布仍由 `canvas` 决定。详见第六节。
+- `generation_source`：可选，外部 Computer Use 生成源。它不是画布；只提供模型网页端或独立应用窗口和提交入口，主画布仍由 `canvas` 决定。详见第六节。
 
 旧项目的 `toonflow: { workspace, canvas }` 继续兼容；新项目优先写 `canvas`。
 
@@ -179,7 +181,7 @@ node scripts/preflight_environment.mjs --project <项目> --report <报告.json>
 | 角色 | 判定 | 用途 |
 | --- | --- | --- |
 | `full` | 完整实现画布与节点工具 | 可作为 canvas，执行 `canvas/assets/frames/videos` |
-| `draft` | 有 `list_models` + `prepare_creation`，但缺少画布工具 | 可作为模型/草稿源；有网页生成界面时也可作 Computer Use 生成源 |
+| `draft` | 有 `list_models` + `prepare_creation`，但缺少画布工具 | 可作为模型/草稿源；有网页或独立应用生成界面时也可作 Computer Use 生成源 |
 | `catalog` | 只有 `list_models` | 只能读取模型清单 |
 | `limited` | 工具不足且没有草稿能力 | 不能作为主画布；有网页界面时登记为生成源 |
 | `unreachable` | 无法连接 | 先修配置或启动服务 |
@@ -189,7 +191,7 @@ node scripts/preflight_environment.mjs --project <项目> --report <报告.json>
 | 取值 | 判定 | 用途 |
 | --- | --- | --- |
 | `mcp` | 默认；`node:generateImage` / `node:generateVideo` 可提交 | MCP 直接生成 |
-| `computer-use` | MCP 只建节点/配提示词，界面按钮提交 | 用 Computer Use 点击生成并回填 |
+| `computer-use` | MCP 只建节点/配提示词，网页或应用界面按钮提交 | 用 Computer Use 点击生成并回填 |
 
 `nodeToolMode: "tool"` 时，契约探测会检查独立的生成工具；缺少生成工具时提示改用 `computer-use`。`nodeToolMode: "subcommand"` 无法从 `tools/list` 看到子命令，需按实际能力显式声明。Computer Use 流程、授权和回填命令见 [canvas-computer-use](canvas-computer-use.md)。
 
@@ -225,7 +227,7 @@ node scripts/model_source.mjs --project <项目> --status <任务ID>
 
 ### Computer Use 生成源
 
-能力不完整、但有网页生成界面的 MCP，继续保留 Toonflow 或另一个完整画布作主画布，并登记生成源：
+能力不完整、甚至没有 MCP，但有网页端或独立应用生成界面的工具，继续保留 Toonflow 或另一个完整画布作主画布，并登记生成源：
 
 ```powershell
 node scripts/canvas_registry.mjs --add-source `
@@ -234,6 +236,17 @@ node scripts/canvas_registry.mjs --add-source `
   --web-url "https://<生成源网页端>" `
   --model-probe-urls '{"image":"https://...","video":"https://..."}'
 node scripts/canvas_registry.mjs --select-source S1
+node scripts/canvas_registry.mjs --apply --project <项目>
+```
+
+独立应用生成源用 `--app-id` 代替 `--web-url`：
+
+```powershell
+node scripts/canvas_registry.mjs --add-source `
+  --id <SOURCE_ID> --label "<名称>" --provider <PROVIDER> `
+  --codex-server <CODEX_MCP_SERVER> `
+  --app-id "F:\Apps\Canvas.exe" --window-title "Canvas Board" --launch-app
+node scripts/canvas_registry.mjs --select-source <SOURCE_ID>
 node scripts/canvas_registry.mjs --apply --project <项目>
 ```
 
@@ -251,13 +264,31 @@ node scripts/canvas_registry.mjs --apply --project <项目>
     "id": "<SOURCE_ID>",
     "provider": "<PROVIDER>",
     "server": "<CODEX_MCP_SERVER>",
+    "ui_target": "web",
     "web_url": "https://<生成源网页端>",
     "submit": "computer-use"
   }
 }
 ```
 
+应用目标写成：
+
+```json
+{
+  "generation_source": {
+    "id": "<SOURCE_ID>",
+    "provider": "<PROVIDER>",
+    "server": "<CODEX_MCP_SERVER>",
+    "ui_target": "app",
+    "app": { "id": "F:\\Apps\\Canvas.exe", "window_title": "Canvas Board", "launch": true },
+    "submit": "computer-use"
+  }
+}
+```
+
 `plan_channels.mjs` 会把生成源模型与主画布内置模型放进同一份渠道清单。Toonflow 节点只写提示词、比例、参考等参数，不写生成源专属模型 ID；Computer Use 提交后，结果先放 `08_records/generation-source/intake/<source_stem>.<ext>`，再由 `ui_generation.mjs --reconcile` 回灌节点。
+
+生成源不要求 MCP。没有 MCP 时不会自动提供模型清单；模型必须先用 `cu_model_probe.mjs` 观察并由用户确认，确认记录才会进入渠道清单。
 
 `canvas_registry.mjs --add` 和 `--apply` 仍会先探测完整画布契约，非 `full` 不能当主画布。若当前环境只有 `draft` / `catalog` / `limited` 服务，继续用 Toonflow 作主画布并登记生成源，或先在 Codex 配置完整画布 MCP。不要用有限 MCP 绕过 `canvas` 阶段闸门。
 

@@ -102,6 +102,8 @@ function canvasContextOf(project) {
       ? {
           id: source.id,
           provider: source.provider,
+          ui_target: source.uiTarget,
+          app: source.app || null,
           web_url: source.webUrl || null,
           submit: source.submit,
         }
@@ -119,6 +121,8 @@ function canvasDigestOf(project) {
       ? {
           id: context.generation_source.id,
           provider: context.generation_source.provider,
+          ui_target: context.generation_source.ui_target,
+          app: context.generation_source.app,
           web_url: context.generation_source.web_url,
           submit: context.generation_source.submit,
         }
@@ -165,7 +169,13 @@ export function probeLinksOf(project, media = "both") {
     : { url: null, problems: [] };
   problems.push(...sourceWeb.problems);
   let sourceWebUrl = sourceWeb.url;
-  if (source.enabled && !sourceWebUrl && !sourceWeb.problems.length) {
+  const sourceIsApp = source.enabled && source.uiTarget === "app";
+  if (sourceIsApp && !source.app?.id) {
+    problems.push(
+      `生成源 ${source.label || source.id} 缺少 app.id；Computer Use 无法定位独立应用窗口。`,
+    );
+  }
+  if (source.enabled && !sourceIsApp && !sourceWebUrl && !sourceWeb.problems.length) {
     problems.push(
       `生成源 ${source.label || source.id} 缺少 web_url；Computer Use 无法打开模型网页端。`,
     );
@@ -176,12 +186,14 @@ export function probeLinksOf(project, media = "both") {
     );
     sourceWebUrl = null;
   }
-  const activeWebUrl = sourceWebUrl || canvasWebUrl;
-  const activeWebSource = sourceWebUrl
-    ? "generation_source.web_url"
-    : canvasWebUrl
-      ? "web_url"
-      : null;
+  const activeWebUrl = sourceIsApp ? null : sourceWebUrl || canvasWebUrl;
+  const activeWebSource = sourceIsApp
+    ? null
+    : sourceWebUrl
+      ? "generation_source.web_url"
+      : canvasWebUrl
+        ? "web_url"
+        : null;
   const specificOf = (item) => {
     if (source.enabled && source.modelProbeUrls?.[item]) {
       return {
@@ -218,13 +230,19 @@ export function probeLinksOf(project, media = "both") {
   return {
     web_url: activeWebUrl,
     web_source: activeWebSource,
+    ui_target: sourceIsApp ? "app" : "web",
+    ...(sourceIsApp && source.app?.id ? { app: source.app } : {}),
     canvas_web_url: canvasWebUrl,
+    canvas_ui_target: canvas.uiTarget || "web",
+    ...(canvas.app?.id ? { canvas_app: canvas.app } : {}),
     ...(source.enabled
       ? {
           generation_source: {
             id: source.id,
             provider: source.provider,
             label: source.label,
+            ui_target: source.uiTarget,
+            ...(sourceIsApp && source.app?.id ? { app: source.app } : {}),
             web_url: sourceWebUrl,
             submit: source.submit,
           },

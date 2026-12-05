@@ -42,7 +42,8 @@ if (args.help) {
 截图目录：08_records/cu-model-probe/evidence/
 网页端：启用 generation_source 时优先读它的 model_probe_urls.<media>/web_url，
 否则读 canvas.model_probe_urls.<media>/canvas.web_url。
---plan 会先打印这组链接；没有配置也能登记，但应先让用户补上网页端地址。
+独立应用生成源没有网页地址时，按 app.id / window_title 打开应用窗口并截图；
+--plan 输出会给出实际目标；没有配置也能登记，但应先让用户补上目标。
 确认只证明网页端模型身份与能力，不会自动写入 project.json 的 channels；
 仍需用 plan_channels.mjs 由用户正式选择路线与模型。`);
   process.exit(0);
@@ -68,15 +69,29 @@ function boolOf(value, fallback = null) {
 
 function printProbeLinks(links, media) {
   if (links.generation_source) {
+    const source = links.generation_source;
     console.log(
-      `外部生成源网页端：${links.generation_source.web_url || "未配置"}` +
-        `（${links.generation_source.label || links.generation_source.id}）`,
+      source.ui_target === "app"
+        ? `外部生成源应用：${source.app?.id || "未配置"}` +
+            `（${source.label || source.id}）`
+        : `外部生成源网页端：${source.web_url || "未配置"}` +
+            `（${source.label || source.id}）`,
     );
-    console.log(`画布网页端：${links.canvas_web_url || "未配置"}`);
+    console.log(
+      links.canvas_ui_target === "app"
+        ? `画布应用：${links.canvas_app?.id || "未配置"}`
+        : `画布网页端：${links.canvas_web_url || "未配置"}`,
+    );
   } else {
-    console.log(`画布网页端：${links.web_url || "未配置"}`);
+    console.log(
+      links.canvas_ui_target === "app"
+        ? `画布应用：${links.canvas_app?.id || "未配置"}`
+        : `画布网页端：${links.web_url || "未配置"}`,
+    );
   }
-  if (media === "both") {
+  if (links.ui_target === "app") {
+    console.log("模型选择：在应用界面内查看并截图；没有网页模型选择页。");
+  } else if (media === "both") {
     for (const item of PROBE_MEDIA) {
       console.log(
         `${item === "image" ? "图片" : "视频"}模型选择页：${links.media?.[item]?.url || "未配置"}`,
@@ -87,9 +102,13 @@ function printProbeLinks(links, media) {
       `${media === "image" ? "图片" : "视频"}模型选择页：${links.media?.[media]?.url || "未配置"}`,
     );
   }
-  if (!links.web_url && !Object.values(links.media || {}).some((item) => item.url)) {
+  if (
+    links.ui_target !== "app" &&
+    !links.web_url &&
+    !Object.values(links.media || {}).some((item) => item.url)
+  ) {
     console.log(
-      "请在 00_producer/project.json 增加 canvas.web_url 或 generation_source.web_url，或在登记时加 --web-url；不要把 MCP API 地址或 token 填进来。",
+      "请在 00_producer/project.json 增加 canvas.web_url 或 generation_source.web_url，或在登记时加 --web-url；独立应用改用 app.id。不要把 MCP API 地址或 token 填进来。",
     );
   }
   for (const problem of links.problems || []) console.log(`注意：${problem}`);
@@ -104,9 +123,11 @@ function printStatus(state) {
       `  generation_submit=${probes.state.canvas?.generation_submit || "-"}`,
   );
   if (probes.state.canvas?.generation_source) {
+    const source = probes.state.canvas.generation_source;
     console.log(
-      `生成源：${probes.state.canvas.generation_source.label || probes.state.canvas.generation_source.id}` +
-        `  submit=${probes.state.canvas.generation_source.submit || "-"}`,
+      `生成源：${source.label || source.id}` +
+        `  submit=${source.submit || "-"}` +
+        `  目标=${source.ui_target === "app" ? source.app?.id || "未配置" : source.web_url || "未配置"}`,
     );
   }
   printProbeLinks(probeLinksOf(project, "both"), "both");

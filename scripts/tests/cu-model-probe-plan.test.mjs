@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   confirmProbes,
   createProbePlan,
+  probeLinksOf,
   recordProbe,
 } from "../lib/cu-model-probe.mjs";
 
@@ -385,6 +386,35 @@ try {
   assert.equal(
     sourceConfig.channels.model_routes.video.generation_source.id,
     "external-source",
+  );
+
+  const appProbeProject = path.join(root, "app-probe-project");
+  write("app-probe-project/00_producer/project.json", {
+    title: "应用生成源模型探测",
+    canvas: {
+      provider: "cu-mock",
+      workspace: "canvas",
+      board: "board",
+      generation_submit: "mcp",
+      mcp: { url: `http://127.0.0.1:${port}/mcp` },
+    },
+    generation_source: {
+      id: "app-source",
+      label: "独立应用生成源",
+      provider: "app-external",
+      ui_target: "app",
+      app: { id: "F:\\Apps\\Canvas.exe", window_title: "Canvas" },
+      submit: "computer-use",
+    },
+  });
+  const appLinks = probeLinksOf(appProbeProject, "video");
+  assert.equal(appLinks.ui_target, "app");
+  assert.equal(appLinks.generation_source.app.id, "F:\\Apps\\Canvas.exe");
+  assert.equal(appLinks.generation_source.web_url, null);
+  assert.equal(
+    appLinks.problems.some((item) => item.includes("缺少 web_url")),
+    false,
+    "应用生成源不应被要求提供 web_url",
   );
 
   console.log("cu-model-probe-plan.test.mjs: ok");

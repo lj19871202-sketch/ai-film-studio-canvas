@@ -5,6 +5,8 @@ import {
   canvasConfigOf,
   generationSourceOf,
   inspectPublicWebUrl,
+  normalizeAppTarget,
+  normalizeUiTarget,
   plaintextCredentialPaths,
   readProviderProfiles,
   sanitizeMcpConfig,
@@ -168,8 +170,16 @@ export function addGenerationSource(entry = {}) {
   }
   const web = sanitizeCanvasWebConfig(entry);
   if (web.warnings.length) throw new Error(web.warnings.join("\n"));
-  if (!web.web_url) {
-    throw new Error("生成源必须提供 --web-url，供 Computer Use 打开模型网页端。");
+  const app = normalizeAppTarget(entry);
+  const uiTarget = normalizeUiTarget(
+    { ...entry, web_url: web.web_url, app },
+    web.web_url ? "web" : app ? "app" : "web",
+  );
+  if (uiTarget === "app" && !app) {
+    throw new Error("应用生成源必须提供 --app-id，供 Computer Use 定位独立应用窗口。");
+  }
+  if (uiTarget === "web" && !web.web_url) {
+    throw new Error("网页生成源必须提供 --web-url；独立应用改用 --app-id。");
   }
   const next = {
     id,
@@ -178,7 +188,9 @@ export function addGenerationSource(entry = {}) {
     role: "generation-source",
     server: String(entry.mcp?.server || entry.server || "").trim() || null,
     mcp: sanitizeMcpConfig(entry.mcp || {}).mcp,
-    web_url: web.web_url,
+    ui_target: uiTarget,
+    ...(web.web_url ? { web_url: web.web_url } : {}),
+    ...(app ? { app } : {}),
     ...(Object.keys(web.model_probe_urls).length
       ? { model_probe_urls: web.model_probe_urls }
       : {}),
@@ -214,7 +226,10 @@ export function selectGenerationSource(idOrIndex = "none") {
   if (!selected) {
     throw new Error(`找不到生成源：${key}。先运行 canvas_registry.mjs --menu 查看候选。`);
   }
-  if (!selected.web_url) {
+  if (selected.ui_target === "app" && !selected.app?.id) {
+    throw new Error(`生成源 ${selected.id} 缺少应用目标；重新登记时提供 --app-id。`);
+  }
+  if (selected.ui_target !== "app" && !selected.web_url) {
     throw new Error(
       `生成源 ${selected.id} 没有有效网页端地址${selected.web_url_warnings?.length ? `：${selected.web_url_warnings.join("；")}` : "。"}`,
     );
@@ -271,6 +286,14 @@ export function addCanvas(entry) {
   if (web.warnings.length) {
     throw new Error(web.warnings.join("\n"));
   }
+  const app = normalizeAppTarget(entry);
+  const uiTarget = normalizeUiTarget(
+    { ...entry, web_url: web.web_url, app },
+    web.web_url ? "web" : app ? "app" : "web",
+  );
+  if (uiTarget === "app" && !app) {
+    throw new Error("应用画布必须提供 --app-id，供 Computer Use 定位独立应用窗口。");
+  }
   const next = {
     id,
     label: String(entry.label || id).trim(),
@@ -278,6 +301,8 @@ export function addCanvas(entry) {
     workspace: String(entry.workspace || "toonflow").trim(),
     board: String(entry.board || "ai-film-studio-canvas").trim(),
     mcp: sanitizeMcpConfig(entry.mcp || {}).mcp,
+    ui_target: uiTarget,
+    ...(app ? { app } : {}),
     ...(web.web_url ? { web_url: web.web_url } : {}),
     ...(Object.keys(web.model_probe_urls).length
       ? { model_probe_urls: web.model_probe_urls }
@@ -404,6 +429,23 @@ export function canvasSelectionProblems(project) {
       `画布选择留痕与当前项目不一致：generation_submit 记录=${recordedGeneration}，项目=${currentGeneration}。重新执行 --apply。`,
     );
   }
+  const recordedTarget = normalizeUiTarget(record, "web");
+  const currentTarget = normalizeUiTarget(
+    { ui_target: canvas.uiTarget, web_url: canvas.webUrl, app: canvas.app },
+    "web",
+  );
+  if (recordedTarget !== currentTarget) {
+    problems.push(
+      `画布选择留痕与当前项目不一致：ui_target 记录=${recordedTarget}，项目=${currentTarget}。重新执行 --apply。`,
+    );
+  }
+  const recordedApp = normalizeAppTarget(record);
+  const currentApp = normalizeAppTarget({ app: canvas.app });
+  if ((recordedApp?.id || "") !== (currentApp?.id || "")) {
+    problems.push(
+      `画布选择留痕与当前项目不一致：app.id 记录=${recordedApp?.id || "(空)"}，项目=${currentApp?.id || "(空)"}。重新执行 --apply。`,
+    );
+  }
   if (!record.applied_at && !record.selected_at) {
     problems.push("画布选择留痕缺少 selected_at/applied_at，无法证明本次加载已选择画布。重新执行 --apply。");
   }
@@ -435,6 +477,22 @@ export function canvasSelectionProblems(project) {
       `画布选择留痕与当前生成源提交方式不一致：记录=${recordedSourceSubmit || "(空)"}，项目=${currentSourceSubmit || "(空)"}。重新执行 --apply。`,
     );
   }
+  const recordedSourceTarget = normalizeUiTarget(record.generation_source || {}, "web");
+  const currentSourceTarget = currentSource.enabled ? currentSource.uiTarget : "";
+  if ((recordedSource || currentSourceId) && recordedSourceTarget !== currentSourceTarget) {
+    problems.push(
+      `画布选择留痕与当前生成源目标不一致：记录=${recordedSourceTarget || "(空)"}，项目=${currentSourceTarget || "(空)"}。重新执行 --apply。`,
+    );
+  }
+  const recordedSourceApp = normalizeAppTarget(record.generation_source || {});
+  const currentSourceApp = currentSource.enabled
+    ? normalizeAppTarget({ app: currentSource.app })
+    : null;
+  if ((recordedSource || currentSourceId) && (recordedSourceApp?.id || "") !== (currentSourceApp?.id || "")) {
+    problems.push(
+      `画布选择留痕与当前生成源应用不一致：记录=${recordedSourceApp?.id || "(空)"}，项目=${currentSourceApp?.id || "(空)"}。重新执行 --apply。`,
+    );
+  }
   return problems;
 }
 
@@ -442,9 +500,14 @@ export function applySelection(project, { force = false } = {}) {
   const selection = currentSelection();
   if (!selection) throw new Error("还没有选择画布。先运行 canvas_registry.mjs --menu 并选择或添加画布。");
   const generationSource = currentGenerationSource();
-  if (generationSource && !generationSource.web_url) {
+  if (generationSource?.ui_target === "app" && !generationSource.app?.id) {
     throw new Error(
-      `生成源 ${generationSource.id} 缺少有效网页端地址；Computer Use 无法导航。重新登记时提供 --web-url。`,
+      `生成源 ${generationSource.id} 缺少应用目标；Computer Use 无法定位窗口。重新登记时提供 --app-id。`,
+    );
+  }
+  if (generationSource && generationSource.ui_target !== "app" && !generationSource.web_url) {
+    throw new Error(
+      `生成源 ${generationSource.id} 缺少有效网页端地址；Computer Use 无法导航。重新登记时提供 --web-url，或改用 --app-id。`,
     );
   }
   const { mcp: safeMcp, removed } = sanitizeMcpConfig(selection.mcp || {});
@@ -484,8 +547,11 @@ export function applySelection(project, { force = false } = {}) {
     workspace: selection.workspace,
     board: selection.board,
     generation_submit: selection.generation_submit || current.generationSubmit || "mcp",
+    ui_target: selection.ui_target || (selection.app?.id ? "app" : "web"),
     ...(Object.keys(safeMcp).length ? { mcp: safeMcp } : {}),
   };
+  if (selection.app?.id) nextCanvas.app = selection.app;
+  else delete nextCanvas.app;
   if (selection.web_url) nextCanvas.web_url = selection.web_url;
   else delete nextCanvas.web_url;
   if (Object.keys(selection.model_probe_urls || {}).length) {
@@ -507,7 +573,9 @@ export function applySelection(project, { force = false } = {}) {
               generationSource.mcp && Object.keys(generationSource.mcp).length
                 ? generationSource.mcp
                 : null,
-            web_url: generationSource.web_url,
+            ui_target: generationSource.ui_target || "web",
+            ...(generationSource.web_url ? { web_url: generationSource.web_url } : {}),
+            ...(generationSource.app?.id ? { app: generationSource.app } : {}),
             ...(generationSource.model_probe_urls
               ? { model_probe_urls: generationSource.model_probe_urls }
               : {}),
@@ -534,7 +602,9 @@ export function applySelection(project, { force = false } = {}) {
             provider: generationSource.provider,
             label: generationSource.label,
             server: generationSource.server || null,
-            web_url: generationSource.web_url,
+            ui_target: generationSource.ui_target || "web",
+            ...(generationSource.web_url ? { web_url: generationSource.web_url } : {}),
+            ...(generationSource.app?.id ? { app: generationSource.app } : {}),
             submit: "computer-use",
           },
         }

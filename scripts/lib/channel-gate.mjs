@@ -224,7 +224,9 @@ function externalSourceContractOf(channels = {}) {
       spec: route.spec || null,
       submit: route.submit || "computer-use",
       source: String(source.id || source.provider || source.label || ""),
+      target: source.ui_target || (source.app ? "app" : "web"),
       web: String(source.web_url || ""),
+      app: String(source.app?.id || ""),
     };
   }
   return Object.keys(out).length ? out : null;

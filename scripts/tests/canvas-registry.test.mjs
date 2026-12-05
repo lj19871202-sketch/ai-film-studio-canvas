@@ -339,6 +339,61 @@ try {
   assert.equal(codexEntry.mcp.url, undefined);
   assert.equal(JSON.stringify(codexEntry).includes("test-token"), false);
 
+  const appCanvasAdded = await runCli([
+    "--add",
+    "--id",
+    "app-canvas",
+    "--label",
+    "独立应用画布",
+    "--provider",
+    "app-canvas",
+    "--workspace",
+    "canvas",
+    "--board",
+    "board-app",
+    "--codex-server",
+    "mock-codex",
+    "--app-id",
+    "C:\\Apps\\Editor.exe",
+    "--window-title",
+    "Editor",
+    "--generation-submit",
+    "computer-use",
+  ]);
+  assert.equal(appCanvasAdded.status, 0, `${appCanvasAdded.stdout}\n${appCanvasAdded.stderr}`);
+  const appCanvasEntry = readRegistry().canvases.find((item) => item.id === "app-canvas");
+  assert.equal(appCanvasEntry.ui_target, "app");
+  assert.equal(appCanvasEntry.app.id, "C:\\Apps\\Editor.exe");
+  assert.equal(appCanvasEntry.app.window_title, "Editor");
+  selectCanvas("app-canvas");
+  const appCanvasProject = path.join(root, "app-canvas-project");
+  fs.mkdirSync(path.join(appCanvasProject, "00_producer"), { recursive: true });
+  fs.writeFileSync(
+    path.join(appCanvasProject, "00_producer/project.json"),
+    JSON.stringify({ title: "应用画布" }, null, 2),
+  );
+  applySelection(appCanvasProject, { force: true });
+  const appCanvasConfig = JSON.parse(
+    fs.readFileSync(path.join(appCanvasProject, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(appCanvasConfig.canvas.ui_target, "app");
+  assert.equal(appCanvasConfig.canvas.app.id, "C:\\Apps\\Editor.exe");
+  assert.deepEqual(canvasSelectionProblems(appCanvasProject), []);
+  const appNewProject = path.join(root, "app-new-project");
+  const appCreated = spawnSync(
+    process.execPath,
+    [path.join(scripts, "new_project.mjs"), "--dir", appNewProject, "--title", "注册表应用画布", "--canvas-from-registry"],
+    { encoding: "utf8", windowsHide: true, env: { ...process.env } },
+  );
+  assert.equal(appCreated.status, 0, `${appCreated.stdout}\n${appCreated.stderr}`);
+  const appNewConfig = JSON.parse(
+    fs.readFileSync(path.join(appNewProject, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(appNewConfig.canvas.ui_target, "app");
+  assert.equal(appNewConfig.canvas.app.id, "C:\\Apps\\Editor.exe");
+  assert.deepEqual(canvasSelectionProblems(appNewProject), []);
+  selectCanvas("mock-canvas");
+
   const sourceAdded = await runCli([
     "--add-source",
     "--id",
@@ -370,6 +425,84 @@ try {
     "mock-canvas",
     "添加/选择生成源不能改动画布选择",
   );
+
+  const appSourceAdded = await runCli([
+    "--add-source",
+    "--id",
+    "app-source",
+    "--label",
+    "独立应用生成源",
+    "--provider",
+    "app-external",
+    "--app-id",
+    "F:\\Apps\\Canvas.exe",
+    "--window-title",
+    "Canvas Board",
+    "--launch-app",
+  ]);
+  assert.equal(appSourceAdded.status, 0, `${appSourceAdded.stdout}\n${appSourceAdded.stderr}`);
+  const appSourceEntry = readRegistry().generation_sources.find(
+    (item) => item.id === "app-source",
+  );
+  assert.equal(appSourceEntry.ui_target, "app");
+  assert.equal(appSourceEntry.app.id, "F:\\Apps\\Canvas.exe");
+  assert.equal(appSourceEntry.app.window_title, "Canvas Board");
+  assert.equal(appSourceEntry.app.launch, true);
+  assert.equal(appSourceEntry.web_url, undefined);
+  assert.equal(appSourceEntry.contract_role, "external");
+  assert.deepEqual(appSourceEntry.mcp, {});
+
+  const pureWebSource = await runCli([
+    "--add-source",
+    "--id",
+    "pure-web-source",
+    "--label",
+    "纯网页生成源",
+    "--provider",
+    "pure-web",
+    "--web-url",
+    "https://pure.example.com/ui",
+  ]);
+  assert.equal(pureWebSource.status, 0, `${pureWebSource.stdout}\n${pureWebSource.stderr}`);
+  const pureWebEntry = readRegistry().generation_sources.find(
+    (item) => item.id === "pure-web-source",
+  );
+  assert.equal(pureWebEntry.ui_target, "web");
+  assert.equal(pureWebEntry.contract_role, "external");
+  assert.deepEqual(pureWebEntry.mcp, {});
+
+  const missingAppSource = await runCli([
+    "--add-source",
+    "--id",
+    "missing-app-source",
+    "--label",
+    "缺应用目标",
+    "--provider",
+    "app-external",
+    "--codex-server",
+    "mock-draft",
+    "--ui-target",
+    "app",
+  ]);
+  assert.notEqual(missingAppSource.status, 0);
+  assert.match(missingAppSource.stderr, /--app-id/);
+
+  const appSourceSelected = await runCli(["--select-source", "app-source"]);
+  assert.equal(appSourceSelected.status, 0, `${appSourceSelected.stdout}\n${appSourceSelected.stderr}`);
+  const appSourceProject = path.join(root, "app-source-project");
+  fs.mkdirSync(path.join(appSourceProject, "00_producer"), { recursive: true });
+  fs.writeFileSync(
+    path.join(appSourceProject, "00_producer/project.json"),
+    JSON.stringify({ title: "应用生成源", canvas: { provider: "mock", workspace: "canvas", board: "board-a" } }, null, 2),
+  );
+  applySelection(appSourceProject, { force: true });
+  const appSourceConfig = JSON.parse(
+    fs.readFileSync(path.join(appSourceProject, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(appSourceConfig.generation_source.ui_target, "app");
+  assert.equal(appSourceConfig.generation_source.app.id, "F:\\Apps\\Canvas.exe");
+  assert.equal(appSourceConfig.generation_source.web_url, undefined);
+  assert.deepEqual(canvasSelectionProblems(appSourceProject), []);
 
   const sourceSelected = await runCli(["--select-source", "external-source"]);
   assert.equal(sourceSelected.status, 0, `${sourceSelected.stdout}\n${sourceSelected.stderr}`);

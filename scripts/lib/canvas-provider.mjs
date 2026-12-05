@@ -40,6 +40,33 @@ export const MEDIA_NODE_TOOLS = [
 // - computer-use：MCP 只负责建节点和配置，提交由 Computer Use 在画布界面点击。
 export const GENERATION_SUBMIT_MODES = ["mcp", "computer-use"];
 
+export const UI_TARGETS = ["web", "app"];
+
+export function normalizeUiTarget(raw = {}, fallback = "web") {
+  const declared = String(raw.ui_target || raw.uiTarget || "").trim().toLowerCase();
+  if (UI_TARGETS.includes(declared)) return declared;
+  if (raw.web_url || raw.webUrl) return "web";
+  if (raw.app && typeof raw.app === "object" && (raw.app.id || raw.app.exe)) return "app";
+  if (raw.app_id || raw.appId) return "app";
+  return fallback;
+}
+
+export function normalizeAppTarget(raw = {}) {
+  const app = raw.app && typeof raw.app === "object" ? raw.app : {};
+  const id = String(app.id || app.exe || raw.app_id || raw.appId || "").trim();
+  if (!id) return null;
+  const windowTitle = String(
+    app.window_title || app.windowTitle || raw.window_title || raw.windowTitle || "",
+  ).trim();
+  const launch =
+    app.launch === true || raw.launch_app === true || raw.launchApp === true;
+  return {
+    id,
+    ...(windowTitle ? { window_title: windowTitle } : {}),
+    ...(launch ? { launch: true } : {}),
+  };
+}
+
 const SECRET_KEY_PATTERN =
   /(^|[-_.])(token|secret|password|passwd|credential|authorization|auth[-_]?token|access[-_]?token|api[-_]?key|apikey|cookie)([-_.]|$)/i;
 const SECRET_VALUE_PATTERN =
@@ -236,6 +263,8 @@ export function generationSourceOf(project) {
   const webUrl = String(raw.web_url || raw.webUrl || "").trim();
   const server = String(raw.server || mcp.server || "").trim();
   const provider = String(raw.provider || raw.id || server || "").trim();
+  const app = normalizeAppTarget(raw);
+  const uiTarget = normalizeUiTarget(raw, "web");
   const enabled =
     raw.enabled !== false && Boolean(provider || server || webUrl || Object.keys(mcp).length);
   const modelProbeUrls = {
@@ -250,6 +279,8 @@ export function generationSourceOf(project) {
     label: String(raw.label || provider || "外部生成源").trim(),
     server,
     webUrl,
+    uiTarget,
+    app,
     modelProbeUrls,
     submit: String(raw.submit || raw.generation_submit || "computer-use").trim(),
     contractRole: String(raw.contract_role || raw.contractRole || "").trim() || null,
@@ -284,6 +315,8 @@ export function canvasConfigOf(project) {
     ...(base.model_probe_urls || {}),
     ...(own.model_probe_urls || {}),
   };
+  const merged = { ...base, ...own };
+  const app = normalizeAppTarget(merged);
   return {
     provider,
     label: String(base.label || own.label || (provider === "toonflow" ? "Toonflow" : provider)),
@@ -292,6 +325,8 @@ export function canvasConfigOf(project) {
     webUrl: String(
       own.web_url || own.webUrl || base.web_url || base.webUrl || "",
     ).trim(),
+    uiTarget: normalizeUiTarget(merged, "web"),
+    app,
     modelProbeUrls: Object.fromEntries(
       Object.entries(modelProbeUrls)
         .map(([key, value]) => [String(key).trim(), String(value ?? "").trim()])

@@ -78,6 +78,19 @@ const canvasExplicit =
   args["canvas-provider"] !== undefined ||
   args["canvas-workspace"] !== undefined ||
   args["canvas-board"] !== undefined;
+const canvasApp = registeredCanvas
+  ? registeredCanvas.app || null
+  : canvasExplicit
+    ? null
+    : existingProject?.canvas?.app || null;
+const canvasUiTarget = String(
+  registeredCanvas?.ui_target ||
+    (registeredCanvas?.app?.id
+      ? "app"
+      : canvasExplicit
+        ? "web"
+        : existingProject?.canvas?.ui_target || (existingProject?.canvas?.app?.id ? "app" : "web")),
+).trim();
 const canvasWebUrl = registeredCanvas
   ? registeredCanvas.web_url || ""
   : canvasExplicit
@@ -98,7 +111,9 @@ const generationSource = registeredSource
         registeredSource.mcp && Object.keys(registeredSource.mcp).length
           ? registeredSource.mcp
           : null,
-      web_url: registeredSource.web_url,
+      ui_target: registeredSource.ui_target || "web",
+      ...(registeredSource.web_url ? { web_url: registeredSource.web_url } : {}),
+      ...(registeredSource.app?.id ? { app: registeredSource.app } : {}),
       ...(registeredSource.model_probe_urls
         ? { model_probe_urls: registeredSource.model_probe_urls }
         : {}),
@@ -660,6 +675,8 @@ const project = {
     workspace: canvasWorkspace,
     board: canvasBoard,
     generation_submit: canvasGeneration,
+    ui_target: canvasUiTarget,
+    ...(canvasApp?.id ? { app: canvasApp } : {}),
     ...(canvasMcp ? { mcp: canvasMcp } : {}),
     ...(canvasWebUrl ? { web_url: canvasWebUrl } : {}),
     ...(Object.keys(canvasModelProbeUrls).length
@@ -785,6 +802,8 @@ if (registeredCanvas || canvasExplicit || !fs.existsSync(selectionFile)) {
     workspace: canvasWorkspace,
     board: canvasBoard,
     generation_submit: canvasGeneration,
+    ui_target: canvasUiTarget,
+    ...(canvasApp?.id ? { app: canvasApp } : {}),
     ...(canvasMcp ? { mcp: canvasMcp } : {}),
     ...(canvasWebUrl ? { web_url: canvasWebUrl } : {}),
     ...(Object.keys(canvasModelProbeUrls).length
@@ -797,7 +816,9 @@ if (registeredCanvas || canvasExplicit || !fs.existsSync(selectionFile)) {
             provider: generationSource.provider,
             label: generationSource.label,
             server: generationSource.server || null,
-            web_url: generationSource.web_url,
+            ui_target: generationSource.ui_target || "web",
+            ...(generationSource.web_url ? { web_url: generationSource.web_url } : {}),
+            ...(generationSource.app?.id ? { app: generationSource.app } : {}),
             submit: "computer-use",
           },
         }

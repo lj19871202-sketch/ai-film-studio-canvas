@@ -97,6 +97,8 @@ export function planDigest(plan) {
           id: plan.generation_source.id,
           provider: plan.generation_source.provider,
           web_url: plan.generation_source.web_url,
+          ui_target: plan.generation_source.ui_target || "web",
+          app: plan.generation_source.app || null,
           submit: plan.generation_source.submit,
           intake_dir: plan.generation_source.intake_dir,
         }
@@ -271,10 +273,22 @@ export async function buildUiPlan({ project, stage, skillDir }) {
         "只有画布 MCP 不能提交生成，或配置了网页端生成源时才运行本命令。",
     );
   }
-  if (source.enabled && !source.webUrl) {
+  if (canvas.uiTarget === "app" && !canvas.app?.id) {
+    throw new Error(
+      `画布 ${canvas.provider} 标记为独立应用目标，但缺少 app.id；Computer Use 无法定位窗口。` +
+        "先在 project.json 的 canvas 补 app.id，或重新用 --app-id 登记画布。",
+    );
+  }
+  if (source.enabled && source.uiTarget === "app" && !source.app?.id) {
+    throw new Error(
+      `生成源 ${source.label || source.id} 缺少应用目标；Computer Use 无法定位窗口。` +
+        "先在 project.json 的 generation_source 补 app.id，或重新用 --app-id 登记。",
+    );
+  }
+  if (source.enabled && source.uiTarget !== "app" && !source.webUrl) {
     throw new Error(
       `生成源 ${source.label || source.id} 缺少 web_url；Computer Use 无法打开模型网页端。` +
-        "先在 project.json 的 generation_source 补 web_url。",
+        "先在 project.json 的 generation_source 补 web_url，或改用 ui_target=app。",
     );
   }
   const sourceInfo = source.enabled
@@ -282,7 +296,10 @@ export async function buildUiPlan({ project, stage, skillDir }) {
         id: source.id,
         provider: source.provider,
         label: source.label,
-        web_url: source.webUrl,
+        ui_target: source.uiTarget,
+        ...(source.uiTarget === "app"
+          ? { app: source.app }
+          : { web_url: source.webUrl }),
         submit: "computer-use",
         intake_dir: GENERATION_SOURCE_INTAKE,
         ...(Object.keys(source.modelProbeUrls || {}).length
@@ -297,7 +314,13 @@ export async function buildUiPlan({ project, stage, skillDir }) {
     const plan = {
       version: 1,
       stage,
-      canvas: { provider: canvas.provider, workspace: canvas.workspace, board: canvas.board },
+      canvas: {
+        provider: canvas.provider,
+        workspace: canvas.workspace,
+        board: canvas.board,
+        ui_target: canvas.uiTarget || "web",
+        ...(canvas.uiTarget === "app" && canvas.app ? { app: canvas.app } : {}),
+      },
       generation_source: sourceInfo,
       generation_submit: "computer-use",
       created_at: new Date().toISOString(),
@@ -373,7 +396,13 @@ export async function buildUiPlan({ project, stage, skillDir }) {
     const plan = {
       version: 1,
       stage,
-      canvas: { provider: canvas.provider, workspace: canvas.workspace, board: canvas.board },
+      canvas: {
+        provider: canvas.provider,
+        workspace: canvas.workspace,
+        board: canvas.board,
+        ui_target: canvas.uiTarget || "web",
+        ...(canvas.uiTarget === "app" && canvas.app ? { app: canvas.app } : {}),
+      },
       generation_source: sourceInfo,
       generation_submit: "computer-use",
       created_at: new Date().toISOString(),

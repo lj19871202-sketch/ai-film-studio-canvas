@@ -60,21 +60,21 @@ node "$skill/scripts/plan_channels.mjs" --project $project --provider "<供应�
 
 命令只做预检、不写回时，不带这两个来源参数是正常的；只有要改 `project.json` 才强制要求来源。
 
-## 可选：网页端模型探测（Computer Use）
+## 可选：网页端/应用界面模型探测（Computer Use）
 
-有些画布的模型只出现在网页端模型选择器里，MCP `node:getConfig` 返回的 `models[]` 不包含它。此时 `plan_channels.mjs` 会把它当成“不存在”，导致用户无法选择。先做一次独立探测，把网页端观察结果留痕，再回到正常渠道预检。
+有些画布的模型只出现在网页端或独立应用界面的模型选择器里，MCP `node:getConfig` 返回的 `models[]` 不包含它。此时 `plan_channels.mjs` 会把它当成“不存在”，导致用户无法选择。先做一次独立探测，把界面观察结果留痕，再回到正常渠道预检。
 
 探测不是新的工作流阶段，不改变 13 阶段顺序，也不产生费用：
 
-外部画布 MCP 能力不完整时，继续用 Toonflow 作主画布，并把该工具登记为 `generation_source`。`plan_channels.mjs` 会把其网页端模型与 Toonflow 内置模型放进同一清单，并给模型标记 `generation_submit: "computer-use"` 与来源 ID。
+外部画布 MCP 能力不完整、甚至没有 MCP 时，继续用 Toonflow 作主画布，并把该工具登记为 `generation_source`。生成源不要求 MCP；`plan_channels.mjs` 会把其中已确认的网页端或应用端模型与 Toonflow 内置模型放进同一清单，并给模型标记 `generation_submit: "computer-use"` 与来源 ID。没有 MCP 的生成源必须先用 `cu_model_probe.mjs` 观察并由用户确认模型。
 
-先补网页端地址。默认读 `canvas.web_url` 和 `canvas.model_probe_urls.image/video`；启用外部生成源时优先读 `generation_source.web_url` 和 `generation_source.model_probe_urls`。省略分媒体链接时回退到对应 `web_url`。链接不要带 token、API key 或用户名密码。
+先补目标。网页画布默认读 `canvas.web_url` 和 `canvas.model_probe_urls.image/video`；启用外部生成源时优先读 `generation_source.web_url` 和 `generation_source.model_probe_urls`。省略分媒体链接时回退到对应 `web_url`。独立应用写 `ui_target: "app"` 和 `app.id`，可加 `app.window_title` 定位窗口，不需要 `web_url`。链接不要带 token、API key 或用户名密码。
 
 ```powershell
-# 1. 生成探测计划；先打印画布网页端/模型选择页，只观察模型选择器
+# 1. 生成探测计划；先打印画布网页端/应用目标，只观察模型选择器
 node scripts/cu_model_probe.mjs --project <项目> --plan --media video
 
-# 2. Computer Use 打开画布，截图模型列表；不点击生成
+# 2. Computer Use 打开画布网页或应用窗口，截图模型列表；不点击生成
 node scripts/cu_model_probe.mjs --project <项目> --record --media video `
   --label "<界面显示名>" --provider-id "<供应商ID>" --model-id "<模型ID>" `
   --mode "imageReference:9,singleImage" --limit-image 9 `
@@ -92,11 +92,11 @@ node scripts/plan_channels.mjs --project <项目>
 规则：
 
 - 记录状态是 `planned → observed → confirmed`。没有 `--plan` 不能登记；没有截图不能 `observed`；没有 `--from-user` 和 `--note` 不能 `confirmed`。
-- `--plan` 输出实际 `网页端` 和 `模型选择页`；启用生成源时明确标注“外部生成源网页端”。缺失时提示补配置，不要用 MCP API 地址代替。
-- 网页显示名不等于真实型号。必须同时给出 `providerId`、`modelId` 和视频 `mode`；缺任一项只能作为候选，不能用于生成。
+- `--plan` 输出实际 `网页端` 和 `模型选择页`，或 `画布应用` / `外部生成源应用`；启用生成源时明确标注来源。缺失时提示补配置，不要用 MCP API 地址代替。
+- 界面显示名不等于真实型号。必须同时给出 `providerId`、`modelId` 和视频 `mode`；缺任一项只能作为候选，不能用于生成。
 - 截图必须放在 `08_records/cu-model-probe/evidence/`，记录会保存 SHA-256。截图被替换或删除后，旧确认自动失效。
-- 探测记录在确认后被修改，或画布 `provider/workspace/board`、生成源 `id/web_url/submit` 变化，旧确认会失效。
-- 画布 `generation_submit=mcp` 且没有外部生成源时，网页端独有模型会被阻断。启用 `generation_source.submit=computer-use` 后，它与主画布内置模型一起进入同一份渠道清单。
+- 探测记录在确认后被修改，或画布 `provider/workspace/board/ui_target/app`、生成源 `id/web_url/app/submit` 变化，旧确认会失效。
+- 画布 `generation_submit=mcp` 且没有外部生成源时，网页端或应用端独有模型会被阻断。启用 `generation_source.submit=computer-use` 后，它与主画布内置模型一起进入同一份渠道清单。
 - 生成源模型不会强写进 Toonflow 节点的 `providerId/modelId`；节点只承载提示词、比例、分辨率和参考，结果由 Computer Use 生成后回灌。
 - 探测确认不写 `channel_status`，不替代路线/模型选择。用户仍需用 `plan_channels.mjs --from-user` 正式选路线和模型。
 

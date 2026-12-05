@@ -18,7 +18,7 @@ if (args.help) {
   console.log(`用法：node scripts/ui_generation.mjs --project <项目> <命令>
 
 适用于画布 MCP 只能建节点/配提示词、不能在 MCP 内提交生成的画布。
-提交由 Computer Use 在画布界面点击，脚本只负责计划、授权留痕和结果回填。
+提交由 Computer Use 在画布网页或独立应用窗口点击，脚本只负责计划、授权留痕和结果回填。
 
   --plan --stage assets|frames|videos   扫描已配置节点，生成界面提交计划
   --begin --stage <阶段> --allow-paid --from-user --budget-note "<说明>"
@@ -52,7 +52,7 @@ function printStatus(plan) {
   if (plan.generation_source) {
     console.log(
       `生成源：${plan.generation_source.label}（${plan.generation_source.provider}）` +
-        ` 提交=computer-use 网页端=${plan.generation_source.web_url}`,
+        ` 提交=computer-use ${targetText(plan.generation_source)}`,
     );
   }
   console.log(`总数 ${(plan.tasks || []).length}；待提交 ${count("pending_ui_submit")}；已提交 ${count("submitted")}；成功 ${count("succeeded")}；失败 ${count("failed")}；已回填 ${count("reconciled")}`);
@@ -67,6 +67,19 @@ function printStatus(plan) {
   }
 }
 
+function targetText(target) {
+  if (!target) return "目标=未配置";
+  if (target.ui_target === "app" || target.app?.id) {
+    const app = target.app || {};
+    return (
+      `应用=${app.id || "未配置"}` +
+      (app.window_title ? `（窗口 ${app.window_title}）` : "") +
+      (app.launch ? " 未开时启动" : "")
+    );
+  }
+  return `网页端=${target.web_url || "未配置"}`;
+}
+
 try {
   if (args.plan) {
     const stage = String(args.stage || "").trim();
@@ -76,10 +89,10 @@ try {
     else {
       console.log(`已生成 Computer Use 计划：${plan.tasks.length} 个节点。`);
       if (plan.generation_source) {
-        console.log(`生成源网页端：${plan.generation_source.web_url}`);
+        console.log(`生成源${targetText(plan.generation_source)}`);
         console.log(`生成结果保存目录：${GENERATION_SOURCE_INTAKE}/`);
         console.log(
-          "把生成源网页端的结果下载为 <source_stem>.png/jpg/webp 或 .mp4/.mov/webm；--reconcile 会自动复制并回灌 Toonflow 节点。",
+          "把生成源界面的结果导出为 <source_stem>.png/jpg/webp 或 .mp4/.mov/webm；--reconcile 会自动复制并回灌 Toonflow 节点。",
         );
       }
       console.log("下一步：核对节点后取得用户付费授权，再运行 --begin --allow-paid --from-user --budget-note \"<额度>\"。");

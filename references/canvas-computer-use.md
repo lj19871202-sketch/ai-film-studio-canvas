@@ -3,15 +3,15 @@
 适用于两类场景：
 
 - 主画布 MCP 能建节点、改提示词和读状态，但不能在 MCP 内提交图片/视频生成；
-- 另一个画布的 MCP 能力不完整，但网页端能生成；此时 Toonflow 仍是主画布，该工具登记为外部生成源，Computer Use 在生成源网页端提交，结果回灌 Toonflow 节点。
+- 另一个画布或工具的 MCP 能力不完整，甚至完全没有 MCP，但网页端或独立应用能生成；此时 Toonflow 仍是主画布，该工具登记为外部生成源，Computer Use 在生成源网页端或应用窗口提交，结果回灌 Toonflow 节点。
 
-MCP 仍是画布操作入口；Computer Use 只补“在正确的网页端点击生成按钮”这一段。
+MCP 仍是画布操作入口；Computer Use 只补“在正确的网页端或应用窗口点击生成按钮”这一段。
 
 ## 0. 可选：模型探测（不提交生成）
 
-如果模型只存在于网页端模型选择器、MCP 模型清单没有返回，先用 `cu_model_probe.mjs` 做一次模型探测，再进入渠道预检：
+如果模型只存在于网页端或独立应用界面的模型选择器、MCP 模型清单没有返回，先用 `cu_model_probe.mjs` 做一次模型探测，再进入渠道预检：
 
-默认读 `canvas.web_url` / `canvas.model_probe_urls`；启用外部生成源时优先读 `generation_source.web_url` / `generation_source.model_probe_urls`。`--plan` 会先输出实际链接；先把它发给用户或用 Computer Use 打开，再观察模型选择器。链接不得带 token、API key 或用户名密码。
+默认读 `canvas.web_url` / `canvas.model_probe_urls`；启用外部生成源时优先读 `generation_source`。网页目标用 `web_url` / `model_probe_urls`，独立应用目标用 `app.id` / `app.window_title`。`--plan` 会先输出实际目标；先把它发给用户或用 Computer Use 打开，再观察模型选择器。链接不得带 token、API key 或用户名密码。
 
 ```powershell
 node scripts/cu_model_probe.mjs --project <项目> --plan --media video
@@ -23,9 +23,9 @@ node scripts/cu_model_probe.mjs --project <项目> --confirm --media video --id 
   --from-user --note "用户确认型号、线路与参考上限"
 ```
 
-探测阶段只打开模型选择器并截图，**不点击生成**；不改提示词、比例、参考图和模型配置。探测确认只证明用户认定了网页显示名对应的 `providerId/modelId` 与能力，不会写入 `project.json` 的 `channels`，也不能绕过渠道闸门。
+探测阶段只打开模型选择器并截图，**不点击生成**；不改提示词、比例、参考图和模型配置。探测确认只证明用户认定了界面显示名对应的 `providerId/modelId` 与能力，不会写入 `project.json` 的 `channels`，也不能绕过渠道闸门。
 
-画布 `generation_submit=mcp` 且没有外部生成源时，网页端独有模型会被 `plan_channels.mjs` 阻断。启用 `generation_source.submit=computer-use` 后，模型与内置模型一起进入渠道清单；生成源模型不会写入 Toonflow 节点的 `providerId/modelId`，避免未知模型被 `node:setConfig` 拒绝。
+画布 `generation_submit=mcp` 且没有外部生成源时，网页端或应用端独有模型会被 `plan_channels.mjs` 阻断。启用 `generation_source.submit=computer-use` 后，模型与内置模型一起进入渠道清单；生成源模型不会写入 Toonflow 节点的 `providerId/modelId`，避免未知模型被 `node:setConfig` 拒绝。
 
 ## 0.1 外部生成源模式
 
@@ -44,6 +44,7 @@ node scripts/cu_model_probe.mjs --project <项目> --confirm --media video --id 
     "label": "<SOURCE_LABEL>",
     "provider": "<SOURCE_PROVIDER>",
     "server": "<CODEX_MCP_SERVER>",
+    "ui_target": "web",
     "web_url": "https://<生成源网页端>",
     "model_probe_urls": {
       "image": "https://<生成源网页端>/<图片模型选择页>",
@@ -53,6 +54,30 @@ node scripts/cu_model_probe.mjs --project <项目> --confirm --media video --id 
   }
 }
 ```
+
+独立应用把 `ui_target` 改为 `app`，不需要 `web_url`：
+
+```json
+{
+  "generation_source": {
+    "id": "<SOURCE_ID>",
+    "label": "<SOURCE_LABEL>",
+    "provider": "<SOURCE_PROVIDER>",
+    "server": "<CODEX_MCP_SERVER>",
+    "ui_target": "app",
+    "app": {
+      "id": "F:\\Apps\\Canvas.exe",
+      "window_title": "Canvas Board",
+      "launch": true
+    },
+    "submit": "computer-use"
+  }
+}
+```
+
+`app.id` 用 Computer Use `list_apps()` 返回的应用 ID 或 `.exe` 路径；`window_title` 用于多窗口时精确定位；`launch: true` 表示窗口未开时先启动。应用目标没有 `web_url` 时，`ui_generation.mjs --plan` 和 `cu_model_probe.mjs --plan` 会输出应用目标，而不是报缺少网页地址。
+
+生成源不要求 MCP。没有 MCP 时不会自动提供模型清单；先通过 `cu_model_probe.mjs` 观察并让用户确认型号、线路和参考上限，确认记录才会进入渠道清单。
 
 行为约束：
 
@@ -87,7 +112,7 @@ node scripts/cu_model_probe.mjs --project <项目> --confirm --media video --id 
 只有同时满足以下条件才使用本流程：
 
 - 画布通过完整结构契约（`canvas-contract` 为 `full`），或者主画布是 Toonflow 且已配置外部生成源。
-- 主画布/生成源界面能提交生成；主画布 MCP 没有生成工具，或当前模型只存在于生成源网页端。
+- 主画布/生成源界面能提交生成；主画布 MCP 没有生成工具，或当前模型只存在于生成源网页端/应用界面。
 - 用户已确认本轮生成预算。界面点击和 MCP 提交一样计费。
 
 ## 2. 配置节点
@@ -135,7 +160,7 @@ node scripts/ui_generation.mjs --project <项目> --begin --stage assets `
 
 ## 5. Computer Use 操作
 
-用当前环境的 Computer Use 工具打开画布界面，只执行计划内动作：
+用当前环境的 Computer Use 工具打开画布网页，或用 `app.id` / `window_title` 绑定独立应用窗口，只执行计划内动作：
 
 1. 按 `label` / `node_id` 定位节点，确认模型、比例、提示词。
 2. 点击该节点的生成按钮。一次只提交计划内的一批，不能顺手提交计划外节点。
