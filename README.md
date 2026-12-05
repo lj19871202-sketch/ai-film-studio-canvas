@@ -7,7 +7,7 @@
 [![Version](https://img.shields.io/badge/version-1.14.1-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
-[![Tests](https://img.shields.io/badge/tests-47%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Tests](https://img.shields.io/badge/tests-52%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Codex Skill](https://img.shields.io/badge/Codex-Skill-6f42c1.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 
 [快速开始](#快速开始) · [13 阶段](#13-阶段工作流) · [画布接入](#画布接入) · [项目结构](#项目结构) · [测试](#测试) · [部署](DEPLOYMENT.md)
@@ -197,6 +197,10 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 不同模型对提示词结构、参考标签、语言、长度和负面词字段的要求并不相同。技能内置
 `references/model-prompt-specs.json`，只按完整 `provider/modelId` 精确匹配，不按模型名称
 猜厂商规则。解析顺序是模型 `prompt_profile` → 规范目录 → 能力推导。
+外部生成源的探测记录受命令行字段限制，`prompt_profile` 也可以写成字符串：规范目录的
+完整 `provider/modelId`、规范 `id`，或已实现的渲染器名
+（`minimax-h3-fl2va` / `minimax-h3-ref2va` / `seedance2`）。写成其他字符串会按
+`prompt-spec-invalid-declared` 在渠道预检阻断，不会静默回退通用模板。
 
 ```powershell
 node scripts/prompt_specs.mjs --list
@@ -320,7 +324,7 @@ node $s/ui_generation.mjs --project $p --reconcile --stage assets
 node $s/canvas_workflow.mjs --project $p --stage assets --detach
 ```
 
-Computer Use 只点击计划内节点的生成按钮；提示词、模型和比例不得在界面临时改写。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。外部生成源的结果先放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再复制到计划路径并调用 `node:setImage` / `node:setVideo` 回灌画布节点。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。
+Computer Use 只点击计划内节点的生成按钮；提示词、模型和比例不得在界面临时改写。计划里的 `prompt` 是提交版，`prompt_reference` 是对照版；双语任务缺对照版会直接阻断，不能只带一版进界面。外部生成源确认到 MiniMax H3 时，探测记录用 `--prompt-profile minimax-h3-fl2va` 或 `minimax-h3-ref2va` 声明渲染器，且必须与用户确认的真实路线一致。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。外部生成源的结果先放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再复制到计划路径并调用 `node:setImage` / `node:setVideo` 回灌画布节点。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。
 
 如果模型只出现在网页端选择器、MCP 清单没有返回，先做可选的模型探测：
 
