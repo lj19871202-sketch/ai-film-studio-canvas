@@ -19,6 +19,7 @@ import { textStrategyOf } from "./lib/text-strategy.mjs";
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { assertCanvasBoardFresh } from "./lib/canvas-board.mjs";
 import { enforceDirectingGates } from "./lib/directing-gates.mjs";
+import { normalizeResolution } from "./lib/output-spec.mjs";
 
 /**
  * 付费前静态预检：只读本地文件，不连 Toonflow、不计费。
@@ -239,14 +240,26 @@ for (const shot of shots) {
     )
       .trim()
       .toLowerCase();
+    const resolutionTier = normalizeResolution(resolution);
     const entries = model.duration_resolution || [];
-    const scoped = resolution
+    const exact = resolution
       ? entries.filter((entry) =>
           (entry.resolution || []).some(
-            (item) => String(item).trim().toLowerCase() === resolution,
+            (item) => String(item || "").trim().toLowerCase() === resolution,
           ),
         )
       : [];
+    const tier = resolution && !exact.length
+      ? entries.filter((entry) =>
+          (entry.resolution || []).some(
+            (item) => {
+              const text = String(item || "").trim();
+              return Boolean(text && resolutionTier && normalizeResolution(text) === resolutionTier);
+            },
+          ),
+        )
+      : [];
+    const scoped = exact.length ? exact : tier;
     const maxSeconds = Math.max(
       0,
       ...(scoped.length ? scoped : entries).flatMap((entry) =>

@@ -36,7 +36,13 @@ import {
   probeLinksOf,
   rawModelFromProbe,
 } from "./lib/cu-model-probe.mjs";
-import { outputSpecProblems, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
+import {
+  RESOLUTIONS,
+  normalizeResolution,
+  outputSpecProblems,
+  ratioSupportProblem,
+  videoRatioSupportProblem,
+} from "./lib/output-spec.mjs";
 import {
   detectModelFamily,
   promptSpecPolicyOf,
@@ -64,6 +70,8 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段长度，默认 3（仅当模型声明 videoReference 时生效）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
+  --video-generation-resolution <档位>
+                           视频模型实际生成档位；母版分辨率仍由 --resolution 决定
   --prompt-language <模式> auto / mixed / zh / en / bilingual；英文与双语需要分镜补 prompt_i18n.en
   --from-user              证明路线/模型是用户选的；缺它（也没 --assume）时拒绝写确认记录
   --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
@@ -95,6 +103,8 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段长度，默认 3（仅当模型声明 videoReference 时生效）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
+  --video-generation-resolution <档位>
+                           视频模型实际生成档位；母版分辨率仍由 --resolution 决定
   --prompt-language <模式> auto / mixed / zh / en / bilingual；英文与双语需要分镜补 prompt_i18n.en
   --from-user              证明路线/模型是用户选的；缺它（也没 --assume）时拒绝写确认记录
   --assume                 用户明确说“你定”后由 Agent 决定，并如实记录来源
@@ -488,9 +498,29 @@ if (
   );
   process.exit(1);
 }
-const resolutionRequested = String(
+const resolutionInput = String(
   args.resolution || config.resolution || config.channels?.resolution || config.production_profile?.resolution || "",
 ).trim() || null;
+const resolutionRequested = normalizeResolution(resolutionInput);
+if (resolutionInput && !resolutionRequested) {
+  console.error(`分辨率 "${resolutionInput}" 不在允许档位：${RESOLUTIONS.join(" / ")}。`);
+  process.exit(1);
+}
+const videoGenerationResolutionInput = String(
+  args["video-generation-resolution"] ||
+    config.channels?.video_generation_resolution ||
+    config.production_profile?.video_generation_resolution ||
+    "",
+).trim() || null;
+const videoGenerationResolutionRequested = normalizeResolution(
+  videoGenerationResolutionInput,
+);
+if (videoGenerationResolutionInput && !videoGenerationResolutionRequested) {
+  console.error(
+    `视频生成分辨率 "${videoGenerationResolutionInput}" 不在允许档位：${RESOLUTIONS.join(" / ")}。`,
+  );
+  process.exit(1);
+}
 const ref2vaTailSeconds =
   args["ref2va-tail-seconds"] === undefined
     ? 3
@@ -669,47 +699,76 @@ for (const item of [effectiveVideo, effectiveVideoFl2va, effectiveVideoRef2va].f
 }
 // 分辨率必须取模型真的声明过的一档：手写一个它没有的档位，
 // 生成时会静默回落到最后一档，时长上限也跟着算错。
+const generationResolutionRequested =
+  videoGenerationResolutionRequested || resolutionRequested;
 const resolutionModels = wantsMixed
   ? [effectiveVideoFl2va, effectiveVideoRef2va]
   : [effectiveVideo];
 const resolutionChecks = resolutionModels
   .filter(Boolean)
-  .map((item) => resolveResolution(item, resolutionRequested));
+  .map((item) => resolveResolution(item, generationResolutionRequested));
 // 混排是一条成片：两个模型必须共用同一个档位，不能各选各的。
 // 取交集后按 720P 优先规则挑一档，交集为空就阻断。
 const resolutionForMixed = (() => {
   if (!wantsMixed || resolutionChecks.length < 2) return null;
-  const [first, ...rest] = resolutionChecks.map((check) => check.available);
-  const common = first.filter((item) =>
-    rest.every((list) =>
-      list.some((value) => value.toLowerCase() === item.toLowerCase()),
-    ),
+  // 混排只要求两个模型落在同一个标准档位，不要求声明字符串完全一样：
+  // 一个只声明 768P、另一个只声明 720P 时，仍同属 720P 档。
+  const tierSets = resolutionChecks.map(
+    (check) =>
+      new Set(
+        check.available
+          .map((value) => normalizeResolution(value))
+          .filter(Boolean),
+      ),
   );
-  if (!common.length) return { resolution: null, available: [] };
-  const preferred = resolveResolution(
-    { duration_resolution: [{ resolution: common, duration: [1] }] },
-    resolutionRequested,
+  const commonTiers = RESOLUTIONS.filter((tier) =>
+    tierSets.every((set) => set.has(tier)),
   );
-  return { resolution: preferred.resolution || common.at(-1), available: common };
+  if (!commonTiers.length) return { resolution: null, available: [] };
+  const preferred =
+    generationResolutionRequested && commonTiers.includes(generationResolutionRequested)
+      ? generationResolutionRequested
+      : commonTiers[0];
+  return { resolution: preferred, available: commonTiers };
 })();
 const resolutionUndefined = resolutionChecks.filter(
-  (check) => resolutionRequested && !check.declared,
+  (check) =>
+    generationResolutionRequested &&
+    !check.declared &&
+    check.available.length > 0,
 );
 if (resolutionUndefined.length) {
   const detail = resolutionModels
     .filter(Boolean)
-    .filter((item) => !resolveResolution(item, resolutionRequested).declared)
+    .filter((item) => {
+      const check = resolveResolution(item, generationResolutionRequested);
+      return !check.declared && check.available.length > 0;
+    })
     .map(
       (item) =>
         `${item.spec} 只支持 ${
-          resolveResolution(item, resolutionRequested).available.join("/") || "（未声明档位）"
+          resolveResolution(item, generationResolutionRequested).available.join("/") ||
+          "（未声明档位）"
         }`,
     );
   console.error(
-    `--resolution "${resolutionRequested}" 不是所选模型声明的档位：\n  ${detail.join("\n  ")}\n` +
+    `视频生成分辨率 "${videoGenerationResolutionInput || generationResolutionRequested}" 不是所选模型声明的档位：\n  ${detail.join("\n  ")}\n` +
       "换一个声明过的档位，或换支持该档位的模型。",
   );
   process.exit(1);
+}
+const resolutionUndeclared = resolutionChecks.filter(
+  (check) =>
+    generationResolutionRequested &&
+    !check.declared &&
+    check.available.length === 0,
+);
+if (resolutionUndeclared.length) {
+  console.warn(
+    `所选网页/外部模型未声明时长分辨率表；按用户确认的视频生成档位 ` +
+      `${videoGenerationResolutionInput || generationResolutionRequested} 记录，` +
+      "生成前仍需在界面核对。",
+  );
 }
 if (wantsMixed && resolutionChecks.length >= 2 && !resolutionForMixed?.resolution) {
   console.error(
@@ -725,19 +784,31 @@ if (wantsMixed && resolutionChecks.length >= 2 && !resolutionForMixed?.resolutio
   );
   process.exit(1);
 }
-const resolutionArg =
+const generationResolutionArg =
   (wantsMixed ? resolutionForMixed?.resolution : null) ||
-  resolutionRequested ||
   resolutionChecks
     .map((check) => check.resolution)
     .filter(Boolean)
     .at(-1) ||
-  config.resolution || config.channels?.resolution || null;
+  videoGenerationResolutionInput ||
+  generationResolutionRequested ||
+  null;
+// 母版规格取用户本次复述或项目已保存的输出档位；不能拿视频模型实际
+// 生成档位覆盖，否则切网页模型会把 1080P 母版降成 768P。
+const resolutionArg =
+  (args.resolution ? resolutionRequested : null) ||
+  resolutionInput ||
+  resolutionRequested ||
+  null;
 const selectsModels = Boolean(
   selectedImage || selectedVideo || selectedVideoFl2va || selectedVideoRef2va,
 );
 const needsWrite = Boolean(
-  routeArg || selectsModels || args["segment-link"] || promptLanguageArg,
+  routeArg ||
+    selectsModels ||
+    args["segment-link"] ||
+    args["video-generation-resolution"] ||
+    promptLanguageArg,
 );
 const now = new Date().toISOString();
 
@@ -767,6 +838,9 @@ if (needsWrite) {
   if (selectsModels && !modelSelectionSource) {
     missingProof.push("模型选择来源");
   }
+  if (args["video-generation-resolution"] && !modelSelectionSource) {
+    missingProof.push("视频生成档位选择来源");
+  }
   if (promptLanguageArg && !routeSelectionSource && !modelSelectionSource) {
     missingProof.push("提示词语言选择来源");
   }
@@ -788,6 +862,7 @@ const productionProfile = effectiveRoute
       videoFl2va: effectiveVideoFl2va,
       videoRef2va: effectiveVideoRef2va,
       resolution: resolutionArg,
+      videoGenerationResolution: generationResolutionArg,
       generatedAt: now,
       referenceVideoMaxSeconds: ref2vaTailSeconds,
     })
@@ -1213,6 +1288,7 @@ const modelSelection =
         video_model_ref2va: wantsMixed
           ? selectedVideoRef2va?.spec || confirmedVideoRef2vaSpec || null
           : null,
+        video_generation_resolution: generationResolutionArg,
         ...(args.note ? { note: String(args.note) } : {}),
       }
     : previousModelSelection;
@@ -1352,6 +1428,7 @@ const plan = {
       : null,
     models: videoModels,
   },
+  video_generation_resolution: generationResolutionArg,
   production_profile: productionProfile,
   prompt_specs: promptSpecCheck,
   prompt_spec_gaps: promptSpecGaps,
@@ -1493,6 +1570,12 @@ function profileText(profile) {
   const parts = [
     `路线 ${profile.route || "未选"}`,
     `衔接 ${profile.segment_link_mode || "-"}`,
+    ...(profile.video_generation_resolution &&
+    profile.video_generation_resolution !== profile.resolution
+      ? [
+          `母版 ${profile.resolution || "-"} / 视频生成 ${profile.video_generation_resolution}`,
+        ]
+      : []),
     `单镜最长 ${seconds(profile.max_shot_seconds)}`,
   ];
   if (
@@ -1555,6 +1638,7 @@ const md = `# 输出渠道预检
 }
 - 路线确认：${plan.route_selection ? `已确认（来源：${plan.route_selection.source}）` : "未确认"}
 - 模型确认：${plan.model_selection ? `已确认（来源：${plan.model_selection.source}）` : "未确认"}
+- 视频生成档位：${plan.video_generation_resolution || "未指定"}（母版规格仍为 ${plan.production_profile?.resolution || "未指定"}）
 - 制作约束：${profileText(productionProfile)}
 - 提示词语言：${promptLanguageArg || config.channels?.prompt_language || "auto"}（auto 有 prompt_i18n.en 时自动出中英对照；en/bilingual 需分镜补英文块）
 
@@ -1674,6 +1758,9 @@ if (needsWrite) {
     video_model_ref2va: wantsMixed ? plan.video.selected_ref2va : null,
     model_routes: modelRoutes,
     resolution: resolutionArg,
+    ...(generationResolutionArg
+      ? { video_generation_resolution: generationResolutionArg }
+      : {}),
     prompt_language:
       promptLanguageArg || config.channels?.prompt_language || "auto",
     plan_file: "00_producer/channel-plan.json",

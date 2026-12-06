@@ -169,6 +169,7 @@ export function channelContractOf(config, project = null) {
   // 老项目没有分辨率字段，不能塞一个 null 进摘要：
   // 那会让已封印的分镜全部被判成“渠道变了”。
   const resolution = resolutionOf(config);
+  const videoGenerationResolution = videoGenerationResolutionOf(config);
   const externalSources = externalSourceContractOf(channels);
   const payload = {
     route: String(channels.route || "").trim().toUpperCase(),
@@ -183,6 +184,7 @@ export function channelContractOf(config, project = null) {
     video_model_ref2va: channels.video_model_ref2va || null,
     ...(config.aspect ? { aspect: config.aspect } : {}),
     ...(resolution ? { resolution } : {}),
+    ...(videoGenerationResolution ? { video_generation_resolution: videoGenerationResolution } : {}),
     ...(channels.prompt_language && channels.prompt_language !== "auto"
       ? { prompt_language: channels.prompt_language }
       : {}),
@@ -244,6 +246,22 @@ export function resolutionOf(config) {
   );
 }
 
+/**
+ * 视频生成档位与母版输出规格分开。
+ *
+ * 母版 `resolution` 决定分镜、首帧尺寸、时间线和最终交付；网页生成源可能
+ * 只提供 768P 等模型档位。两者混用会让一次渠道切换把整片母版降级。
+ */
+export function videoGenerationResolutionOf(config) {
+  return (
+    String(
+      config?.channels?.video_generation_resolution ||
+        config?.production_profile?.video_generation_resolution ||
+        "",
+    ).trim() || null
+  );
+}
+
 /** 分镜内容摘要：任何镜头被手改，摘要就变，旧封印自动失效。 */
 export function storyboardDigestOf(board) {
   const shots = (Array.isArray(board) ? board : board?.shots) || [];
@@ -273,6 +291,9 @@ export function contractDiff(sealed = {}, current = {}) {
   // 只在现有值里出现时才比较分辨率，避免老项目被误报。
   if (sealed.aspect || current.aspect) fields.push("aspect");
   if (sealed.resolution || current.resolution) fields.push("resolution");
+  if (sealed.video_generation_resolution || current.video_generation_resolution) {
+    fields.push("video_generation_resolution");
+  }
   if (sealed.prompt_language || current.prompt_language) fields.push("prompt_language");
   if (sealed.external_sources || current.external_sources) fields.push("external_sources");
   return fields

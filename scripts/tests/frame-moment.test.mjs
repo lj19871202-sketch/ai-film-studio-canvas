@@ -25,6 +25,22 @@ const white = frameMomentPrompt({
 assert.match(white.prompt, /满屏纯白/);
 assert.match(white.prompt, /不要退回起拍前/);
 
+const keyframe = frameMomentPrompt({
+  start_state: "他盯着天花板，玩具压在胸口",
+  action: "手指无意识抠玩具边缘",
+  end_state: "眼睛开始发涩",
+  must_hit: ["眼睛开始发涩"],
+});
+assert.match(keyframe.prompt, /他盯着天花板，玩具压在胸口/, "关键帧必须保留起始画面的空间与道具关系");
+assert.match(keyframe.prompt, /手指无意识抠玩具边缘/, "关键帧必须保留动作过程");
+assert.match(keyframe.prompt, /不要退回起拍前/);
+
+const sleep = frameMomentPrompt({
+  end_state: "他睡颜被蓝白光照亮",
+  must_hit: ["他睡颜被蓝白光照亮"],
+});
+assert.match(sleep.prompt, /双眼完全闭合/, "睡颜关键帧必须锁定闭眼");
+
 const locked = helmetLockLine({
   action: "他握拳抵住胸口，六边形核心由暗转亮，头盔横向光带同步闪亮",
   must_hit: ["胸口核心亮起，头盔光带发光"],

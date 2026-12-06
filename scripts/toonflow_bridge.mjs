@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isPaidAllowed } from "./lib/budget.mjs";
@@ -18,6 +19,7 @@ import {
   channelGate,
   confirmedModelOf,
   storyboardContractProblems,
+  videoGenerationResolutionOf,
 } from "./lib/channel-gate.mjs";
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { enforceDirectingGates } from "./lib/directing-gates.mjs";
@@ -88,7 +90,7 @@ import {
   resolutionSelection,
   resolveDeclaredModel,
 } from "./lib/model-selection.mjs";
-import { aspectFromDimensions, imageSizeFor, outputSpecProblems, platformPrompt, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
+import { aspectFromDimensions, imageSizeFor, normalizeResolution, outputSpecProblems, platformPrompt, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
 import { adaptFramePrompt, adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
 import {
   promptLanguagePolicy,
@@ -458,10 +460,17 @@ if (!Number.isFinite(maxShots) || maxShots < 1) {
 }
 const timeoutSec = Number(args.timeout || 900);
 const pollMs = Number(args.poll || 3000);
-const resolutionWanted = String(
-  args.resolution || config.resolution || config.channels?.resolution || config.production_profile?.resolution || "720p",
+const masterResolution = String(
+  args.resolution ||
+    config.resolution ||
+    config.channels?.resolution ||
+    config.production_profile?.resolution ||
+    "720p",
 );
-const imageSizeWanted = String(args["image-size"] || imageSizeFor(resolutionWanted));
+const resolutionWanted = String(
+  videoGenerationResolutionOf(config) || masterResolution,
+);
+const imageSizeWanted = String(args["image-size"] || imageSizeFor(masterResolution));
 const imageTimeoutSec = Number(args["image-timeout"] || 300);
 const framesOnly = Boolean(args["frames-only"]);
 // 并发只开放给“各镜首帧互相独立”的 --frames-only。视频阶段有尾帧/尾段
@@ -937,12 +946,31 @@ function promptStyleContent(shot, { hasFrame = false, hasEndFrame = false, lipSy
 
 function pickDuration(model, wanted) {
   const map = model.durationResolutionMap || [];
-  const declared = (value) =>
-    (value || []).some(
-      (item) => String(item).toLowerCase() === resolutionWanted.toLowerCase(),
+  const wantedTier = normalizeResolution(resolutionWanted);
+  const declaredValue = (value) => {
+    const items = (value || []).map((item) => String(item));
+    const exact = items.find(
+      (item) => item.toLowerCase() === resolutionWanted.toLowerCase(),
     );
-  const entry =
-    map.find((item) => declared(item.resolution)) || map[map.length - 1];
+    if (exact) return exact;
+    return wantedTier
+      ? items.find((item) => normalizeResolution(item) === wantedTier) || null
+      : null;
+  };
+  const declared = (value) => Boolean(declaredValue(value));
+  const exactEntry = map.find((item) =>
+    (item.resolution || []).some(
+      (value) => String(value).toLowerCase() === resolutionWanted.toLowerCase(),
+    ),
+  );
+  const tierEntry = exactEntry
+    ? null
+    : map.find((item) =>
+        (item.resolution || []).some(
+          (value) => Boolean(wantedTier && normalizeResolution(value) === wantedTier),
+        ),
+      );
+  const entry = exactEntry || tierEntry || map[map.length - 1];
   if (!entry) {
     return {
       duration: Math.max(4, Math.round(wanted)),
@@ -952,9 +980,9 @@ function pickDuration(model, wanted) {
   }
   const allowed = (entry.duration || []).slice().sort((a, b) => a - b);
   const resolution =
-    (entry.resolution || []).find((value) => declared([value])) ||
+    declaredValue(entry.resolution) ||
     (entry.resolution || []).at(-1);
-  const resolutionDeclared = declared(entry.resolution);
+  const resolutionDeclared = Boolean(declaredValue(entry.resolution));
   if (!allowed.length) {
     return {
       duration: Math.max(4, Math.round(wanted)),
@@ -2366,6 +2394,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
           reference_video_from: task.reference_video_from,
           audio_reference_files: task.audio_reference_files || [],
           lip_mode: task.lip_sync?.lip_mode || null,
+          generation_resolution: resolutionWanted,
         })
       : null;
     const digestChanged =
@@ -3185,6 +3214,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     lip_mode: lipSync.lip_mode,
     prompt_adapter: modelPromptProfile(model, { route: shotVideoRoute }).token,
     prompt_language: languageState.mode,
+    generation_resolution: resolutionWanted,
   });
   await client.call(
     "nodeTools",
@@ -3497,6 +3527,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       record.takes = [...(record.takes || []), take];
       record.selected_take = take.take_id;
       fs.copyFileSync(sourceAbs, outputAbs);
+      record.clip_sha256 = crypto.createHash("sha256").update(fs.readFileSync(outputAbs)).digest("hex");
       record.clip_fingerprint = clip_fingerprint;
       delete record.clip_stale;
       delete record.clip_stale_reason;

@@ -4,6 +4,18 @@
  * 这份 profile 只记录真实声明过的能力：模型没声明时长档位就写 null，
  * 没声明原生音频也写 null；下游必须把 null 当“未知”而不是“支持”。
  */
+import { normalizeResolution } from "./output-spec.mjs";
+
+/**
+ * 档位声明可能是 768P 这类非标准写法；匹配时必须先按标准档归类，
+ * 但优先保留模型真正声明过的字符串。
+ */
+function resolutionMatches(value, wanted, wantedTier) {
+  const text = String(value || "").trim();
+  if (!text) return false;
+  if (wanted && text.toLowerCase() === wanted.toLowerCase()) return true;
+  return Boolean(wantedTier && normalizeResolution(text) === wantedTier);
+}
 
 /**
  * 同一条 duration_resolution 里的分辨率档位共享一份时长表；不同条目之间
@@ -14,13 +26,24 @@
 export function maxShotSeconds(model, resolution = null) {
   const entries = model?.duration_resolution || [];
   const wanted = String(resolution || "").trim().toLowerCase();
-  const matched = wanted
+  const wantedTier = normalizeResolution(resolution);
+  // 精确档优先：模型同时声明 720P 和 768P 且时长表不同时，
+  // 用户选 720P 就只看 720P 那条，不能把 768P 的更长时间也算进来。
+  const exact = wanted
     ? entries.filter((entry) =>
         (entry.resolution || []).some(
           (value) => String(value).trim().toLowerCase() === wanted,
         ),
       )
     : [];
+  const tier = wanted && !exact.length
+    ? entries.filter((entry) =>
+        (entry.resolution || []).some(
+          (value) => Boolean(wantedTier && normalizeResolution(value) === wantedTier),
+        ),
+      )
+    : [];
+  const matched = exact.length ? exact : tier;
   // 模型没声明这个分辨率时退回全局最大值；调用方会用
   // resolution_declared=false 提示“预检档位与实际请求不一致”。
   const scoped = matched.length ? matched : entries;
@@ -40,9 +63,10 @@ export function maxShotSeconds(model, resolution = null) {
 export function hasResolution(model, resolution) {
   const wanted = String(resolution || "").trim().toLowerCase();
   if (!wanted) return false;
+  const wantedTier = normalizeResolution(resolution);
   return (model?.duration_resolution || []).some((entry) =>
-    (entry.resolution || []).some(
-      (value) => String(value).trim().toLowerCase() === wanted,
+    (entry.resolution || []).some((value) =>
+      resolutionMatches(value, wanted, wantedTier),
     ),
   );
 }
@@ -79,7 +103,12 @@ export function resolveResolution(model, requested = null) {
     const hit = available.find(
       (item) => item.toLowerCase() === wanted.toLowerCase(),
     );
-    return { resolution: hit || null, declared: Boolean(hit), available };
+    if (hit) return { resolution: hit, declared: true, available };
+    const wantedTier = normalizeResolution(wanted);
+    const tierHit = wantedTier
+      ? available.find((item) => normalizeResolution(item) === wantedTier)
+      : null;
+    return { resolution: tierHit || null, declared: Boolean(tierHit), available };
   }
   if (!available.length) return { resolution: null, declared: false, available };
   const withHeight = available
@@ -209,14 +238,17 @@ export function buildProductionProfile({
   videoFl2va,
   videoRef2va,
   resolution = "720p",
+  videoGenerationResolution = null,
   generatedAt,
   referenceVideoMaxSeconds = 3,
 }) {
+  const generationResolution = videoGenerationResolution || resolution;
   const profile = {
     generated_at: generatedAt,
     route: String(route || "").trim().toUpperCase() || null,
     segment_link_mode: segmentLink,
     resolution: resolution || null,
+    video_generation_resolution: generationResolution || null,
     image: image
       ? { spec: image.spec, ...(image.prompt_profile || image.promptProfile ? { prompt_profile: image.prompt_profile || image.promptProfile } : {}), ...imageCapabilityOf(image) }
       : null,
@@ -261,17 +293,17 @@ export function buildProductionProfile({
         ? videoRef2va || video || null
         : null;
   if (segmentLink === "mixed") {
-    const fl2va = videoProfileOf(fl2vaModel, resolution);
-    const ref2va = videoProfileOf(ref2vaModel, resolution);
+    const fl2va = videoProfileOf(fl2vaModel, generationResolution);
+    const ref2va = videoProfileOf(ref2vaModel, generationResolution);
     profile.video = { fl2va, ref2va };
     profile.max_shot_seconds_fl2va = fl2va?.max_shot_seconds ?? null;
     profile.max_shot_seconds_ref2va = ref2va?.max_shot_seconds ?? null;
   } else if (segmentLink === "ref2va") {
-    const ref2va = videoProfileOf(ref2vaModel, resolution);
+    const ref2va = videoProfileOf(ref2vaModel, generationResolution);
     profile.video = ref2va;
     profile.max_shot_seconds_ref2va = ref2va?.max_shot_seconds ?? null;
   } else {
-    const fl2va = videoProfileOf(fl2vaModel, resolution);
+    const fl2va = videoProfileOf(fl2vaModel, generationResolution);
     profile.video = fl2va;
     profile.max_shot_seconds_fl2va = fl2va?.max_shot_seconds ?? null;
   }
@@ -363,10 +395,15 @@ export function buildProductionProfile({
     ["Ref2VA", ref2vaModel],
   ];
   for (const [label, model] of videoModels) {
-    if (!model || !resolution) continue;
-    if (hasResolution(model, resolution)) continue;
+    if (!model || !generationResolution) continue;
+    if (hasResolution(model, generationResolution)) continue;
     profile.notes.push(
-      `${label} 模型 ${model.spec} 未声明 ${resolution} 档位，时长上限按全部档位计算；生成时实际分辨率可能回落到其他档位，需先确认。`,
+      `${label} 模型 ${model.spec} 未声明 ${generationResolution} 档位，时长上限按全部档位计算；生成时实际分辨率可能回落到其他档位，需先确认。`,
+    );
+  }
+  if (resolution && generationResolution && resolution !== generationResolution) {
+    profile.notes.push(
+      `母版输出保持 ${resolution}；视频生成使用 ${generationResolution}，渲染阶段按母版规格统一。`,
     );
   }
   const audioProfile =

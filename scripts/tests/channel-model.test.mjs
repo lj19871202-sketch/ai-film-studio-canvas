@@ -97,6 +97,15 @@ try {
     "同一模型换生成源后分镜封印必须失效",
   );
   assert.equal(viaSource("source-a").external_sources.video.submit, "computer-use");
+  const viaResolution = (value) => channelContractOf({
+    ...builtin,
+    channels: { ...builtin.channels, video_generation_resolution: value },
+  });
+  assert.notEqual(
+    viaResolution("768P").digest,
+    viaResolution("1080P").digest,
+    "视频生成档位变化后分镜封印必须失效",
+  );
   console.log("channel-model：生成源能力字段转换与外部模型识别均通过");
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

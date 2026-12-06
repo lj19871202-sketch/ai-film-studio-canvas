@@ -23,12 +23,23 @@ export function frameMomentOf(shot = {}) {
 
 export function frameMomentPrompt(shot = {}) {
   const moment = frameMomentOf(shot);
-  const lines = [
-    `画面内容：${moment.text}`,
-    moment.kind === "start"
-      ? ""
-      : "本图是镜头关键帧：直接呈现上述完成瞬间，不要退回起拍前的悬空或未着装状态。",
-  ].filter(Boolean);
+  const lines = [`画面内容：${moment.text}`];
+  if (moment.kind !== "start") {
+    const staging = String(shot.start_state || "").trim();
+    const action = String(shot.action || "").trim();
+    if (staging && staging !== moment.text) {
+      lines.push(`本镜起始画面（只用于锁定人物位置、场景结构与道具关系）：${staging}`);
+    }
+    if (action && action !== moment.text) {
+      lines.push(`动作过程：${action}`);
+    }
+    lines.push(
+      "本图是镜头关键帧：直接呈现上述完成瞬间；人物、服装、地点与道具关系必须承接起始画面，只让动作推进到完成点，不要退回起拍前或改到无关场景。",
+    );
+    if (/睡颜|熟睡|睡着|安睡|沉睡/.test(moment.text)) {
+      lines.push("熟睡状态：双眼完全闭合、面部肌肉放松，不得睁眼、看镜头或保持清醒表情。");
+    }
+  }
   if (/画面全白|全白画面|白场/.test(moment.text)) {
     lines.push("满屏纯白：不保留人物、房间、道具、边缘渐变或残影；这是剪辑转场帧。");
   }

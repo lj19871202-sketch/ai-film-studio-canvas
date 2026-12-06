@@ -74,6 +74,7 @@ export function clipFingerprint({
   lip_mode = null,
   prompt_adapter = PROMPT_ADAPTER_VERSION,
   prompt_language = null,
+  generation_resolution = null,
 } = {}) {
   const payload = {
     shot: shotFieldsOf(shot),
@@ -87,6 +88,7 @@ export function clipFingerprint({
     lip_mode: pick(lip_mode),
     prompt_adapter: pick(prompt_adapter),
     ...(prompt_language ? { prompt_language: pick(prompt_language) } : {}),
+    ...(generation_resolution ? { generation_resolution: pick(generation_resolution) } : {}),
   };
   return {
     ...payload,

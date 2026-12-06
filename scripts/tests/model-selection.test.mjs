@@ -4,6 +4,11 @@ import {
   resolutionSelection,
   resolveDeclaredModel,
 } from "../lib/model-selection.mjs";
+import {
+  hasResolution,
+  maxShotSeconds,
+  resolveResolution,
+} from "../lib/production-profile.mjs";
 
 const models = [
   { providerId: "provider-a", modelId: "same-model" },
@@ -39,5 +44,35 @@ assert.deepEqual(resolutionSelection(video, "720p"), {
 });
 assert.match(resolutionSelection(video, "4K").error, /真实档位为 720P、1080P/);
 assert.equal(resolutionSelection(video, "720p").resolution, "720P");
+assert.equal(resolutionSelection(video, "1024P").resolution, "1080P");
+
+const minimax = {
+  providerId: "provider-b",
+  modelId: "minimax",
+  duration_resolution: [{ resolution: ["768P"], duration: [5, 10] }],
+  durationResolutionMap: [{ resolution: ["768P"], duration: [5, 10] }],
+};
+assert.deepEqual(resolutionSelection(minimax, "720P"), {
+  resolution: "768P",
+  error: null,
+});
+assert.deepEqual(resolveResolution(minimax, "720P"), {
+  resolution: "768P",
+  declared: true,
+  available: ["768P"],
+});
+assert.equal(hasResolution(minimax, "720P"), true);
+assert.equal(maxShotSeconds(minimax, "720P"), 10);
+
+const dual = {
+  providerId: "provider-c",
+  modelId: "dual",
+  duration_resolution: [
+    { resolution: ["720P"], duration: [5] },
+    { resolution: ["768P"], duration: [10] },
+  ],
+};
+assert.equal(maxShotSeconds(dual, "720P"), 5);
+assert.equal(maxShotSeconds(dual, "768P"), 10);
 
 console.log("model-selection.test.mjs: ok");

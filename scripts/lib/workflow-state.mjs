@@ -161,6 +161,15 @@ const assetEvidence = (project) => {
   }
   return evidence;
 };
+function assetEvidenceMatches(current, recorded) {
+  const saved = new Map(
+    (Array.isArray(recorded) ? recorded : [])
+      .map((item) => [`${item?.id || ""}\u0000${item?.file || ""}`, item?.sha256 || null]),
+  );
+  return current.length === saved.size && current.every((item) =>
+    saved.get(`${item.id}\u0000${item.file}`) === item.sha256
+  );
+}
 export function deliveryUnits(project) {
   const config = configOf(project);
   const plan = deliveryPlanOf({ config, shots: shotsOf(project) });
@@ -173,11 +182,48 @@ export function deliveryUnits(project) {
     return { id, film: `07_delivery/${id}.mp4`, timeline: `06_edit/timeline-${id}.json`, qc: `07_delivery/episodes/${id}/qc-report.json`, acceptance: `07_delivery/episodes/${id}/content-acceptance.json`, kit: `07_delivery/episodes/${id}/publish-kit.md` };
   });
 }
-const frameEvidence = (project) => Object.fromEntries(shotsOf(project).map((shot, index) => {
+const frameLocations = (project) => Object.fromEntries(shotsOf(project).map((shot, index) => {
   const id = String(shot.shot_id || `S${String(index + 1).padStart(3, "0")}`);
   const frame = findFrameFile(project, id);
-  return [id, frame ? { file: frame.relative, sha256: hashFile(project, frame.relative) } : null];
+  return [id, frame ? { file: frame.relative } : null];
 }));
+const frameEvidence = (project) => Object.fromEntries(
+  Object.entries(frameLocations(project)).map(([id, value]) => [
+    id,
+    value ? { ...value, sha256: hashFile(project, value.file) } : null,
+  ]),
+);
+const frameEvidenceDigest = (project, evidence) => digest({
+  board: hashFile(project, "04_storyboard/storyboard.json"),
+  tasks: hashFile(project, "05_assets/frame-tasks.json"),
+  shots: evidence,
+});
+
+function frameTaskProblems(project, evidence) {
+  const problems = [];
+  const frameTasks = new Map(
+    (readJson(file(project, "05_assets/frame-tasks.json"), { tasks: [] }).tasks || [])
+      .filter((task) => task?.shot_id)
+      .map((task) => [String(task.shot_id), task]),
+  );
+  for (const [shot, current] of Object.entries(evidence)) {
+    if (!current) continue;
+    const task = frameTasks.get(shot);
+    if (!task) {
+      problems.push(`${shot}：缺少首帧任务记录，不能用旧图代替本阶段完成。`);
+      continue;
+    }
+    if (task.frame_ready !== true) {
+      problems.push(`${shot}：首帧任务未就绪，不能进入人工验收。`);
+      continue;
+    }
+    const taskFrame = String(task.frame_file || "").replaceAll("\\", "/");
+    if (!taskFrame || taskFrame !== current.file) {
+      problems.push(`${shot}：首帧任务记录的文件与当前首帧不一致。`);
+    }
+  }
+  return problems;
+}
 
 export function stageInputs(project, id) {
   const config = configOf(project);
@@ -189,9 +235,9 @@ export function stageInputs(project, id) {
     script: ["00_producer/project.json", "01_story/structure.json", "01_story/structure-check.json", "02_script/script.json", "02_script/dialogue-fidelity.json"],
     storyboard: ["00_producer/project.json", "02_script/script.json", "03_direction/visual-bible.json", "03_direction/style-choice.json", "04_storyboard/storyboard.json", "04_storyboard/shot-prompt-plan.json", "04_storyboard/continuity-plan.json", "04_storyboard/storyboard-refinement.json", "04_storyboard/storyboard-refinement.applied.json"],
     canvas: ["00_producer/canvas-selection.json", "01_story", "02_script/script.json", "03_direction", "04_storyboard/storyboard.json", "04_storyboard/.canvas-sync.json"],
-    assets: ["04_storyboard/storyboard.json", "05_assets/asset-manifest.json", "05_assets/asset-tasks.json", "08_records/reference-audit.json", "reviews"],
+    assets: ["04_storyboard/storyboard.json", "05_assets/asset-manifest.json", "05_assets/asset-tasks.json", "08_records/reference-audit.json"],
     frames: ["04_storyboard/storyboard.json", "04_storyboard/must-hit.json"],
-    videos: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video/video-tasks.json", "06_edit/timeline.json", "06_edit/b-route-sample.json"],
+    videos: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video/video-tasks.json", "06_video/clips", "06_edit/timeline.json", "06_edit/b-route-sample.json"],
     render: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json"],
     review: ["04_storyboard/storyboard.json", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json"],
     publish: ["00_producer/project.json", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json", "07_delivery/publish-kit.md"],
@@ -205,7 +251,9 @@ export function stageInputs(project, id) {
 const REVIEW_ACCEPTANCE = /(^|\/)content-acceptance\.json$/;
 
 export function stageFingerprint(project, id, { pendingReviewAcceptance = false } = {}) {
-  const approvalFile = { assets: "00_producer/asset-approval.json", frames: "04_storyboard/frame-approval.json", review: "07_delivery/content-acceptance.json" }[id];
+  // 内容验收文件在 review 待验收期间是输出，不能作为输入；通过后必须重新成为
+  // 输入证据，否则七项验收被篡改后阶段仍会保持 passed。
+  const approvalFile = { assets: "00_producer/asset-approval.json", frames: "04_storyboard/frame-approval.json" }[id] || null;
   const inputs = stageInputs(project, id).filter((relative) =>
     relative !== approvalFile &&
     relative !== "00_producer/channel-plan.json" &&
@@ -304,10 +352,21 @@ export function stageProblems(project, id, { approval = false, approving = false
       const problems = record?.subject_sha256 === stageFingerprint(project, id) && String(record.note || "").trim() && record.confirmed_at ? [] : ["缺少用户实拍素材来源与授权的人工确认。"];
       return [...rights, ...reviewProblems, ...problems];
     }
-    if (!readJson(file(project, "05_assets/asset-tasks.json"))) return ["缺少本阶段资产任务执行记录。"];
+    const assetTasks = readJson(file(project, "05_assets/asset-tasks.json"));
+    if (!assetTasks) return ["缺少本阶段资产任务执行记录。"];
     if (!readJson(file(project, "05_assets/asset-manifest.json"))) return ["缺少资产清单，不能以免检方式通过资产验收。"];
-    if (assetEvidence(project).some((item) => !item.sha256)) return ["资产清单引用的文件缺失，不能通过资产验收。"];
+    const currentAssets = assetEvidence(project);
+    if (currentAssets.some((item) => !item.sha256)) return ["资产清单引用的文件缺失，不能通过资产验收。"];
     const problems = referenceProblems(project, shots);
+    const unresolvedTasks = (Array.isArray(assetTasks.tasks) ? assetTasks.tasks : [])
+      .filter((task) => !["exists", "generated", "skipped"].includes(task?.status));
+    if (unresolvedTasks.length) {
+      problems.push(
+        `资产任务未完成：${unresolvedTasks
+          .map((task) => `${task.id || task.asset_type || "unknown"}(${task.status || "无状态"})`)
+          .join("、")}。`,
+      );
+    }
     if (approving || approval) {
       const reviews = readMediaReviews(project, { prefix: "05_assets" });
       if (!reviews.items.length) {
@@ -317,7 +376,10 @@ export function stageProblems(project, id, { approval = false, approving = false
     }
     if (approval) {
       const record = readJson(file(project, "00_producer/asset-approval.json"));
-      if (record?.subject_sha256 !== stageFingerprint(project, id) || !String(record.note || "").trim() || !record.confirmed_at) problems.push("缺少绑定当前资产、带说明的人工通过记录。");
+      const recordedAssetsMatch = !Array.isArray(record?.assets) || assetEvidenceMatches(currentAssets, record.assets);
+      if (record?.subject_sha256 !== stageFingerprint(project, id) || !recordedAssetsMatch || !String(record.note || "").trim() || !record.confirmed_at) {
+        problems.push("缺少绑定当前资产、带说明的人工通过记录。");
+      }
     }
     return [...rights, ...problems];
   }
@@ -325,6 +387,7 @@ export function stageProblems(project, id, { approval = false, approving = false
     if (route === "C") return [];
     const evidence = frameEvidence(project);
     const problems = Object.entries(evidence).filter(([, value]) => !value).map(([shot]) => `${shot}：缺少首帧。`);
+    problems.push(...frameTaskProblems(project, evidence));
     const mustHit = readJson(file(project, "04_storyboard/must-hit.json"));
     const rows = new Map((mustHit?.shots || []).map((row) => [String(row.shot_id), row]));
     for (const [shot, current] of Object.entries(evidence)) {
@@ -334,7 +397,7 @@ export function stageProblems(project, id, { approval = false, approving = false
     }
     if (approval) {
       const record = readJson(file(project, "04_storyboard/frame-approval.json"));
-      if (record?.subject_sha256 !== digest({ board: hashFile(project, "04_storyboard/storyboard.json"), shots: evidence }) || !String(record.note || "").trim() || !record.confirmed_at) problems.push("缺少覆盖当前分镜全部首帧、带说明的人工通过记录。");
+      if (record?.subject_sha256 !== frameEvidenceDigest(project, evidence) || !String(record.note || "").trim() || !record.confirmed_at) problems.push("缺少覆盖当前分镜全部首帧、带说明的人工通过记录。");
     }
     return problems;
   }
@@ -353,6 +416,7 @@ export function stageProblems(project, id, { approval = false, approving = false
       const output = task?.output_file || `06_video/clips/${shot.shot_id}.mp4`;
       if (!task) return [`${shot.shot_id}：未进入本阶段视频任务台账。`];
       if (task.status !== "success" || task.clip_stale || !fs.existsSync(file(project, output))) return [`${shot.shot_id}：视频任务未成功或输入已过期。`];
+      if (task.clip_sha256 && hashFile(project, output) !== task.clip_sha256) return [`${shot.shot_id}：视频片段内容与任务台账不一致。`];
       return [];
     });
   }
@@ -386,7 +450,8 @@ export function stageProblems(project, id, { approval = false, approving = false
 
 export function frameApproval(project, note) {
   if (!String(note || "").trim()) throw Object.assign(new Error("首帧人工验收必须填写 --note。"), { code: 2 });
-  const record = { version: 1, stage: "frames", result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: digest({ board: hashFile(project, "04_storyboard/storyboard.json"), shots: frameEvidence(project) }), shots: frameEvidence(project) };
+  const evidence = frameEvidence(project);
+  const record = { version: 1, stage: "frames", result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: frameEvidenceDigest(project, evidence), shots: evidence };
   return record;
 }
 
@@ -447,10 +512,23 @@ export class WorkflowState {
       if (status === "running" && this.interrupted.includes(definition.id)) { status = "failed"; reason = "上次执行中断，未完成本阶段；请重跑。"; }
       else if (blockedBy) { status = "blocked"; reason = `前置阶段 ${blockedBy} 未通过。`; }
       else if (status === "passed" && previous.input_sha256 !== fingerprint) { status = "stale"; reason = "本阶段输入或已验收对象发生变化。"; }
+      else if (definition.id === "assets" && status === "passed" && Array.isArray(previous.approval?.assets) && !assetEvidenceMatches(assetEvidence(this.project), previous.approval.assets)) {
+        status = "stale";
+        reason = "资产图片内容在验收后发生变化，须重新看图并审批。";
+      }
+      else if (definition.id === "frames" && status === "passed") {
+        // frame-tasks.json 不再进入历史输入指纹，避免升级技能后把运行中的项目误判过期；
+        // 但已通过的首帧仍需在每次检查时复核任务台账，防止旧图或未就绪任务冒充完成。
+        const frameProblems = frameTaskProblems(this.project, frameLocations(this.project));
+        if (frameProblems.length) {
+          status = "stale";
+          reason = frameProblems.join("\n");
+        }
+      }
       else if (["awaiting_approval", "awaiting_ui"].includes(status) && previous.observed_input_sha256 && previous.observed_input_sha256 !== fingerprint) { status = "stale"; reason = "执行完成后、人工确认或界面提交前输入或验收对象发生变化，须重跑本阶段。"; }
       else if (status === "passed" && (!previous.finished_at || (definition.manual && !previous.approval?.note))) { status = "stale"; reason = "缺少本阶段执行完成或独立人工通过留痕。"; }
       else if (["running", "failed", "awaiting_approval", "awaiting_ui", "stale"].includes(status)) reason = previous.error || previous.reason || "本阶段尚未通过。";
-      if (["stale", "failed", "awaiting_approval", "awaiting_ui", "pending"].includes(status)) blockedBy = definition.id;
+      if (["stale", "failed", "running", "awaiting_approval", "awaiting_ui", "pending"].includes(status)) blockedBy = definition.id;
       stages[definition.id] = { ...definition, ...previous, status, reason, current_input_sha256: fingerprint };
     }
     return { version: WORKFLOW_VERSION, stages, next: WORKFLOW_STAGES.find((stage) => stages[stage.id].status !== "passed")?.id || null };

@@ -86,7 +86,7 @@ const rows = shots.map((shot, index) => {
   const frameTask = frameTasks.get(shotId);
   // 文件还在不代表当前提示词/参考版本已生成成功。--force-frames 未付费
   // 或生成失败时会保留旧图作历史证据，此时 frame-tasks 才是就绪依据。
-  const frameReady = Boolean(frame) && (frameTask ? frameTask.frame_ready === true : true);
+  const frameReady = Boolean(frame) && (frameTask ? frameTask.frame_ready === true : false);
   const visualReady = Boolean(clip) || frameReady;
   const old = previousById.get(shotId);
   const visual = reviewedVisualOf(project, shotId);

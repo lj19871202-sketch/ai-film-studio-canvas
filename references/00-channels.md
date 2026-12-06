@@ -343,6 +343,8 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 
 分辨率也是渠道合同的一部分：`channels.resolution` 会进分镜的 `channel_contract` 摘要，换档位就要重跑预检与 `plan_shot_prompts.mjs`。原因是同一模型可能 720P 只到 10 秒、1080P 到 15 秒；只取全局最大值会让分镜写出实际给不了的时长。模型没声明该档位时，`production_profile.notes` 会明确提示，上限退回全部档位的最大值。
 
+模型清单可能声明 `768P`、`1024P`、`1440P` 这类非标准写法。工具按最接近的标准档位归类：`768P → 720P`，`1024P / 1152P / 1200P → 1080P`，`1440P 及以上 → 2K`；用户仍然只在 `720P / 1080P / 2K` 三档中选择。归类只用于档位匹配和时长上限，不覆盖旧项目已确认的宽高，避免把运行中的 1920×1080 画布强制改成 1280×720。明显低于最低档的 `480P` 仍会被拒绝。
+
 渠道未确认时，`check_dialogue_fidelity.mjs` 与 `plan_continuity.mjs` 都以退出码 2 阻断；只写草稿时加 `--draft`。`plan_continuity.mjs` 会读取 `production_profile`：路线 A 的镜头 `duration` 或 `gen_duration` 超过对应模型上限直接失败；路线 B 出现 `action-continuous` / `tail-frame` 也直接失败。旧项目缺少 `production_profile` 时，它只读 `channel-plan.json` 临时推导并提示重跑，不会静默跳过时长校验。模型/路线变更后重跑 `plan_channels.mjs`，不要手改 `production_profile`。
 
 ## 与生成脚本的关系

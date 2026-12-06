@@ -414,6 +414,12 @@ try {
       status: "configured",
       prompt: "regenerated video prompt",
       duration: 5,
+      gen_duration: 7,
+      provider: "yuyanAi",
+      model_id: "minimax-h3-yy",
+      generation_resolution: "768P",
+      master_resolution: "1080P",
+      aspect: "1920x1080",
       planned_fingerprint: { digest: "planned-video-digest" },
       clip_stale: true,
       clip_stale_reason: "分镜内容已变化",
@@ -425,6 +431,9 @@ try {
     JSON.stringify(regenVideoLedger, null, 2),
   );
   const regenVideoPlan = await buildUiPlan({ project: sourceProject, stage: "videos", skillDir });
+  assert.equal(regenVideoPlan.tasks[0].model_id, "minimax-h3-yy");
+  assert.equal(regenVideoPlan.tasks[0].generation_resolution, "768P");
+  assert.equal(regenVideoPlan.tasks[0].duration, 5);
   beginUiGeneration({ project: sourceProject, stage: "videos", budgetNote: "视频回填测试", fromUser: true });
   markUiTask({
     project: sourceProject,

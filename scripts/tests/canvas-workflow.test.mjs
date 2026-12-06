@@ -235,6 +235,32 @@ assert.equal(episodeReview.inspect().stages.review.status, "passed");
 reviewWrite("07_delivery/episodes/E01/content-acceptance.json", { checks: { story: { status: "fail" } } });
 assert.equal(episodeReview.inspect().stages.review.status, "stale", "验收通过后篡改分集验收记录必须失效");
 
+const singleReviewRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-review-single-"));
+const singleReviewWrite = (relative, value) => {
+  const file = path.join(singleReviewRoot, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
+};
+singleReviewWrite("00_producer/project.json", { episodes: 1, channels: { route: "C" } });
+singleReviewWrite("04_storyboard/storyboard.json", { shots: [{ shot_id: "S001" }] });
+singleReviewWrite("07_delivery/film.mp4", "film");
+singleReviewWrite("06_edit/timeline.json", { shots: [] });
+singleReviewWrite("07_delivery/qc-report.json", { checks: [] });
+singleReviewWrite("07_delivery/content-acceptance.json", { checks: { cold_goal: { status: "pass", note: "已看片", checked_at: new Date().toISOString() } } });
+const singleReview = new WorkflowState(singleReviewRoot);
+for (const definition of WORKFLOW_STAGES) {
+  if (definition.id === "review") break;
+  singleReview.start(definition.id);
+  singleReview.finish(definition.id, "passed", definition.manual ? { approval: { note: "前序确认" } } : {});
+}
+singleReview.start("review");
+singleReview.finish("review", "awaiting_approval");
+singleReview.state.stages.review.status = "running";
+singleReview.finish("review", "passed", { approval: { note: "已逐项验收" } });
+assert.equal(singleReview.inspect().stages.review.status, "passed");
+singleReviewWrite("07_delivery/content-acceptance.json", { checks: { cold_goal: { status: "fail" } } });
+assert.equal(singleReview.inspect().stages.review.status, "stale", "单片内容验收通过后篡改验收记录必须失效");
+
 const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-legacy-"));
 fs.mkdirSync(path.join(legacyRoot, "00_producer"), { recursive: true });
 fs.writeFileSync(path.join(legacyRoot, "00_producer/canvas-workflow.json"), JSON.stringify({ version: 2, stages: { publish: { status: "passed" }, deliver: { status: "passed" } } }));
@@ -298,11 +324,27 @@ write("02_script/script.json", { lines: [] });
 write("04_storyboard/storyboard.json", { shots: [{ shot_id: "S001" }, { shot_id: "S002", must_hit: ["动作完整"] }] });
 write("05_assets/frames/S001.png", "frame-one");
 write("05_assets/frames/S002.png", "frame-two");
+write("05_assets/frame-tasks.json", { tasks: [
+  { shot_id: "S001", frame_file: "05_assets/frames/S001.png", frame_ready: true },
+  { shot_id: "S002", frame_file: "05_assets/frames/S002.png", frame_ready: true },
+] });
 write("04_storyboard/must-hit.json", { shots: [
   { shot_id: "S001", status: "no-checklist", visual_file: "05_assets/frames/S001.png", visual_sha256: digest("frame-one") },
   { shot_id: "S002", status: "pass", visual_file: "05_assets/frames/S002.png", visual_sha256: digest("frame-two") },
 ] });
 assert.ok(stageProblems(root, "frames", { approval: true }).some((item) => item.includes("人工通过记录")), "无 MUST-HIT 的镜头也不能免除整体首帧审批");
+write("05_assets/frame-tasks.json", { tasks: [
+  { shot_id: "S001", frame_file: "05_assets/frames/S001.png", frame_ready: false },
+  { shot_id: "S002", frame_file: "05_assets/frames/S002.png", frame_ready: true },
+] });
+assert.ok(
+  stageProblems(root, "frames").some((item) => item.includes("S001") && item.includes("未就绪")),
+  "旧首帧文件存在但 frame_ready=false 时不能进入验收",
+);
+write("05_assets/frame-tasks.json", { tasks: [
+  { shot_id: "S001", frame_file: "05_assets/frames/S001.png", frame_ready: true },
+  { shot_id: "S002", frame_file: "05_assets/frames/S002.png", frame_ready: true },
+] });
 const noExecution = run(["--approve", "frames", "--note", "两张首帧已逐张查看"]);
 assert.equal(noExecution.status, 2, noExecution.stderr);
 const frames = new WorkflowState(root);
@@ -324,11 +366,16 @@ const assetRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-assets-")
 fs.mkdirSync(path.join(assetRoot, "00_producer"), { recursive: true });
 fs.mkdirSync(path.join(assetRoot, "04_storyboard"), { recursive: true });
 fs.mkdirSync(path.join(assetRoot, "05_assets/master"), { recursive: true });
+fs.mkdirSync(path.join(assetRoot, "05_assets/characters"), { recursive: true });
 fs.writeFileSync(path.join(assetRoot, "00_producer/project.json"), JSON.stringify({ channels: { route: "A" } }));
 fs.writeFileSync(path.join(assetRoot, "04_storyboard/storyboard.json"), JSON.stringify({ shots: [{ shot_id: "S001" }] }));
 fs.writeFileSync(path.join(assetRoot, "05_assets/asset-tasks.json"), JSON.stringify({ tasks: [{ id: "master", status: "generated" }] }));
-fs.writeFileSync(path.join(assetRoot, "05_assets/asset-manifest.json"), JSON.stringify({ master: "05_assets/master/a.png" }));
+fs.writeFileSync(path.join(assetRoot, "05_assets/asset-manifest.json"), JSON.stringify({
+  master: "05_assets/master/a.png",
+  characters: [{ id: "C01", master: "05_assets/characters/C01_master_v01.png" }],
+}));
 fs.writeFileSync(path.join(assetRoot, "05_assets/master/a.png"), "asset-one");
+fs.writeFileSync(path.join(assetRoot, "05_assets/characters/C01_master_v01.png"), "character-one");
 assert.match(
   stageProblems(assetRoot, "assets", { approving: true }).join("\n"),
   /缺少资产看图登记/,
@@ -337,8 +384,42 @@ assert.match(
 registerMediaReview({ project: assetRoot, file: "05_assets/master/a.png", task: "master", note: "核对主图造型与文字", session: "asset-review-1" });
 assert.deepEqual(stageProblems(assetRoot, "assets", { approving: true }), []);
 const assetBefore = stageFingerprint(assetRoot, "assets");
+write("reviews/FRAMES-DOWNSTREAM.json", { session: "FRAMES-DOWNSTREAM", items: [{ file: "05_assets/frames/S001.png" }] });
+assert.equal(
+  stageFingerprint(assetRoot, "assets"),
+  assetBefore,
+  "下游首帧复核记录不能使已通过的资产审批失效",
+);
 fs.writeFileSync(path.join(assetRoot, "05_assets/master/a.png"), "asset-two");
-assert.notEqual(stageFingerprint(assetRoot, "assets"), assetBefore, "资产或看图台账变化必须使审批失效");
+assert.notEqual(stageFingerprint(assetRoot, "assets"), assetBefore, "资产文件变化必须使审批失效");
+const assetApprovalRecord = {
+  note: "资产已逐张核对",
+  confirmed_at: new Date().toISOString(),
+  assets: [
+    { id: "master", file: "05_assets/master/a.png", sha256: digest("asset-two") },
+    { id: "characters:C01:master", file: "05_assets/characters/C01_master_v01.png", sha256: digest("character-one") },
+  ],
+};
+fs.writeFileSync(path.join(assetRoot, "00_producer/asset-approval.json"), JSON.stringify({
+  subject_sha256: stageFingerprint(assetRoot, "assets"),
+  ...assetApprovalRecord,
+}));
+assert.deepEqual(
+  stageProblems(assetRoot, "assets", { approval: true }).filter((item) => item.includes("人工通过记录")),
+  [],
+  "审批记录必须绑定当前资产文件",
+);
+fs.writeFileSync(path.join(assetRoot, "05_assets/characters/C01_master_v01.png"), "character-two");
+assert.ok(
+  stageProblems(assetRoot, "assets", { approval: true }).some((item) => item.includes("人工通过记录")),
+  "角色图片字节变化必须使资产审批失效",
+);
+fs.writeFileSync(path.join(assetRoot, "05_assets/asset-tasks.json"), JSON.stringify({ tasks: [{ id: "master", status: "failed" }] }));
+assert.ok(
+  stageProblems(assetRoot, "assets").some((item) => item.includes("资产任务未完成")),
+  "失败的资产任务不能被人工审批洗白",
+);
+fs.writeFileSync(path.join(assetRoot, "05_assets/asset-tasks.json"), JSON.stringify({ tasks: [{ id: "master", status: "generated" }] }));
 
 const canvasRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-canvas-selection-"));
 fs.mkdirSync(path.join(canvasRoot, "00_producer"), { recursive: true });
@@ -387,6 +468,23 @@ fs.mkdirSync(path.join(seriesRoot, "06_edit"), { recursive: true });
 fs.writeFileSync(path.join(seriesRoot, "06_edit/timeline-master.json"), JSON.stringify({ shots: [] }));
 assert.deepEqual(deliveryUnits(seriesRoot).map((unit) => unit.id), ["master"]);
 
+const videoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-video-sha-"));
+fs.mkdirSync(path.join(videoRoot, "00_producer"), { recursive: true });
+fs.mkdirSync(path.join(videoRoot, "04_storyboard"), { recursive: true });
+fs.mkdirSync(path.join(videoRoot, "06_video/clips"), { recursive: true });
+fs.writeFileSync(path.join(videoRoot, "00_producer/project.json"), JSON.stringify({ channels: { route: "A" } }));
+fs.writeFileSync(path.join(videoRoot, "04_storyboard/storyboard.json"), JSON.stringify({ shots: [{ shot_id: "S001" }] }));
+fs.writeFileSync(path.join(videoRoot, "06_video/video-tasks.json"), JSON.stringify({
+  tasks: [{ shot_id: "S001", status: "success", output_file: "06_video/clips/S001.mp4", clip_sha256: digest("clip-one") }],
+}));
+fs.writeFileSync(path.join(videoRoot, "06_video/clips/S001.mp4"), "clip-one");
+assert.deepEqual(stageProblems(videoRoot, "videos"), []);
+fs.writeFileSync(path.join(videoRoot, "06_video/clips/S001.mp4"), "clip-two");
+assert.ok(
+  stageProblems(videoRoot, "videos").some((item) => item.includes("S001") && item.includes("不一致")),
+  "片段字节被替换后 videos 阶段必须失效",
+);
+
 write("00_producer/project.json", { channels: { route: "B" } });
 assert.ok(stageProblems(root, "videos").some((item) => item.includes("路线 B")), "路线 B 缺样张不能进入渲染");
 
@@ -433,6 +531,11 @@ fs.writeFileSync(liveJobFile, JSON.stringify({
 const liveGuard = new WorkflowState(liveRoot);
 assert.equal(liveGuard.state.stages.intake.status, "running", "活跃批次仍在运行时，旁路命令不能把阶段改判失败");
 assert.equal(new WorkflowState(liveRoot, null, { readOnly: true }).inspect().stages.intake.status, "running", "--check 不能把仍在运行的后台批次误报为中断");
+assert.equal(
+  new WorkflowState(liveRoot, null, { readOnly: true }).inspect().stages.spec.status,
+  "blocked",
+  "running 的前序阶段必须阻断下游",
+);
 fs.writeFileSync(liveJobFile, JSON.stringify({
   version: 1, batch_id: "INTAKE-LIVE", stage: "intake", status: "running",
   pid: 999999, created_at: new Date().toISOString(),

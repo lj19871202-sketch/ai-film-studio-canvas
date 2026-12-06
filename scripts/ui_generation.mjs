@@ -62,7 +62,15 @@ function printStatus(plan) {
         ? `；双语=${task.prompt_reference_sha256 ? "提交版+对照版" : "缺对照版"}`
         : "";
     console.log(
-      `- ${task.id} [${task.status}] ${task.label} → ${task.expected_output}${pair}`,
+      `- ${task.id} [${task.status}] ${task.label} → ${task.expected_output}${pair}` +
+        (task.model_id
+          ? `；模型 ${task.provider || "?"}/${task.model_id}` +
+            (task.aspect ? `；${task.aspect}` : "") +
+            (task.generation_resolution
+              ? `；生成 ${task.generation_resolution}`
+              : "") +
+            (Number.isFinite(task.duration) ? `；${task.duration}s` : "")
+          : ""),
     );
   }
 }
@@ -104,7 +112,12 @@ try {
         console.log(
           `- ${task.id} ${task.label} (${task.node_id}) → ${task.expected_output}` +
             (task.source_stem ? `；生成源文件 ${GENERATION_SOURCE_INTAKE}/${task.source_stem}.*` : "") +
-            pair,
+            pair +
+            (task.model_id
+              ? `；模型 ${task.provider || "?"}/${task.model_id}` +
+                (task.generation_resolution ? `；生成 ${task.generation_resolution}` : "") +
+                (Number.isFinite(task.duration) ? `；${task.duration}s` : "")
+              : ""),
         );
       }
     }

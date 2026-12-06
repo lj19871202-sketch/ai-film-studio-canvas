@@ -11,6 +11,7 @@ import { isPaidAllowed } from "./budget.mjs";
 import { syncAssetManifest } from "./asset-manifest.mjs";
 import { cropSceneGrid } from "./scene-grid.mjs";
 import { GRID_PRESETS } from "./style-library.mjs";
+import { listAllCanvasNodes } from "./canvas-nodes.mjs";
 
 export const UI_TASK_STATUSES = ["pending_ui_submit", "submitted", "succeeded", "failed", "reconciled"];
 export const UI_STAGES = ["assets", "frames", "videos"];
@@ -113,6 +114,16 @@ export function planDigest(plan) {
       prompt_sha256: task.prompt_sha256 || null,
       prompt_reference_sha256: task.prompt_reference_sha256 || null,
       prompt_language: task.prompt_language || null,
+      provider: task.provider || null,
+      model_id: task.model_id || null,
+      duration: task.duration ?? null,
+      gen_duration: task.gen_duration ?? null,
+      generation_resolution: task.generation_resolution || null,
+      master_resolution: task.master_resolution || null,
+      aspect: task.aspect || null,
+      reference_manifest: task.reference_manifest || null,
+      reference_video_from: task.reference_video_from || null,
+      audio_reference_files: task.audio_reference_files || [],
     })),
   });
 }
@@ -281,8 +292,20 @@ function pendingOf(project, stage, task) {
   return false;
 }
 
+function canvasNodeOptions(runtime) {
+  const canvas = canvasConfigOf(runtime.project);
+  return {
+    workspace: path.resolve(runtime.project, canvas.workspace || "toonflow"),
+    canvasName: canvas.board || "ai-film-studio-canvas",
+  };
+}
+
+async function allCanvasNodes(runtime, target) {
+  return listAllCanvasNodes(runtime.client, target, canvasNodeOptions(runtime));
+}
+
 async function nodesByLabel(runtime, target) {
-  const nodes = (await runtime.client.call("findCanvasNodes", { limit: 100 }, target)).nodes || [];
+  const nodes = await allCanvasNodes(runtime, target);
   return {
     byLabel: new Map(nodes.map((node) => [node.label, node])),
     byId: new Map(nodes.map((node) => [node.id, node])),
@@ -388,7 +411,13 @@ export async function buildUiPlan({ project, stage, skillDir }) {
               item.node_id === found.id &&
               item.expected_output === expected &&
               (item.prompt_sha256 || null) === pair.promptSha256 &&
-              (item.prompt_reference_sha256 || null) === pair.promptReferenceSha256,
+              (item.prompt_reference_sha256 || null) === pair.promptReferenceSha256 &&
+              (item.provider || null) === (task.provider || null) &&
+              (item.model_id || null) === (task.model_id || null) &&
+              (item.duration ?? null) === (task.duration ?? null) &&
+              (item.generation_resolution || null) ===
+                (task.generation_resolution || null) &&
+              (item.aspect || null) === (task.aspect || null),
           )
         : null;
       return {
@@ -415,6 +444,16 @@ export async function buildUiPlan({ project, stage, skillDir }) {
             }
           : {}),
         ...(pair.promptLanguage ? { prompt_language: pair.promptLanguage } : {}),
+        provider: task.provider || null,
+        model_id: task.model_id || null,
+        duration: task.duration ?? null,
+        gen_duration: task.gen_duration ?? null,
+        generation_resolution: task.generation_resolution || null,
+        master_resolution: task.master_resolution || null,
+        aspect: task.aspect || null,
+        reference_manifest: task.reference_manifest || null,
+        reference_video_from: task.reference_video_from || null,
+        audio_reference_files: task.audio_reference_files || [],
         status: prior?.status || "pending_ui_submit",
         events: prior?.events || [],
       };
@@ -549,7 +588,7 @@ async function mediaFor(runtime, target, workspace, entry) {
     if (found) return { ...found, status: "succeeded" };
   }
   if (status?.status === "failed") return { file: null, status: "failed", error: status.error || "界面任务失败" };
-  const node = (await runtime.client.call("findCanvasNodes", { limit: 100 }, target)).nodes?.find((item) => item.id === nodeId);
+  const node = (await allCanvasNodes(runtime, target)).find((item) => item.id === nodeId);
   if (node?.outputs) {
     const found = existingMedia(workspace, collectPaths(node.outputs));
     if (found) return { ...found, status: "succeeded" };

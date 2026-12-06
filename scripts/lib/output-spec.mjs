@@ -2,6 +2,7 @@ export const ASPECT_RATIOS = ["9:16", "16:9", "1:1", "4:3", "3:4", "4:5", "21:9"
 export const RESOLUTIONS = ["720P", "1080P", "2K"];
 
 const LONG_EDGE = { "720P": 1280, "1080P": 1920, "2K": 2560 };
+const TIER_HEIGHT = { "720P": 720, "1080P": 1080, "2K": 1440 };
 const even = (value) => Math.max(240, Math.round(value / 2) * 2);
 
 export function normalizeAspect(value) {
@@ -16,10 +17,36 @@ export function normalizeAspect(value) {
   }) || null;
 }
 
+function closestTier(value, metric) {
+  const top = RESOLUTIONS.at(-1);
+  const topValue = metric === "height" ? TIER_HEIGHT[top] : LONG_EDGE[top];
+  // 高于最高档的模型（如 4K）可以交付 2K，按最高档处理。
+  if (value >= topValue) return top;
+  let best = null;
+  let bestDistance = Infinity;
+  for (const level of RESOLUTIONS) {
+    const center = metric === "height" ? TIER_HEIGHT[level] : LONG_EDGE[level];
+    const distance = Math.abs(value - center) / center;
+    if (distance < bestDistance) {
+      best = level;
+      bestDistance = distance;
+    }
+  }
+  // 只吸收靠近标准档位的写法（如 768P / 1024P / 1440P）；
+  // 480P 这类明显低于最低档的声明不能冒充 720P。
+  return bestDistance <= 0.2 ? best : null;
+}
+
 export function normalizeResolution(value) {
   const raw = String(value || "").trim().toUpperCase();
-  const numeric = raw.match(/^(\d{3,4})P$/)?.[1];
-  return RESOLUTIONS.find((resolution) => resolution === raw) || (numeric ? `${numeric}P` : null);
+  if (!raw) return null;
+  const exact = RESOLUTIONS.find((resolution) => resolution === raw);
+  if (exact) return exact;
+  const pixels = raw.match(/^(\d{3,4})P$/)?.[1];
+  if (pixels) return closestTier(Number(pixels), "height");
+  const kilo = raw.match(/^(\d+(?:\.\d+)?)K$/)?.[1];
+  if (kilo) return closestTier(Number(kilo) * 1024, "longEdge");
+  return null;
 }
 
 export function dimensionsFor(aspect, resolution) {
@@ -48,29 +75,44 @@ export function imageSizeFor(resolution) {
 
 function resolutionOf(config) {
   const stored = config.resolution || config.channels?.resolution || config.production_profile?.resolution;
-  const numeric = String(stored || "").trim().match(/^(\d{3,4})p$/i)?.[1];
-  return normalizeResolution(stored) || (numeric ? `${numeric}P` : null);
+  return normalizeResolution(stored);
+}
+
+function canonicalResolutionOf(config) {
+  const stored = String(config.resolution || config.channels?.resolution || config.production_profile?.resolution || "").trim().toUpperCase();
+  return RESOLUTIONS.includes(stored);
 }
 
 export function outputSpecOf(config = {}, board = null) {
   const aspect = normalizeAspect(config.aspect || board?.aspect) || aspectFromDimensions(config.width || board?.width, config.height || board?.height);
   const resolution = resolutionOf(config);
+  const width = Number(config.width || board?.width) || null;
+  const height = Number(config.height || board?.height) || null;
+  // 老项目把 768P 等模型档位直接写在 resolution 里，尺寸仍是当时确认的 1920x1080。
+  // 归类到 720P 用于档位校验，但不要按 1280x720 重算尺寸，否则会把运行中的项目判成画幅不一致。
+  const keepStoredDimensions = resolution && !canonicalResolutionOf(config) && width && height;
   return {
     aspect,
     resolution,
-    ...(aspect && resolution && LONG_EDGE[resolution] ? dimensionsFor(aspect, resolution) : {
-      width: Number(config.width || board?.width) || null,
-      height: Number(config.height || board?.height) || null,
-    }),
+    ...(aspect && resolution && LONG_EDGE[resolution] && !keepStoredDimensions
+      ? dimensionsFor(aspect, resolution)
+      : { width, height }),
   };
 }
 
 export function outputSpecProblems(config = {}, board = null, { requireResolution = true } = {}) {
   const problems = [];
   const spec = outputSpecOf(config, board);
+  const rawResolution = config.resolution || config.channels?.resolution || config.production_profile?.resolution;
   if (requireResolution) {
     if (!spec.aspect) problems.push("画幅比例未确认：先选择 9:16 / 16:9 / 1:1 / 4:3 / 3:4 / 4:5 / 21:9。");
-    if (!spec.resolution) problems.push("分辨率未确认：选完画幅后，再单独选择 720P / 1080P / 2K。");
+    if (!spec.resolution) {
+      problems.push(
+        rawResolution
+          ? `分辨率 ${rawResolution} 不在允许档位 720P / 1080P / 2K。`
+          : "分辨率未确认：选完画幅后，再单独选择 720P / 1080P / 2K。",
+      );
+    }
   }
   if (board && !Array.isArray(board)) {
     const boardAspect = normalizeAspect(board.aspect) || aspectFromDimensions(board.width, board.height);

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import {
   normalizeStoryboardRules,
@@ -22,6 +23,7 @@ import {
   channelConfirmed,
   channelGate,
   storyboardContractProblems,
+  videoGenerationResolutionOf,
 } from "./lib/channel-gate.mjs";
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { buildRef2VAPrompt } from "./lib/ref2va-prompt.mjs";
@@ -100,6 +102,10 @@ if (shots.length === 0) {
 }
 
 const config = readJson(path.join(project, "00_producer/project.json"), {});
+const videoGenerationResolution =
+  videoGenerationResolutionOf(config) ||
+  String(config.resolution || "").trim() ||
+  null;
 const specProblems = outputSpecProblems(config, board, { requireResolution: Object.hasOwn(config, "resolution") || ["user", "assumed"].includes(config.field_sources?.resolution) });
 if (specProblems.length) {
   console.error(specProblems.join("\n"));
@@ -582,11 +588,37 @@ const tasks = shots.map((shot, index) => {
   const exists = fs.existsSync(path.resolve(project, outputFile));
   const duration = Number(shot.duration || 0);
   const declaredGen = Number(shot.gen_duration || 0);
+  const routeMaxSeconds = Number(
+    route === "fl2va"
+      ? config.production_profile?.max_shot_seconds_fl2va
+      : config.production_profile?.max_shot_seconds_ref2va,
+  );
+  if (
+    Number.isFinite(routeMaxSeconds) &&
+    routeMaxSeconds > 0 &&
+    duration > routeMaxSeconds
+  ) {
+    console.error(
+      `${shotId}: 镜头 ${duration}s 超过当前模型 ${route} 单段上限 ${routeMaxSeconds}s；` +
+        "先合并/拆分镜头或换模型，不能提交超界任务。",
+    );
+    process.exit(2);
+  }
   // 余量是“最低要求”，不能因为分镜里写过 gen_duration 就被抵消；
   // 用 max 而不是相加，重复运行不会越加越长。
-  const genDuration = Math.ceil(
+  const desiredGenDuration = Math.ceil(
     Math.max(declaredGen, duration + handleSec * 2),
   );
+  const genDuration =
+    Number.isFinite(routeMaxSeconds) && routeMaxSeconds > 0
+      ? Math.min(desiredGenDuration, routeMaxSeconds)
+      : desiredGenDuration;
+  if (genDuration < duration) {
+    console.error(
+      `${shotId}: 生成时长 ${genDuration}s 小于镜头 ${duration}s；当前模型无法承载该镜头。`,
+    );
+    process.exit(2);
+  }
   const handleIn = Math.min(handleSec, Math.max(0, genDuration - duration) / 2);
   const previousShot = index > 0 ? shots[index - 1] : null;
   const previousId = previousShot?.shot_id || null;
@@ -870,6 +902,7 @@ const tasks = shots.map((shot, index) => {
     audio_reference_files: plannedAudioReferences.map((audio) => audio.rel),
     lip_mode: lipSync.lip_mode,
     prompt_language: languageState.mode,
+    generation_resolution: videoGenerationResolution,
   });
   return {
     shot_id: shotId,
@@ -894,6 +927,8 @@ const tasks = shots.map((shot, index) => {
     duration,
     gen_duration: genDuration,
     handle_in: Number(handleIn.toFixed(3)),
+    generation_resolution: videoGenerationResolution,
+    master_resolution: config.resolution || null,
     segment_link_mode: segmentLinkMode,
     tail_frame_from: tailFrameFrom,
     reference_video_from: referenceVideoFrom,
@@ -966,6 +1001,7 @@ for (const task of tasks) {
     task.status = "success";
     delete task.error;
     task.output_file = old.output_file;
+    task.clip_sha256 = crypto.createHash("sha256").update(fs.readFileSync(path.resolve(project, old.output_file))).digest("hex");
     task.usable_in = old.usable_in ?? 0;
     task.usable_out = old.usable_out ?? task.duration;
     // `clip_fingerprint` 记的是磁盘上这条片段生成时的输入；`planned_fingerprint`
@@ -996,6 +1032,8 @@ for (const task of tasks) {
 const payload = {
   provider,
   model_id: model,
+  master_resolution: config.resolution || null,
+  video_generation_resolution: videoGenerationResolution,
   segment_link_mode: segmentLinkMode,
   video_models: {
     fl2va: channelRouteModels.fl2va.spec || sharedRouteModel.spec || null,

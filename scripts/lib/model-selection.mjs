@@ -1,3 +1,5 @@
+import { normalizeResolution } from "./output-spec.mjs";
+
 function modelSpec(model) {
   return `${model.providerId}/${model.modelId}`;
 }
@@ -41,6 +43,7 @@ export function resolveDeclaredModel(list, spec) {
 /** 档位来自模型真实声明，未声明就不能用别的档冒充。 */
 export function resolutionSelection(model, requested) {
   const wanted = String(requested || "").trim();
+  const wantedTier = normalizeResolution(wanted);
   const available = [
     ...new Set(
       (model?.durationResolutionMap || []).flatMap((entry) =>
@@ -50,6 +53,9 @@ export function resolutionSelection(model, requested) {
   ];
   const resolution =
     available.find((value) => value.toLowerCase() === wanted.toLowerCase()) ||
+    (wantedTier
+      ? available.find((value) => normalizeResolution(value) === wantedTier)
+      : null) ||
     null;
   return {
     resolution,

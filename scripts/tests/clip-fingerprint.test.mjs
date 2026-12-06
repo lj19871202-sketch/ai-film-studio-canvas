@@ -63,6 +63,7 @@ for (const [label, patch] of [
   ["audio_reference_files", { audio_reference_files: ["05_audio/line1.mp3"] }],
   ["lip_mode", { lip_mode: "sync" }],
   ["prompt_language", { prompt_language: "bilingual" }],
+  ["generation_resolution", { generation_resolution: "768P" }],
 ]) {
   assert.notEqual(
     clipFingerprint({ ...plan, ...patch }).digest,
