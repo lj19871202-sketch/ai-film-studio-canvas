@@ -36,7 +36,8 @@ import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { ratioSupportProblem } from "./lib/output-spec.mjs";
 import { updateJob } from "./lib/job.mjs";
 import { cancelInterruptedTask } from "./lib/generation-task.mjs";
-import { reclaimTemporaryWorkNode, sharedReferenceLabel } from "./lib/canvas-cleanup.mjs";
+import { findSharedReferenceNode, reclaimTemporaryWorkNode, sharedReferenceLabel } from "./lib/canvas-cleanup.mjs";
+import { listAllCanvasNodes } from "./lib/canvas-nodes.mjs";
 import { syncAssetManifest } from "./lib/asset-manifest.mjs";
 import { cropSceneGrid } from "./lib/scene-grid.mjs";
 
@@ -1008,16 +1009,27 @@ if (!IMAGE_GEN_TYPE) {
   process.exit(1);
 }
 
-const existingNodes = await client.call("findCanvasNodes", { limit: 100 }, canvasTarget);
-const byLabel = new Map((existingNodes.nodes || []).map((node) => [node.label, node]));
+const existingNodes = await listAllCanvasNodes(client, canvasTarget, { workspace, canvasName });
+const byLabel = new Map();
+for (const node of existingNodes) {
+  if (node?.label) byLabel.set(node.label, node);
+}
 
 async function ensureNode(type, label, position) {
   const found = byLabel.get(label);
   if (found) return found.id;
   const created = await client.call("addNode", { type, position, label }, canvasTarget);
   const id = created.node?.id;
-  byLabel.set(label, { id, label, type, created: true });
+  const node = { id, label, type, created: true };
+  existingNodes.push(node);
+  byLabel.set(label, node);
   return id;
+}
+
+async function ensureSharedReferenceNode(type, shared, position) {
+  const found = findSharedReferenceNode(existingNodes, shared.sha256) || byLabel.get(shared.label);
+  if (found) return found.id;
+  return ensureNode(type, shared.label, position);
 }
 
 function mimeOf(file) {
@@ -1083,7 +1095,7 @@ async function syncMasterReferences({ nodeId, label, masters, baseX, baseY }) {
   for (const [index, master] of masters.entries()) {
     const shared = sharedReferenceLabel(project, master.id, master.rel, "asset");
     const refLabel = shared.label;
-    const refNodeId = await ensureNode(IMAGE_TYPE, refLabel, {
+    const refNodeId = await ensureSharedReferenceNode(IMAGE_TYPE, shared, {
       x: Math.max(0, baseX - 420),
       y: baseY + index * 250,
     });

@@ -182,6 +182,8 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `cleanup_canvas.mjs --project <项目>` | 预览画布多余节点，默认只读 |
 | `cleanup_canvas.mjs --policy safe --apply --failed --include-board` | 只删可证明无用的节点；`canvas` 阶段会自动执行 |
 | `cleanup_canvas.mjs --only-stale-work --stale-work --apply` | 回收当前台账已不存在的旧资产/首帧工位；`assets`、`frames` 阶段收尾自动执行 |
+| `dedupe_canvas_references.mjs --project <项目>` | 预览同一 SHA 的重复共享参考，默认只读 |
+| `dedupe_canvas_references.mjs --project <项目> --apply` | 保留出边最多的参考节点，改接其他重复节点后再删除 |
 | `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 |
 | `review_media.mjs --project <项目>` | 登记单张看图记录 |
 | `prompt_specs.mjs --check --project <项目>` | 检查已选模型是否有可用提示词规范 |
@@ -192,6 +194,10 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `cu_model_probe.mjs --status` | 查看探测计划、待确认和失效原因 |
 
 `cleanup_canvas.mjs` 只有加 `--apply` 才删除；活动批次、状态未知或成功但未落盘的工位不会被自动清理。`--policy safe` 只回收撤镜节点、旧创作节点、预检探针、失效看板和失败工位；已落盘工位与共享参考仍留给人工确认。`canvas` 阶段在发布节点前会自动跑一次安全清理，报告写入 `08_records/canvas-cleanup-auto.json`。资产或首帧重新生成后，`assets`/`frames` 阶段收尾会用整份台账对账旧工位，只回收台账已不存在的节点；已有成功输出的旧工位转为 `review-required`，报告写入 `08_records/canvas-cleanup-assets.json` 或 `08_records/canvas-cleanup-frames.json`。
+
+参考图按文件内容 SHA-256 全局复用：同一张图被多个资产或镜头引用时只保留一个图片节点，再分别连线。首帧与资产生成会分页读取全部画布节点，不再只看前 100 个，避免已有参考被误判为不存在而重复新建。
+
+历史画布若已有重复共享参考，先用 `dedupe_canvas_references.mjs` 预览。它会保留出边最多的那个节点，把其他重复节点的连线改接到保留节点，再删除重复节点；有活动批次时拒绝执行。
 
 ## 模型提示词规范
 

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { planDelta, changedInputs, attachCanvasClient, CanvasRuntime } from "../lib/canvas-runtime.mjs";
+import { listAllCanvasNodes } from "../lib/canvas-nodes.mjs";
 import { createClient } from "../lib/toonflow-mcp.mjs";
 import { spawn } from "node:child_process";
 
@@ -40,6 +41,19 @@ try {
   await cached.call("findCanvasNodes", { limit: 100 }, target);
   await cached.call("findCanvasNodes", { limit: 100 }, target);
   assert.equal(calls.filter(([name]) => name === "findCanvasNodes").length, 1);
+
+  const pageCalls = [];
+  const paged = await listAllCanvasNodes({
+    call: async (name, args) => {
+      pageCalls.push(args);
+      if (!args.cursor) {
+        return { nodes: [{ id: "a", label: "S001 · 参考 1" }], hasMore: true, nextCursor: "p2" };
+      }
+      return { nodes: [{ id: "b", label: "S002 · 参考 1" }], hasMore: false };
+    },
+  }, target);
+  assert.deepEqual(paged.map((node) => node.id), ["a", "b"]);
+  assert.equal(pageCalls.length, 2, "大画布必须读取全部分页，不能只看前 100 个节点");
 
   const runtime = new CanvasRuntime({ project: root, skillDir: root });
   assert.equal(runtime.state.cache, undefined);

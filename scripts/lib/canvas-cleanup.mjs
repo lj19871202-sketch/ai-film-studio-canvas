@@ -31,10 +31,28 @@ export const isSafeCleanupCategory = (category) =>
   SAFE_CLEANUP_CATEGORIES.has(String(category || ""));
 
 export function sharedReferenceLabel(project, id, relativeFile, kind = "") {
-  const file = path.resolve(project, relativeFile);
+  return sharedReferenceLabelFromAbsolute(path.resolve(project, relativeFile), relativeFile);
+}
+
+export function sharedReferenceLabelFromAbsolute(file, displayName = "") {
   const sha256 = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-  const identity = `${kind}:${id}`;
-  return { label: `共享参考 · ${identity} · ${sha256.slice(0, 12)}`, sha256 };
+  const stem = path.basename(String(displayName || file), path.extname(String(displayName || file)))
+    .replace(/[\\/:*?"<>|\s]+/g, "_")
+    .slice(0, 48) || "image";
+  // 参考节点只按文件内容去重；资产/镜头 ID 不再进入标签身份，
+  // 否则同一张图换个用途就会多建一个节点。
+  return { label: `共享参考 · ${stem} · ${sha256.slice(0, 12)}`, sha256 };
+}
+
+export function sharedReferenceSha(node) {
+  const match = nodeLabel(node).match(/^共享参考 · .+ · ([a-f0-9]{12})$/);
+  return match?.[1] || null;
+}
+
+export function findSharedReferenceNode(nodes, sha256) {
+  const short = String(sha256 || "").slice(0, 12);
+  if (!short) return null;
+  return (nodes || []).find((node) => sharedReferenceSha(node) === short) || null;
 }
 
 export function canvasNodeInventory(nodes) {

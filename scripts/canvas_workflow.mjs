@@ -296,7 +296,8 @@ if (runtime) {
 
 const configFile = "00_producer/project.json";
 const config = readJson(path.join(project, configFile), {});
-const uiGenerationMode = usesComputerUseGeneration(project);
+const uiGenerationModeFor = (stage) =>
+  usesComputerUseGeneration(project, stage === "videos" ? "video" : "image");
 const externalSource = generationSourceOf(project);
 const paidArgs = args["allow-paid"] ? ["--allow-paid", "--budget-note", String(args["budget-note"] || "用户已确认本批生成")] : [];
 if (paidArgs.length && config.budget?.paid_allowed !== true) {
@@ -519,6 +520,7 @@ async function refreshOrReconfigureUiPlan(stage) {
 
 async function execute(id) {
   const previous = workflow.inspect().stages[id];
+  const uiGenerationMode = uiGenerationModeFor(id);
   workflow.start(id);
   try {
     await assertCanvasContract(id);

@@ -72,7 +72,8 @@ import {
   resolveShotAudioReferences,
 } from "./lib/audio-reference.mjs";
 import { directingFrameLines, directingPromptLines } from "./lib/directing-fields.mjs";
-import { reclaimTemporaryWorkNode, sharedReferenceLabel } from "./lib/canvas-cleanup.mjs";
+import { findSharedReferenceNode, reclaimTemporaryWorkNode, sharedReferenceLabel, sharedReferenceLabelFromAbsolute } from "./lib/canvas-cleanup.mjs";
+import { listAllCanvasNodes } from "./lib/canvas-nodes.mjs";
 import { textStrategyOf, textStrategyPromptLine } from "./lib/text-strategy.mjs";
 import { continuousShotPromptLine, mustHitPromptLine } from "./lib/shot-contract.mjs";
 import { frameMomentPrompt, helmetLockLine } from "./lib/frame-moment.mjs";
@@ -1066,8 +1067,7 @@ if (!IMAGE_GEN_TYPE && !args["no-frame-gen"]) {
 }
 
 async function listNodes() {
-  const result = await client.call("findCanvasNodes", { limit: 100 }, canvasTarget);
-  return result.nodes || [];
+  return listAllCanvasNodes(client, canvasTarget, { workspace, canvasName });
 }
 
 const existingNodes = await listNodes();
@@ -1091,8 +1091,16 @@ async function ensureNode(type, label, position) {
   if (found) return found.id;
   const created = await client.call("addNode", { type, position, label }, canvasTarget);
   const id = created.node?.id;
-  byLabel.set(label, { id, label, type, created: true });
+  const node = { id, label, type, created: true };
+  existingNodes.push(node);
+  byLabel.set(label, node);
   return id;
+}
+
+async function ensureSharedReferenceNode(type, shared, position) {
+  const found = findSharedReferenceNode(existingNodes, shared.sha256) || byLabel.get(shared.label);
+  if (found) return found.id;
+  return ensureNode(type, shared.label, position);
 }
 
 const selected = shots.filter(
@@ -1267,10 +1275,10 @@ async function syncFrameReferenceNodes(shotId, references, frameNodeId, baseX, b
 
   const records = [];
   const connections = [];
+  const seen = new Set();
   for (const [index, reference] of references.entries()) {
     const shared = sharedReferenceLabel(project, reference.id, reference.rel, reference.kind || "frame");
-    const label = shared.label;
-    const nodeId = await ensureNode(IMAGE_TYPE, label, {
+    const nodeId = await ensureSharedReferenceNode(IMAGE_TYPE, shared, {
       x: Math.max(0, baseX - 420),
       y: baseY + index * 250,
     });
@@ -1284,20 +1292,25 @@ async function syncFrameReferenceNodes(shotId, references, frameNodeId, baseX, b
       },
       canvasTarget,
     );
-    connections.push({
+    const connection = {
       source: nodeId,
       sourceHandle: "image",
       target: frameNodeId,
       targetHandle: "in",
-    });
+    };
+    const key = `${connection.source}|${connection.sourceHandle}|${connection.target}|${connection.targetHandle}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      connections.push(connection);
+    }
     records.push({
       ...reference,
       node_id: nodeId,
-      node_label: label,
+      node_label: byLabel.get(shared.label)?.label || shared.label,
       workspace_file: mirror.rel,
       sha256: shared.sha256,
       shared: true,
-      created: Boolean(byLabel.get(label)?.created),
+      created: Boolean(byLabel.get(shared.label)?.created),
     });
   }
 
@@ -1476,11 +1489,20 @@ async function importFrameNodes({ sourceCanvasId, shotIds }) {
       .filter(Boolean);
     for (const [index, ref] of refs.entries()) {
       const rel = ref.node.data.outputs.image.value.url;
-      const refNodeId = await ensureNode(
-        IMAGE_TYPE,
-        `${shotId} · 参考 ${index + 1} · 导入`,
-        { x: Math.max(0, (sourceNode.position?.x || 120) - 420), y: (sourceNode.position?.y || 80) + index * 250 },
-      );
+      const absolute = path.resolve(workspace, rel);
+      const shared = fs.existsSync(absolute)
+        ? sharedReferenceLabelFromAbsolute(absolute, rel)
+        : null;
+      const refNodeId = shared
+        ? await ensureSharedReferenceNode(IMAGE_TYPE, shared, {
+            x: Math.max(0, (sourceNode.position?.x || 120) - 420),
+            y: (sourceNode.position?.y || 80) + index * 250,
+          })
+        : await ensureNode(
+            IMAGE_TYPE,
+            `${shotId} · 参考 ${index + 1} · 导入`,
+            { x: Math.max(0, (sourceNode.position?.x || 120) - 420), y: (sourceNode.position?.y || 80) + index * 250 },
+          );
       await client.call(
         "nodeTools",
         {
@@ -1573,13 +1595,13 @@ async function finishFrameGeneration({ shotId, shot, frameAbs, manifestRel, node
     }
     ensureDir(path.dirname(frameAbs));
     fs.copyFileSync(path.join(dir, candidate), frameAbs);
-    saveFrameRecord(shotId, shot, manifestRel, chosen, references);
+    saveFrameRecord(shotId, shot, manifestRel, chosen, referenceNodes.length ? referenceNodes : references);
     await cleanupFrameNodes(shotId, nodeId, referenceNodes);
     return { generated: true, configured: true, references, referenceNodes };
   }
   ensureDir(path.dirname(frameAbs));
   fs.copyFileSync(source, frameAbs);
-  saveFrameRecord(shotId, shot, manifestRel, chosen, references);
+  saveFrameRecord(shotId, shot, manifestRel, chosen, referenceNodes.length ? referenceNodes : references);
   await cleanupFrameNodes(shotId, nodeId, referenceNodes);
   return { generated: true, configured: true, references, referenceNodes };
 }
@@ -2254,7 +2276,9 @@ async function runFramesOnly() {
       // 未付费时 generateFrame 只配置、不生成：直接记为已配置。
       if (allowPaid) generated -= 1;
       frameConfigured = frameResult.configured;
-      frameReferences = frameResult.references || [];
+      frameReferences = frameResult.referenceNodes?.length
+        ? frameResult.referenceNodes
+        : frameResult.references || [];
       if (frameResult.nodeId) frameResultNodeId = frameResult.nodeId;
     }
     // --force-frames 表示“按当前提示词与参考重新生成”。未付费时只配置，
@@ -2998,8 +3022,8 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   if (isRef2va) {
     if (ref2vaImages?.references?.length) {
       for (const [index, reference] of ref2vaImages.references.entries()) {
-        const label = `${shotId} · 参考 ${index + 1} · ${reference.label || reference.id}`;
-        const nodeId = await ensureNode(IMAGE_TYPE, label, {
+        const shared = sharedReferenceLabel(project, reference.id, reference.rel, reference.kind || "frame");
+        const nodeId = await ensureSharedReferenceNode(IMAGE_TYPE, shared, {
           x: Math.max(0, baseX - 420),
           y: baseY + index * 230,
         });
@@ -3063,10 +3087,17 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   // 连线顺序决定首帧/尾帧分配：先首帧、再结束帧。重跑先删旧图片边，避免叠边；
   await clearVideoFrameEdges(videoNodeId);
   const connections = [];
+  const seenConnections = new Set();
+  const addConnection = (connection) => {
+    const key = `${connection.source}|${connection.sourceHandle}|${connection.target}|${connection.targetHandle}`;
+    if (seenConnections.has(key)) return;
+    seenConnections.add(key);
+    connections.push(connection);
+  };
   if (isRef2va) {
     // Ref2VA：图按预算顺序接，再视频，再音频；同类内部顺序即提示词 Picture/Video/Audio 编号。
     for (const item of ref2vaImageNodes) {
-      connections.push({
+      addConnection({
         source: item.node_id,
         sourceHandle: "image",
         target: videoNodeId,
@@ -3074,7 +3105,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       });
     }
     for (const item of ref2vaVideoNodes) {
-      connections.push({
+      addConnection({
         source: item.node_id,
         sourceHandle: "video",
         target: videoNodeId,
@@ -3082,7 +3113,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       });
     }
     for (const item of ref2vaAudioNodes) {
-      connections.push({
+      addConnection({
         source: item.node_id,
         sourceHandle: "audio",
         target: videoNodeId,
@@ -3090,14 +3121,14 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       });
     }
   } else if (imageNodeId) {
-    connections.push({
+    addConnection({
       source: imageNodeId,
       sourceHandle: "image",
       target: videoNodeId,
       targetHandle: "in",
     });
     if (endImageNodeId) {
-      connections.push({
+      addConnection({
         source: endImageNodeId,
         sourceHandle: "image",
         target: videoNodeId,

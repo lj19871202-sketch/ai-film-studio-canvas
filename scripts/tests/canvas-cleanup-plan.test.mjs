@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, reclaimTemporaryWorkNode, sharedReferenceLabel, isSafeCleanupCategory, staleWorkLedgerAvailable } from "../lib/canvas-cleanup.mjs";
+import { findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, reclaimTemporaryWorkNode, sharedReferenceLabel, findSharedReferenceNode, isSafeCleanupCategory, staleWorkLedgerAvailable } from "../lib/canvas-cleanup.mjs";
+import { planReferenceDedupe } from "../lib/reference-dedupe.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -77,6 +78,26 @@ assert.equal(staleWorkLedgerAvailable({ label: "资产 · C99 · character" }, {
 assert.equal(staleWorkLedgerAvailable({ label: "资产 · C99 · character" }, { hasFrameLedger: true }), false);
 assert.equal(staleWorkLedgerAvailable({ label: "S999 · 首帧生成" }, { hasFrameLedger: true }), true);
 assert.equal(staleWorkLedgerAvailable({ label: "S999 · 首帧生成" }, { hasAssetLedger: true }), false);
+const dedupe = planReferenceDedupe(
+  [
+    { id: "keeper", label: "共享参考 · C01 · aaaaaaaaaaaa" },
+    { id: "duplicate", label: "共享参考 · C01 · aaaaaaaaaaaa" },
+    { id: "single", label: "共享参考 · P01 · bbbbbbbbbbbb" },
+  ],
+  new Map([
+    ["keeper", [
+      { source: "keeper", sourceHandle: "image", target: "frame-1", targetHandle: "in" },
+      { source: "keeper", sourceHandle: "image", target: "frame-2", targetHandle: "in" },
+    ]],
+    ["duplicate", [
+      { source: "duplicate", sourceHandle: "image", target: "frame-3", targetHandle: "in" },
+    ]],
+  ]),
+);
+assert.equal(dedupe.groups.length, 1);
+assert.equal(dedupe.groups[0].keeper, "keeper");
+assert.deepEqual(dedupe.duplicates.map((node) => node.id), ["duplicate"]);
+assert.deepEqual(dedupe.connections.map((edge) => edge.target), ["frame-3"]);
 console.log("canvas-cleanup-plan.test.mjs: ok");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-cleanup-shared-"));
@@ -86,6 +107,20 @@ try {
   fs.writeFileSync(path.join(root, "master.png"), "v2");
   const second = sharedReferenceLabel(root, "C01", "master.png");
   assert.notEqual(first.label, second.label, "同一资产不同文件 SHA 必须生成不同共享节点");
+  const sameFileOtherOwner = sharedReferenceLabel(root, "S001", "master.png", "frame");
+  assert.equal(
+    second.label,
+    sameFileOtherOwner.label,
+    "同一文件换资产/镜头用途仍须复用同一个共享参考节点",
+  );
+  assert.equal(
+    findSharedReferenceNode(
+      [{ id: "legacy", label: `共享参考 · location:L01 · ${second.sha256.slice(0, 12)}` }],
+      second.sha256,
+    )?.id,
+    "legacy",
+    "旧标签只要 SHA 相同也必须被复用，不能再新建",
+  );
 
   const nodes = [
     { id: "used", label: first.label },

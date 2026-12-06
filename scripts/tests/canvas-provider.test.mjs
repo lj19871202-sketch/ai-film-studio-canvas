@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { canvasConfigOf } from "../lib/canvas-provider.mjs";
+import { canvasConfigOf, usesComputerUseGeneration } from "../lib/canvas-provider.mjs";
 import { createCanvasClient, GenericMcpCanvas } from "../lib/canvas-mcp.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -74,6 +74,43 @@ try {
   assert.equal(config.provider, "mock-canvas");
   assert.equal(config.board, "ai-film-studio-canvas");
   assert.equal(config.generationSubmit, "mcp");
+  fs.writeFileSync(path.join(root, "00_producer/project.json"), JSON.stringify({
+    canvas: {
+      provider: "mock-canvas",
+      workspace: "canvas",
+      board: "ai-film-studio-canvas",
+      generation_submit: "mcp",
+      mcp: { transport: "http", url: `http://127.0.0.1:${port}/mcp` },
+      tools: {
+        getCanvas: "canvas.list",
+        findCanvasNodes: "canvas.nodes",
+        addNode: "canvas.add",
+        nodeTools: "canvas.node",
+      },
+    },
+    channels: {
+      model_routes: {
+        image: { spec: "local/image", submit: "mcp" },
+        video: { spec: "web/video", submit: "computer-use" },
+      },
+    },
+    generation_source: {
+      id: "web-video",
+      provider: "external",
+      web_url: "https://example.com",
+      submit: "computer-use",
+    },
+  }, null, 2));
+  assert.equal(
+    usesComputerUseGeneration(root, "image"),
+    false,
+    "图片渠道显式 mcp 时，外部视频网页源不能把首帧切到 Computer Use",
+  );
+  assert.equal(
+    usesComputerUseGeneration(root, "video"),
+    true,
+    "视频渠道显式 computer-use 时应继续使用界面提交",
+  );
   const client = createCanvasClient({ project: root });
   assert.ok(client instanceof GenericMcpCanvas);
   const target = await client.ensureProject(path.join(root, "canvas"));

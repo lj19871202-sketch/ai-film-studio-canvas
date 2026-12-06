@@ -288,9 +288,16 @@ export function generationSourceOf(project) {
   };
 }
 
-export function usesComputerUseGeneration(project) {
+export function usesComputerUseGeneration(project, media = null) {
   const canvas = canvasConfigOf(project);
   const source = generationSourceOf(project);
+  if (media) {
+    const config = readProjectJson(project) || {};
+    const route = config.channels?.model_routes?.[media];
+    const submit = String(route?.submit || "").trim().toLowerCase();
+    if (submit === "computer-use") return true;
+    if (submit === "mcp") return false;
+  }
   return canvas.generationSubmit === "computer-use" ||
     Boolean(source.enabled && source.submit === "computer-use");
 }
