@@ -3228,9 +3228,15 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
               modelId: model.modelId,
             }
           : {}),
-        mode,
+        // 外部网页模型的参考组合由网页端自行选择；Toonflow 节点只保留
+        // 一个内置模型认识的参考模式，避免把网页端组合数组直接写进节点。
+        mode: model.external_source
+          ? `imageReference:${Math.max(1, ref2vaImages.used || 1)}`
+          : mode,
         duration: picked.duration,
-        resolution: picked.resolution,
+        // 外部网页模型的生成档位由网页端决定；Toonflow 节点仍绑在默认内置模型上，
+        // 写入 768P 会被内置模型按“当前时长不支持该分辨率”拒绝。
+        ...(!model.external_source ? { resolution: picked.resolution } : {}),
         ratio,
         generateAudio: nativeAudio,
       },

@@ -213,15 +213,22 @@ function detectModels(projectArg) {
           media,
           registry: registry.registry,
         });
+        const registered = [
+          "registry",
+          "model-declared",
+          "family-inferred",
+        ].includes(resolved.source);
+        const renderer = resolved.entry?.renderer || null;
+        const rendererRequired = media === "video";
         return [
           route,
           {
             source: resolved.source,
-            covered:
-              resolved.source === "registry" ||
-              resolved.source === "model-declared",
+            registered,
+            covered: registered && (!rendererRequired || Boolean(renderer)),
+            generic: rendererRequired && registered && !renderer,
             prompt_spec: resolved.entry?.id || null,
-            renderer: resolved.entry?.renderer || null,
+            renderer,
           },
         ];
       }),
@@ -233,7 +240,9 @@ function detectModels(projectArg) {
       type: item.type,
       selectable: item.selectable === true,
       availability: item.availability,
-      registered: Object.values(routeInfo).some((route) => route.covered),
+      registered: Object.values(routeInfo).some((route) => route.registered),
+      covered: Object.values(routeInfo).some((route) => route.covered),
+      generic: Object.values(routeInfo).some((route) => route.generic),
       prompt_spec: Object.values(routeInfo).find((route) => route.prompt_spec)?.prompt_spec || null,
       family,
       routes: routeInfo,
@@ -245,7 +254,7 @@ function detectModels(projectArg) {
       (familyFilter === "unknown" && !item.family.family),
   );
   const candidates = rows.filter(
-    (item) => item.family.confidence === "candidate" && !item.registered,
+    (item) => item.family.confidence === "candidate" && !item.covered,
   );
   const confirmed = rows.filter(
     (item) => item.family.confidence === "confirmed",
@@ -271,7 +280,7 @@ function detectModels(projectArg) {
       family: item.family,
       signals: item.family.signals,
       action:
-        "先在 references/model-prompt-specs.json 增加该 provider/modelId 的精确条目；未登记前不会套该家族的专用渲染器。",
+        "先在 references/model-prompt-specs.json 增加该 provider/modelId 的精确条目；未登记前先按同品牌同线路继承，没有可继承结构才用能力推导。",
     })),
   };
   if (json) {
@@ -292,7 +301,10 @@ function detectModels(projectArg) {
             ? `候选（${item.family.signals.map((signal) => `${signal.field}=${signal.value}`).join("；")}）`
             : "-";
       const renderers = Object.entries(item.routes)
-        .map(([route, info]) => `${route}=${info.renderer || info.source}`)
+        .map(
+          ([route, info]) =>
+            `${route}=${info.renderer || (info.generic ? "generic" : info.source)}`,
+        )
         .join(" / ");
       console.log(
         `${item.selectable ? "✓" : "×"} ${item.spec}｜${item.availability}｜${item.family.family_label || "普通"} ${family}｜${renderers}`,
@@ -305,7 +317,9 @@ function detectModels(projectArg) {
           `- ${item.spec}（${item.family.family_label}）：${item.family.signals.map((signal) => signal.field).join("、")}`,
         );
       }
-      console.log("处理：先由用户确认型号/线路/参考上限，再补精确规范条目；候选不会自动套专用渲染器。");
+      console.log(
+        "处理：先由用户确认型号/线路/参考上限，再补精确规范条目；未登记前只允许同品牌同线路继承，不能跨线路套用。",
+      );
     }
   }
   process.exit(args.strict && candidates.length ? 2 : 0);

@@ -1023,7 +1023,12 @@ if (promptSpecCheck.warnings.length) {
 // 之后换模型会自动失效。
 const promptSpecGaps = promptSpecCheck.warnings
   .filter((item) =>
-    ["prompt-spec-missing", "prompt-spec-provisional"].includes(item.code),
+    [
+      "prompt-spec-missing",
+      "prompt-spec-provisional",
+      "prompt-spec-family-inferred",
+      "prompt-spec-renderer-missing",
+    ].includes(item.code),
   )
   .map((item) => ({
     label: item.label,
@@ -1032,21 +1037,38 @@ const promptSpecGaps = promptSpecCheck.warnings
     route: item.route,
     code: item.code,
     status: item.prompt_spec_status || null,
+    renderer: item.prompt_spec_renderer || null,
+    ...(item.prompt_spec_inherited_from
+      ? { inherited_from: item.prompt_spec_inherited_from }
+      : {}),
     message: item.message,
   }));
+function promptSpecGapState(item) {
+  if (item.code === "prompt-spec-family-inferred") {
+    return `同品牌继承 ${item.inherited_from || ""}`.trim();
+  }
+  if (item.code === "prompt-spec-renderer-missing") {
+    return "缺少专用渲染器（通用模板）";
+  }
+  if (item.code === "prompt-spec-provisional") return "provisional";
+  return "无规范";
+}
 const promptSpecGapsDigest = promptSpecGaps.length
   ? crypto
       .createHash("sha256")
       .update(
         JSON.stringify(
-          promptSpecGaps.map(({ label, spec, media, route, code, status }) => ({
-            label,
-            spec,
-            media,
-            route,
-            code,
-            status,
-          })),
+          promptSpecGaps.map(
+            ({ label, spec, media, route, code, status, renderer }) => ({
+              label,
+              spec,
+              media,
+              route,
+              code,
+              status,
+              renderer,
+            }),
+          ),
         ),
       )
       .digest("hex")
@@ -1097,10 +1119,14 @@ const promptSpecAck = (() => {
 const promptSpecAckReady = !promptSpecGaps.length || Boolean(promptSpecAck);
 if (promptSpecGaps.length && !promptSpecAck) {
   const list = promptSpecGaps
-    .map((item) => `${item.spec || item.label}（${item.media}/${item.route}，${item.code === "prompt-spec-provisional" ? "provisional" : "无规范"}）`)
+    .map(
+      (item) =>
+        `${item.spec || item.label}（${item.media}/${item.route}，${promptSpecGapState(item)}）`,
+    )
     .join("；");
   const message =
-    `提示词规范确认：${list} 没有厂商已验证规范，将使用能力推导写法。` +
+    `提示词规范确认：${list} 没有该型号的厂商已验证规范；` +
+    "缺少专用渲染器的线路将使用通用模板，其余使用同品牌继承或能力推导写法。" +
     `用户明确接受后加 --accept-provisional-specs "<依据>" --from-user 重跑。`;
   if (!blockers.includes(message)) blockers.push(message);
 }
@@ -1343,15 +1369,27 @@ function promptSpecRouteSummary(item) {
         media,
         registry: promptSpecRegistry.registry,
       });
+      const registered = ["registry", "model-declared", "family-inferred"].includes(
+        resolved.source,
+      );
+      const renderer = resolved.entry?.renderer || null;
+      const rendererRequired = media === "video";
+      const dedicated = registered && (!rendererRequired || Boolean(renderer));
       return [
         route,
         {
           source: resolved.source,
-          covered:
-            resolved.source === "registry" ||
-            resolved.source === "model-declared",
+          registered,
+          covered: dedicated,
+          generic: rendererRequired && registered && !renderer,
+          needs_acceptance:
+            !promptSpecAck &&
+            ((registered && !dedicated) || resolved.entry?.status === "provisional"),
           prompt_spec: resolved.entry?.id || null,
-          renderer: resolved.entry?.renderer || null,
+          renderer,
+          ...(resolved.inherited_from
+            ? { inherited_from: resolved.inherited_from }
+            : {}),
         },
       ];
     }),
@@ -1479,16 +1517,24 @@ function routeSpecText(item) {
         media: "video",
         registry: promptSpecRegistry.registry,
       });
-      const covered =
-        resolved.source === "registry" || resolved.source === "model-declared";
+      const registered = ["registry", "model-declared", "family-inferred"].includes(
+        resolved.source,
+      );
+      const dedicated = registered && Boolean(resolved.entry?.renderer);
+      const provisional = resolved.entry?.status === "provisional";
       const fallback = resolved.source === "missing";
-      const renderer = covered
-        ? resolved.entry?.renderer || "通用模板"
-        : fallback
-          ? "能力推导"
-          : "规范未覆盖";
+      const needsAck = (dedicated && provisional) || (registered && !dedicated) || fallback;
+      const renderer = dedicated
+        ? resolved.entry.renderer
+        : registered
+          ? `通用模板${promptSpecAck ? "，已接受" : "，需确认"}`
+          : fallback
+            ? `能力推导${promptSpecAck ? "，已接受" : "，需确认"}`
+            : "规范未覆盖";
+      const usable = capable && (dedicated || registered || fallback);
+      const state = usable ? (needsAck && !promptSpecAck ? "需确认" : "可选") : "不可选";
       return `${route === "fl2va" ? "FL2VA" : "Ref2VA"} ${
-        capable && (covered || fallback) ? "可选" : "不可选"
+        state
       }（${renderer}）`;
     })
     .join("；") + familyNote;
@@ -1704,11 +1750,18 @@ ${
 ${promptSpecGaps
   .map(
     (item) =>
-      `| \`${item.spec || "-"}\` | ${item.media}/${item.route} | ${item.code === "prompt-spec-provisional" ? "provisional" : "无专属规范"} | ${promptSpecAck ? "已接受" : "需用户确认"} |`,
+      `| \`${item.spec || "-"}\` | ${item.media}/${item.route} | ${
+        item.code === "prompt-spec-family-inferred"
+          ? `同品牌继承（${item.inherited_from || "已登记型号"}）`
+          : item.code === "prompt-spec-provisional"
+            ? "provisional"
+            : "无专属规范"
+      } | ${promptSpecAck ? "已接受" : "需用户确认"} |`,
   )
   .join("\n")}
 
-这些模型没有厂商已验证规范，会使用能力推导写法。用户明确接受后，用：
+这些模型没有该型号的厂商已验证规范；有同品牌同线路条目时继承其专用结构，
+没有时才使用能力推导写法。用户明确接受后，用：
 \`node scripts/plan_channels.mjs --project "${project}" --route <A|B> --from-user --accept-provisional-specs "<接受依据>"\`
 
 换模型后会重新计算，旧的接受记录自动失效。

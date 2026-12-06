@@ -661,8 +661,73 @@ function declaredRendererEntry(reg, renderer, { media, route, key }) {
 }
 
 /**
- * 解析顺序：模型声明 prompt_profile > 规范目录精确 provider/modelId > 能力推导。
- * 不按模型名称猜厂商规则；目录里只认完整 key。
+ * 同品牌兜底：同一 family、同一媒体、同一线路已有专用渲染器时，
+ * 新型号可以继承该结构，而不是退回完全通用的能力推导。
+ *
+ * 必须已有同品牌同线路的精确规范；结果标记为 family-inferred +
+ * provisional，严格策略仍会阻断。
+ */
+function familyFallbackEntry(model, { key, route, media, reg }) {
+  const family = detectModelFamily(model, { registry: reg });
+  if (!family?.family || family.confidence === "none") return null;
+  const candidates = [];
+  for (const [sourceKey, entry] of Object.entries(reg.specs || {})) {
+    if (!entry || entry.media !== media || entry.status === "deprecated") continue;
+    if (!Array.isArray(entry.routes) || !entry.routes.includes(route)) continue;
+    const slash = sourceKey.indexOf("/");
+    const sourceFamily = detectModelFamily(
+      { spec: sourceKey, modelId: slash >= 0 ? sourceKey.slice(slash + 1) : sourceKey },
+      { registry: reg },
+    );
+    if (sourceFamily.family !== family.family) continue;
+    const resolved = resolveRegistryEntry(entry, {
+      key: sourceKey,
+      route,
+      media,
+      reg,
+    });
+    if (resolved.source !== "registry") continue;
+    // 只认请求线路上的渲染器；不能拿同一条目其他线路的结构顶替。
+    const renderer = resolved.entry?.renderer || null;
+    if (!renderer) continue;
+    candidates.push({ sourceKey, resolved, renderer });
+  }
+  if (!candidates.length) return null;
+  candidates.sort(
+    (a, b) =>
+      String(a.sourceKey).localeCompare(String(b.sourceKey)) ||
+      String(a.renderer).localeCompare(String(b.renderer)),
+  );
+  const picked = candidates[0];
+  const entry = {
+    ...picked.resolved.entry,
+    id: `${picked.resolved.entry.id}-family-inferred`,
+    basis: "family-inferred",
+    status: "provisional",
+    source: {
+      type: "family-inheritance",
+      url: "",
+      checked_at: null,
+      inherited_from: picked.sourceKey,
+      family: family.family,
+    },
+  };
+  return {
+    key,
+    route,
+    media,
+    source: "family-inferred",
+    entry,
+    digest: promptSpecDigest(entry),
+    registryVersion: reg.version,
+    inherited_from: picked.sourceKey,
+    family: family.family,
+  };
+}
+
+/**
+ * 解析顺序：模型声明 prompt_profile > 规范目录精确 provider/modelId
+ * > 同品牌同线路兜底 > 能力推导。
  */
 export function resolvePromptSpec(
   model,
@@ -734,6 +799,13 @@ export function resolvePromptSpec(
   }
   const found = reg.specs?.[key] || null;
   if (!found) {
+    const familyFallback = familyFallbackEntry(model, {
+      key,
+      route: routeKey,
+      media,
+      reg,
+    });
+    if (familyFallback) return familyFallback;
     return {
       key,
       route: routeKey,
@@ -804,8 +876,12 @@ export function promptSpecProblems(
       prompt_spec_status: resolved.entry?.status || null,
       prompt_spec_basis: resolved.entry?.basis || null,
       prompt_spec_source: resolved.source,
+      prompt_spec_renderer: resolved.entry?.renderer || null,
       prompt_spec_digest: resolved.digest,
       prompt_spec_file: result.file,
+      ...(resolved.inherited_from
+        ? { prompt_spec_inherited_from: resolved.inherited_from }
+        : {}),
     };
     entries.push(entry);
     if (resolved.source === "invalid-model-declared") {
@@ -817,6 +893,16 @@ export function promptSpecProblems(
           (resolved.message || "改成规范 ID、完整 provider/modelId 或已实现的渲染器名。"),
         true,
       );
+    } else if (resolved.source === "family-inferred") {
+      pushProblem(
+        problems,
+        entry,
+        "prompt-spec-family-inferred",
+        `${label} ${resolved.key} 未登记精确规范，按同品牌 ${resolved.family} 的 ` +
+          `${resolved.inherited_from} 继承专用结构（family-inferred，provisional）；` +
+          "不是该型号的厂商已验证规范。",
+        effectivePolicy === "verified",
+      );
     } else if (resolved.source === "missing") {
       pushProblem(
         problems,
@@ -824,8 +910,8 @@ export function promptSpecProblems(
         "prompt-spec-missing",
         `${label} ${resolved.key || "(未声明 spec)"} 没有专属提示词规范；` +
           (effectivePolicy === "verified"
-            ? "verified 策略要求先在 references/model-prompt-specs.json 增加精确条目。"
-            : "将使用能力推导模板（capability-derived），不能当成厂商已验证规范。"),
+            ? "verified 策略要求先在 references/model-prompt-specs.json 增加精确条目，同品牌兜底不算 verified。"
+            : "也没有同品牌同线路可继承的专用结构；将使用能力推导模板（capability-derived）。"),
         effectivePolicy === "verified",
       );
     } else if (resolved.source === "deprecated") {
@@ -845,6 +931,19 @@ export function promptSpecProblems(
           `${(resolved.entry?.routes || []).join("|") || "?"}，当前需要 ${media}/${route}；` +
           "模型与线路不匹配时不能回退通用模板，先换模型或换线路。",
         true,
+      );
+    } else if (
+      media === "video" &&
+      ["registry", "model-declared", "family-inferred"].includes(resolved.source) &&
+      !resolved.entry?.renderer
+    ) {
+      pushProblem(
+        problems,
+        entry,
+        "prompt-spec-renderer-missing",
+        `${label} ${resolved.key} 已登记 ${media}/${route}，但没有专用渲染器；` +
+          "实际会使用通用模板。补该线路的 renderer，或明确接受通用模板后再生成。",
+        effectivePolicy === "verified",
       );
     } else if (resolved.entry?.status === "provisional" && effectivePolicy === "verified") {
       pushProblem(

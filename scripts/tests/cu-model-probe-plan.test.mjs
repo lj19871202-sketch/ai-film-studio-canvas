@@ -51,6 +51,14 @@ const videoModel = {
   mode: ["singleImage", "text"],
   durationResolutionMap: [{ duration: [5], resolution: ["720P"] }],
 };
+const wanModel = {
+  providerId: "toonflow",
+  modelId: "wan-3.0",
+  type: "video",
+  label: "Wan 3.0",
+  mode: ["singleImage", "imageReference:9"],
+  durationResolutionMap: [{ duration: [5], resolution: ["720P"] }],
+};
 
 const server = http.createServer(async (request, response) => {
   let body = "";
@@ -112,7 +120,9 @@ const server = http.createServer(async (request, response) => {
   } else if (name === "nodeTools" && args.name === "node:getConfig") {
     const node = nodes.get(args.nodeId);
     result = {
-      models: String(node?.type).includes("image") ? [imageModel] : [videoModel],
+      models: String(node?.type).includes("image")
+        ? [imageModel]
+        : [videoModel, wanModel],
     };
   } else if (name === "getSettings") {
     result = {
@@ -253,6 +263,17 @@ try {
   assert.equal(probeModel.frame_capability.ref2va, true);
   assert.equal(plan.cu_probe.confirmed, 1);
   assert.equal(plan.cu_probe.applied.some((item) => item.action === "add"), true);
+  const wanModelPlan = plan.video.models.find(
+    (item) => item.spec === "toonflow/wan-3.0",
+  );
+  assert.ok(wanModelPlan, "内置 Wan 模型必须出现在渠道清单");
+  assert.equal(
+    wanModelPlan.prompt_spec.ref2va.covered,
+    false,
+    "Wan 已登记线路但没有专用 renderer，不能算 covered",
+  );
+  assert.equal(wanModelPlan.prompt_spec.ref2va.generic, true);
+  assert.equal(wanModelPlan.prompt_spec.ref2va.needs_acceptance, true);
   assert.match(
     fs.readFileSync(path.join(project, "00_producer/channel-plan.md"), "utf8"),
     /是否还有网页端或独立应用里的可用模型/,
@@ -426,6 +447,61 @@ try {
     false,
     "应用生成源不应被要求提供 web_url",
   );
+
+  const wanSelected = await run(
+    [
+      path.join(scripts, "plan_channels.mjs"),
+      "--project",
+      project,
+      "--route",
+      "A",
+      "--from-user",
+      "--image-model",
+      "mock-provider/image-1",
+      "--video-model",
+      "toonflow/wan-3.0",
+      "--json",
+    ],
+    env,
+  );
+  assert.equal(wanSelected.status, 0, wanSelected.stderr);
+  const wanConfig = JSON.parse(
+    fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(wanConfig.channel_status, "partial");
+  assert.ok(
+    wanConfig.channels.prompt_spec_gaps.some(
+      (item) =>
+        item.spec === "toonflow/wan-3.0" &&
+        item.route === "fl2va" &&
+        item.code === "prompt-spec-renderer-missing",
+    ),
+    "Wan 缺 renderer 必须进入接受闸门",
+  );
+
+  const wanAccepted = await run(
+    [
+      path.join(scripts, "plan_channels.mjs"),
+      "--project",
+      project,
+      "--route",
+      "A",
+      "--from-user",
+      "--image-model",
+      "mock-provider/image-1",
+      "--video-model",
+      "toonflow/wan-3.0",
+      "--accept-provisional-specs",
+      "用户接受 Wan 该线路先用通用模板",
+      "--json",
+    ],
+    env,
+  );
+  assert.equal(wanAccepted.status, 0, wanAccepted.stderr);
+  const wanAcceptedConfig = JSON.parse(
+    fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"),
+  );
+  assert.equal(wanAcceptedConfig.channel_status, "confirmed");
 
   console.log("cu-model-probe-plan.test.mjs: ok");
 } finally {

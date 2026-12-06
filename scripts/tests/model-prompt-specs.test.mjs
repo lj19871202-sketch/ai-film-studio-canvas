@@ -234,6 +234,49 @@ try {
   assert.equal(stringRegistryId.renderer, "minimax-h3-ref2va");
   assert.equal(stringRegistryId.spec_source, "registry");
 
+  const familyInherited = resolvePromptSpec(
+    { spec: "external/MiniMax-H3.5", modelId: "MiniMax-H3.5" },
+    { media: "video", route: "ref2va" },
+  );
+  assert.equal(familyInherited.source, "family-inferred");
+  assert.equal(familyInherited.inherited_from, "p/minimax-h3-video");
+  assert.equal(familyInherited.entry.renderer, "minimax-h3-ref2va");
+  assert.equal(familyInherited.entry.status, "provisional");
+
+  const unrelatedFamily = resolvePromptSpec(
+    { spec: "external/SomeOtherModel", modelId: "SomeOtherModel" },
+    { media: "video", route: "ref2va" },
+  );
+  assert.equal(unrelatedFamily.source, "missing", "不同品牌不能继承专用渲染器");
+
+  const familyRouteGap = resolvePromptSpec(
+    { spec: "external/MiniMax-H3.5", modelId: "MiniMax-H3.5" },
+    { media: "video", route: "fl2va" },
+  );
+  assert.equal(
+    familyRouteGap.source,
+    "missing",
+    "同品牌但当前线路没有可继承的专用结构时不能硬套",
+  );
+
+  const seedanceInherited = resolvePromptSpec(
+    { spec: "external/Seedance 2.6", modelId: "Seedance 2.6" },
+    { media: "video", route: "ref2va" },
+  );
+  assert.equal(seedanceInherited.source, "family-inferred");
+  assert.equal(seedanceInherited.inherited_from, "p/seedance-video");
+  assert.equal(seedanceInherited.entry.renderer, "seedance2");
+
+  const seedanceRouteGap = resolvePromptSpec(
+    { spec: "external/Seedance 2.6", modelId: "Seedance 2.6" },
+    { media: "video", route: "fl2va" },
+  );
+  assert.equal(
+    seedanceRouteGap.source,
+    "missing",
+    "Seedance 只有 ref2va 结构时不能把 ref2va 渲染器套到 fl2va",
+  );
+
   const invalidDeclared = resolvePromptSpec(
     {
       spec: "external/unknown",
@@ -265,7 +308,29 @@ try {
   );
   assert.equal(compatible.blocking.length, 1, "只有 deprecated 在 compatible 下阻断");
   assert.ok(compatible.problems.some((item) => item.code === "prompt-spec-missing" && !item.blocking));
-  assert.ok(compatible.problems.some((item) => item.code === "prompt-spec-provisional" && !item.blocking));
+  assert.ok(
+    compatible.problems.some(
+      (item) => item.code === "prompt-spec-renderer-missing" && !item.blocking,
+    ),
+    "已登记线路但没有 renderer 时必须提示会走通用模板",
+  );
+
+  const dedicatedProvisional = promptSpecProblems(
+    [{ model: { spec: "p/minimax-h3-video" }, media: "video", route: "ref2va" }],
+    { policy: "compatible", registry: registry, registryResult: loaded },
+  );
+  assert.ok(
+    dedicatedProvisional.problems.some(
+      (item) => item.code === "prompt-spec-provisional" && !item.blocking,
+    ),
+    "有专用 renderer 的 provisional 规范仍按 provisional 提醒",
+  );
+  assert.equal(
+    dedicatedProvisional.problems.some(
+      (item) => item.code === "prompt-spec-renderer-missing",
+    ),
+    false,
+  );
 
   const routeMismatch = promptSpecProblems(
     [{ model: { spec: "p/ref-only-video" }, media: "video", route: "fl2va" }],
@@ -318,6 +383,10 @@ try {
     { policy: "verified", registry: registry, registryResult: loaded },
   );
   assert.equal(verified.blocking.length, 2);
+  assert.ok(
+    verified.blocking.some((item) => item.code === "prompt-spec-renderer-missing"),
+    "verified 策略下缺少专用 renderer 必须阻断",
+  );
 
   const manifest = buildReferenceManifest({ images: [] });
   assert.throws(
