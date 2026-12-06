@@ -32,7 +32,7 @@
 - **画布可选**：每次重新加载技能先选择画布，历史画布作为候选，也可以注册新画布。
 - **生成源可选**：其他画布或工具只提供部分能力时，用 `--add-source` 登记为生成源；生成源不要求 MCP，网页端或独立应用都可以；模型经渠道预检并入 `channels`，Computer Use 在对应界面提交，结果回灌 Toonflow 节点。
 - **模型提示词规范**：按完整 `provider/modelId` 精确匹配提示词模板、参考标签、语言和长度上限；支持 `prompt_language=en|bilingual` 的中英对照，缺英文块在分镜阶段阻断。
-- **网页端/应用模型探测（可选）**：MCP 模型清单缺少网页端或应用界面模型时，用 Computer Use 只观察模型选择器并截图留痕；用户确认型号后才并入渠道清单，不绕过渠道闸门。
+- **模型盘点先问外部源**：`channels` 预检先列出画布内置模型，再明确询问是否还有网页端或独立应用模型；有则用 Computer Use 只观察模型选择器并截图留痕，用户确认型号后才并入同一份渠道清单，不绕过渠道闸门。
 - **减少往返**：共享 MCP 会话、差量同步、工作区路径引用，不通过 Base64 搬运媒体。
 - **可迁移部署**：不要求固定盘符，不要求在技能目录执行 `npm install`；依赖和验收方式见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
@@ -69,7 +69,7 @@ flowchart TB
 |---|---|---|---|
 | 1 | `intake` | 九项创作输入、时长/集数、改编范围已确认 | `project.json`、改编选择、人工确认 |
 | 2 | `spec` | 先选画幅比例，再单独选分辨率 | 画幅、分辨率与像素尺寸 |
-| 3 | `channels` | 先选路线 A/B/C，再确认模型；路线 A 内部先选模型，再选该模型支持的 FL2VA/Ref2VA；MCP 清单缺网页端/应用模型时可选 CU 探测 | `channel-plan.json`、`cu-model-probe.json` |
+| 3 | `channels` | 先盘点模型：画布内置 + 明确询问是否有外部网页/应用模型；再选路线 A/B/C，最后确认模型。路线 A 内部先选模型，再选该模型支持的 FL2VA/Ref2VA | `channel-plan.json`、`cu-model-probe.json` |
 | 4 | `style` | 用户从候选或风格库中确认导演风格 | `visual-bible.json`、`style-choice.json` |
 | 5 | `script` | 结构闸门、剧本、台词保真通过 | `script.json`、结构检查 |
 | 6 | `storyboard` | 渠道封印、段合同、衔接、版权、参考职责通过 | 分镜、提示词审计、衔接报告 |
@@ -188,7 +188,7 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `review_media.mjs --project <项目>` | 登记单张看图记录 |
 | `prompt_specs.mjs --check --project <项目>` | 检查已选模型是否有可用提示词规范 |
 | `prompt_specs.mjs --validate` | 校验 `references/model-prompt-specs.json` 结构 |
-| `cu_model_probe.mjs --plan --media <类型>` | 生成可选的网页端/应用模型探测计划 |
+| `cu_model_probe.mjs --plan --media <类型>` | 生成外部网页/应用模型盘点计划；先确认是否还有外部模型 |
 | `cu_model_probe.mjs --record --media <类型> --label <显示名> --evidence <截图>` | 登记网页端或应用界面模型观察结果 |
 | `cu_model_probe.mjs --confirm --media <类型> --from-user --note <说明>` | 确认网页模型身份、线路与参考上限 |
 | `cu_model_probe.mjs --status` | 查看探测计划、待确认和失效原因 |
@@ -356,7 +356,12 @@ node $s/canvas_workflow.mjs --project $p --stage assets --detach
 
 Computer Use 只点击计划内节点的生成按钮；提示词、模型和比例不得在网页端或应用窗口临时改写。计划里的 `prompt` 是提交版，`prompt_reference` 是对照版；双语任务缺对照版会直接阻断，不能只带一版进界面。外部生成源确认到 MiniMax H3 时，探测记录用 `--prompt-profile minimax-h3-fl2va` 或 `minimax-h3-ref2va` 声明渲染器，且必须与用户确认的真实路线一致。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。外部生成源的结果先放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再复制到计划路径并调用 `node:setImage` / `node:setVideo` 回灌画布节点。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。
 
-如果模型只出现在网页端或独立应用界面的选择器、MCP 清单没有返回，先做可选的模型探测：
+`plan_channels.mjs` 只能列出画布 MCP 返回的模型。确认路线和模型之前，必须先问用户：**除画布内置模型外，是否还有网页端或独立应用里的可用模型？**
+
+- 用户确认没有：直接按内置模型清单选路线和模型。
+- 用户说有：先登记生成源或网页目标，再执行下面的盘点；确认后的外部模型会和内置模型进入同一份 `channels` 清单。
+
+外部模型与内置模型对用户是同一份候选清单，区别只在提交方式：内置模型通常走 `mcp`，外部模型走 `computer-use`。先问再做盘点，是为了避免网页端独有模型被误判为“不存在”，导致路线、渲染器、参考上限和首尾帧策略全部按错误模型确定。
 
 网页目标先在 `00_producer/project.json` 写 `canvas.web_url`（画布网页端，不是 MCP API）；启用外部生成源时优先写 `generation_source.web_url` / `generation_source.model_probe_urls`。独立应用写 `ui_target: "app"` 和 `app.id`，可加 `app.window_title`，不需要网页地址。链接不得带 token、API key 或用户名密码。`--plan` 会先输出实际目标，供用户打开或由 Computer Use 导航。
 

@@ -80,8 +80,9 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
   --accept-provisional-specs "<依据>"  用户接受未覆盖模型的能力推导写法；需配合 --from-user
   --json                   终端只输出 channel-plan.json
 
-若模型只在网页选择器里、MCP 清单没有：先运行 cu_model_probe.mjs --plan，
-用 Computer Use 观察并截图；用户确认型号后，已确认记录才会进入本清单。
+确认路线与模型前，先问用户是否还有网页端/独立应用模型；有就先运行
+cu_model_probe.mjs --plan，用 Computer Use 观察并截图，用户确认型号后
+已确认记录才会进入本清单。
 画布 generation_submit=mcp 且没有启用 Computer Use 生成源时，网页端独有模型
 会被阻断；启用 generation_source 后可与内置模型一起选择。`);
   process.exit(0);
@@ -118,8 +119,9 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
 带 --image-model/--video-model 再记录“用户已选模型”。两步都拿到用户来源后
 才写 channel_status=confirmed，后续剧本、分镜和生成脚本直接复用。
 
-若模型只在网页选择器里、MCP 清单没有：先运行 cu_model_probe.mjs --plan，
-用 Computer Use 观察并截图；用户确认型号后，已确认记录才会进入本清单。
+确认路线与模型前，先问用户是否还有网页端/独立应用模型；有就先运行
+cu_model_probe.mjs --plan，用 Computer Use 观察并截图，用户确认型号后
+已确认记录才会进入本清单。
 画布 generation_submit=mcp 且没有启用 Computer Use 生成源时，网页端独有模型
 会被阻断；启用 generation_source 后可与内置模型一起选择。`);
   process.exit(1);
@@ -1652,7 +1654,7 @@ ${markdownTable(videoModels)}
 不要列给用户，也不能靠 compatible 策略回退通用模板。线路决定后续提示词渲染器：
 FL2VA 与 Ref2VA 即使同属一个模型，也必须各用各的结构。
 
-## Computer Use 模型探测（可选）
+## 外部网页 / 应用模型盘点（先于模型确认）
 
 - 记录文件：\`00_producer/cu-model-probe.json\`
 - 当前画布提交方式：${canvasConfig.generationSubmit}
@@ -1660,6 +1662,13 @@ FL2VA 与 Ref2VA 即使同属一个模型，也必须各用各的结构。
 - 模型选择页：图片 ${probeLinks.media.image?.url ? `\`${probeLinks.media.image.url}\`` : "未配置"}；视频 ${probeLinks.media.video?.url ? `\`${probeLinks.media.video.url}\`` : "未配置"}
 ${probeLinks.problems.length ? `- 链接配置问题：${probeLinks.problems.join("；")}\n` : ""}- 已确认且可用的网页端模型：${probeResult.entries.length}
 - 已失效的确认记录：${probeResult.invalid.length}
+
+上表只包含画布 MCP 能直接返回的模型。确认模型前必须先问用户：
+**除画布内置模型外，是否还有网页端或独立应用里的可用模型？**
+
+- 没有：直接按上表选路线和模型。
+- 有：先登记生成源或网页目标，再运行 \`cu_model_probe.mjs --plan\`，观察并截图模型选择器；用户确认后重新预检，外部模型会并入同一张表。
+- 外部模型与内置模型对用户是同一份候选清单，但提交方式不同：内置模型通常走 \`mcp\`，外部模型走 \`computer-use\`。
 
 ${
   probeApplied.length
@@ -1669,12 +1678,12 @@ ${
             `- ${item.action === "add" ? "已并入清单" : item.action === "block" ? "已阻断" : "跳过"}：${item.spec || item.label || item.probe_id}${item.reason ? `（${item.reason}）` : ""}`,
         )
         .join("\n")
-    : "- 未使用探测记录。MCP 清单缺少网页端模型时，先运行 \`cu_model_probe.mjs --plan\`。"
+    : "- 尚未登记外部模型。若用户确认没有外部模型，可继续；若 MCP 清单缺少网页端模型，先运行 \`cu_model_probe.mjs --plan\`。"
 }
 
 探测记录只有同时具备截图证据、完整 \`provider/modelId\`、视频 \`mode\` 和用户确认时才会进入上表。
 \`generation_submit=mcp\` 时，网页端独有模型不会列入可选清单。
-需要探测时，先运行 \`cu_model_probe.mjs --plan\`，把上面列出的网页端链接发给用户或用 Computer Use 打开，再观察模型选择器；不要把 MCP API 地址当网页端。
+需要探测时，先运行 \`cu_model_probe.mjs --plan\`，把上面列出的网页端链接发给用户或用 Computer Use 打开，再观察模型选择器；不要把 MCP API 地址当网页端。探测确认只证明模型存在与能力，不替代路线/模型选择。
 
 ## 阻塞项
 

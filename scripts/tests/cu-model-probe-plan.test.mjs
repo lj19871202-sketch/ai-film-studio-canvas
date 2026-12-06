@@ -205,6 +205,11 @@ try {
     planned.stdout,
     /视频模型选择页：https:\/\/canvas\.example\.com\/board\?panel=models&media=video/,
   );
+  assert.match(
+    planned.stdout,
+    /是否还有网页端或独立应用里的可用模型/,
+    "模型盘点必须先询问是否还有外部网页/应用模型",
+  );
   const status = await run(
     [path.join(scripts, "cu_model_probe.mjs"), "--project", project],
     env,
@@ -248,6 +253,11 @@ try {
   assert.equal(probeModel.frame_capability.ref2va, true);
   assert.equal(plan.cu_probe.confirmed, 1);
   assert.equal(plan.cu_probe.applied.some((item) => item.action === "add"), true);
+  assert.match(
+    fs.readFileSync(path.join(project, "00_producer/channel-plan.md"), "utf8"),
+    /是否还有网页端或独立应用里的可用模型/,
+    "渠道清单必须把外部模型盘点写成确认前的必问项",
+  );
 
   const selected = await run(
     [

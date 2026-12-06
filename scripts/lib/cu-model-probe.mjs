@@ -12,7 +12,8 @@ export const PROBE_FILE = "00_producer/cu-model-probe.json";
 export const PROBE_EVIDENCE_DIR = "08_records/cu-model-probe/evidence";
 
 export const PROBE_CHECKLIST = [
-  "打开当前画布的模型选择器，只观察，不点击生成。",
+  "先盘点主画布内置模型；再问用户是否还有外部网页端或独立应用里的可用模型。",
+  "有外部模型时，打开对应网页端或应用窗口的模型选择器，只观察，不点击生成。",
   "截图必须完整显示当前媒体类型下的模型列表或模型卡片。",
   "逐项记录界面显示名，以及画布实际使用的 providerId / modelId；名称对不上时只能登记为候选。",
   "记录该模型可用的 mode 和参考上限；视频模型必须写清 FL2VA / Ref2VA 所需 mode。",

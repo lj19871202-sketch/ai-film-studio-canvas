@@ -116,7 +116,7 @@ function printProbeLinks(links, media) {
 
 function printStatus(state) {
   const probes = confirmedProbeEntries(project);
-  console.log(`Computer Use 模型探测（可选）`);
+  console.log(`外部网页 / 应用模型盘点`);
   console.log(`文件：${probeFile(project)}`);
   console.log(
     `画布：${probes.state.canvas?.provider || "-"}/${probes.state.canvas?.board || "-"}` +
@@ -147,7 +147,11 @@ function printStatus(state) {
     const anyEntries = PROBE_MEDIA.some(
       (media) => (state.media?.[media]?.entries || []).length,
     );
-    console.log(anyEntries ? "没有通过校验的确认记录。" : "还没有探测记录。");
+    console.log(
+      anyEntries
+        ? "没有通过校验的确认记录。"
+        : "还没有外部模型记录；若用户确认没有外部模型，可直接回到 plan_channels.mjs。",
+    );
     return;
   }
   console.log("条目：");
@@ -189,6 +193,9 @@ try {
       console.log(JSON.stringify({ ...state, links }, null, 2));
     } else {
       console.log(`已生成模型探测计划：${probeFile(project)}`);
+      console.log(
+        "先确认：除主画布内置模型外，是否还有网页端或独立应用里的可用模型？没有就跳过本步，直接回到 plan_channels.mjs。",
+      );
       printProbeLinks(links, media);
       for (const item of PROBE_CHECKLIST) console.log(`- ${item}`);
       console.log(
