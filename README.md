@@ -181,6 +181,7 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `canvas_workflow.mjs --job-resume <批次ID>` | 查询原任务状态后恢复 `assets / frames / videos` 批次 |
 | `cleanup_canvas.mjs --project <项目>` | 预览画布多余节点，默认只读 |
 | `cleanup_canvas.mjs --policy safe --apply --failed --include-board` | 只删可证明无用的节点；`canvas` 阶段会自动执行 |
+| `cleanup_canvas.mjs --only-stale-work --stale-work --apply` | 回收当前台账已不存在的旧资产/首帧工位；`assets`、`frames` 阶段收尾自动执行 |
 | `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 |
 | `review_media.mjs --project <项目>` | 登记单张看图记录 |
 | `prompt_specs.mjs --check --project <项目>` | 检查已选模型是否有可用提示词规范 |
@@ -190,7 +191,7 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `cu_model_probe.mjs --confirm --media <类型> --from-user --note <说明>` | 确认网页模型身份、线路与参考上限 |
 | `cu_model_probe.mjs --status` | 查看探测计划、待确认和失效原因 |
 
-`cleanup_canvas.mjs` 只有加 `--apply` 才删除；活动批次、状态未知或成功但未落盘的工位不会被自动清理。`--policy safe` 只回收撤镜节点、旧创作节点、预检探针、失效看板和失败工位；已落盘工位与共享参考仍留给人工确认。`canvas` 阶段在发布节点前会自动跑一次安全清理，报告写入 `08_records/canvas-cleanup-auto.json`。
+`cleanup_canvas.mjs` 只有加 `--apply` 才删除；活动批次、状态未知或成功但未落盘的工位不会被自动清理。`--policy safe` 只回收撤镜节点、旧创作节点、预检探针、失效看板和失败工位；已落盘工位与共享参考仍留给人工确认。`canvas` 阶段在发布节点前会自动跑一次安全清理，报告写入 `08_records/canvas-cleanup-auto.json`。资产或首帧重新生成后，`assets`/`frames` 阶段收尾会用整份台账对账旧工位，只回收台账已不存在的节点；已有成功输出的旧工位转为 `review-required`，报告写入 `08_records/canvas-cleanup-assets.json` 或 `08_records/canvas-cleanup-frames.json`。
 
 ## 模型提示词规范
 

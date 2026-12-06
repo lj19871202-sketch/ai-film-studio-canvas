@@ -455,6 +455,7 @@ Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材
 | `make_review_thumbs.mjs --input <目录>` | 生成 512px 单图缩略图 | 不替代联系表；先登记后查看 |
 | `cleanup_canvas.mjs --project <项目>` | 预览撤镜节点、旧创作节点和预检探针 | 默认只读；`--apply` 才删除，活动批次拒绝清理 |
 | `cleanup_canvas.mjs --policy safe --apply --failed --include-board` | 只删可证明无用的节点（撤镜、旧创作、预检、失效看板、失败工位） | `canvas` 阶段会自动跑一次；已落盘工位与共享参考仍留给人工 |
+| `cleanup_canvas.mjs --only-stale-work --stale-work` | 回收当前资产/首帧台账已不存在的旧生成工位 | `assets`、`frames` 阶段收尾会自动加 `--apply` 执行；仍须 `--apply` 才手动删除 |
 | `cleanup_canvas.mjs --failed --include-board` | 预览分类统计、失败/超时工位及失效资产看板 | 先查实时状态；成功输出未落盘核验的节点不自动删除 |
 | `cleanup_canvas.mjs --settled --orphan-references` | 预览已落盘临时工位与零引用参考节点 | 仍须 `--apply` 才删除；使用中的共享引用绝不删除 |
 | `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 | 只读；有风险时退出码 2 |
@@ -491,8 +492,8 @@ Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材
 - 所有节点类型、模型、端口与函数名以实时画布 MCP 清单为准，不能猜参数。
 - `assets/toonflow-plugin/` 是 Toonflow 专用的可选中枢源码，不是默认运行依赖；未完成构建和安装验证前不得宣称已安装或可用。
 - 优化针对通信、重复读取和差量执行，不宣称模型生成速度提升，也不编造性能倍数。
-- 画布清理由 `cleanup_canvas.mjs` 统一预览和执行。只按技能固定标签、同步清单与任务台账识别，不按“看起来没用”删除；默认不改画布。`canvas` 阶段在发布节点前会自动执行一次 `--policy safe --apply --failed --include-board`，只回收撤镜节点、旧创作节点、预检探针、失效看板和失败工位；已落盘工位、共享参考和成功输出一律保留。需要回收这些节点时才手动加 `--settled` / `--orphan-references` 和 `--apply`。自动清理记录写入 `08_records/canvas-cleanup-auto.json`，不删除本地媒体或人工验收记录。
-- 同一资产的参考节点按“资产 ID＋源文件 SHA-256”共享复用；资产与首帧任务台账记录节点 ID，形成引用计数。生成成功并落盘、免费配置完成、明确失败时，本次临时工位默认回收；共享参考保留到不再被任何任务引用。活动、超时、状态未知或成功但未落盘的工位不自动删除。视频生成节点是正式结果与尾帧接力输入，不按临时工位自动回收。资产/首帧阶段收尾自动写只读分类预览，仍不绕过 `--apply` 扩大删除范围。
+- 画布清理由 `cleanup_canvas.mjs` 统一预览和执行。只按技能固定标签、同步清单与任务台账识别，不按“看起来没用”删除；默认不改画布。`canvas` 阶段在发布节点前会自动执行一次 `--policy safe --apply --failed --include-board`，只回收撤镜节点、旧创作节点、预检探针、失效看板和失败工位；已落盘工位、共享参考和成功输出一律保留。`assets`/`frames` 阶段收尾再执行 `--only-stale-work --stale-work --apply`，仅回收当前整份台账中已不存在的旧生成工位，报告分别写入 `08_records/canvas-cleanup-assets.json`、`08_records/canvas-cleanup-frames.json`。旧工位若已有成功输出会转为 `review-required`，不自动删除。需要回收已落盘工位或零引用参考时才手动加 `--settled` / `--orphan-references` 和 `--apply`。
+- 同一资产的参考节点按“资产 ID＋源文件 SHA-256”共享复用；资产与首帧任务台账记录节点 ID，形成引用计数。生成成功并落盘、免费配置完成、明确失败时，本次临时工位默认回收；共享参考保留到不再被任何任务引用。资产旧工位只按资产台账对账，首帧旧工位只按首帧台账对账；台账存在的工位即使写在撤下记录里也不删除。活动、超时、状态未知或成功但未落盘的工位不自动删除。视频生成节点是正式结果与尾帧接力输入，不按临时工位自动回收。
 - 安全边界：只接入可信画布。项目配置和选择留痕出现明文 `token`、`Authorization`、API Key 或同类凭据时，预检与画布阶段直接阻断；stdio 画布未显式授权时不会启动本地命令。不要把 `~/.codex/config.toml`、提供商档案或含凭据的项目目录提交到公开仓库。
 
 ## 可选中枢插件

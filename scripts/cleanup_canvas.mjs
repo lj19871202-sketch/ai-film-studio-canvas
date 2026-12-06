@@ -4,7 +4,7 @@ import path from "node:path";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { assertNoCanvasSplit, canvasBindingOf, ensureCanvasBinding, resolveCanvasName, resolveWorkspacePath } from "./lib/canvas-binding.mjs";
-import { findRetiredCanvasNodes, findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, isSafeCleanupCategory } from "./lib/canvas-cleanup.mjs";
+import { findRetiredCanvasNodes, findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, isSafeCleanupCategory, staleWorkLedgerAvailable } from "./lib/canvas-cleanup.mjs";
 import { isProcessAlive, listJobs } from "./lib/job.mjs";
 
 const args = parseArgs(process.argv.slice(2));
@@ -15,10 +15,12 @@ if (args.help || !args.project) {
   --apply             执行删除；必须没有仍在运行的生成批次
   --failed            同时回收失败/超时及保留的生成工位（先查实时状态）
   --settled           同时回收已落盘、已登记的临时资产/首帧工位
+  --stale-work        回收当前资产/首帧台账已不存在的旧生成工位（只删旧工位）
+  --only-stale-work   只处理旧生成工位，不附带撤镜和旧创作节点
   --orphan-references 回收任务台账中引用数为零的共享/旧版临时参考节点
   --include-board     同时回收已不在资产清单中的看板节点
   --policy safe       只删可证明无用的节点（撤镜、旧创作、预检、失效看板、失败工位）；
-                      已落盘工位与共享参考仍需人工确认
+                      旧工位需显式 --stale-work；已落盘工位与共享参考仍需人工确认
   --ignore-job <ID>   仅允许忽略环境变量 AI_FILM_JOB_ID 对应的当前批次
   --delete-node <IDs> 明确指定额外节点，逗号分隔
   --json              输出结构化预览/清理结果
@@ -49,8 +51,11 @@ const manifest = readJson(path.join(project, "04_storyboard/.canvas-sync.json"))
 const assetManifest = readJson(path.join(project, "05_assets/asset-manifest.json"), {});
 const tasks = readJson(path.join(project, "05_assets/asset-tasks.json"), {}).tasks || [];
 const frameTasks = readJson(path.join(project, "05_assets/frame-tasks.json"), {}).tasks || [];
-const hasTaskLedger = ["05_assets/asset-tasks.json", "05_assets/frame-tasks.json"]
-  .some((file) => fs.existsSync(path.join(project, file)));
+const retiredWork = readJson(path.join(project, "05_assets/asset-retired-work.json"), {});
+const removedWorkLabels = Array.isArray(retiredWork.labels) ? retiredWork.labels : [];
+const hasAssetLedger = fs.existsSync(path.join(project, "05_assets/asset-tasks.json"));
+const hasFrameLedger = fs.existsSync(path.join(project, "05_assets/frame-tasks.json"));
+const hasTaskLedger = hasAssetLedger || hasFrameLedger;
 const activeJobs = listJobs(project, { limit: 100 }).filter(
   (job) =>
     ["queued", "running"].includes(job.status) &&
@@ -97,22 +102,47 @@ const candidates = new Map();
 const add = (items) => {
   for (const node of items) candidates.set(node.id, { ...candidates.get(node.id), ...node });
 };
-add(findRetiredCanvasNodes(nodes, {
-  shots,
-  manifest,
-  extraIds: String(args["delete-node"] || "").split(",").map((item) => item.trim()).filter(Boolean),
-}));
+const includeStaleWork = Boolean(args["stale-work"] || args["only-stale-work"]);
+if (!args["only-stale-work"]) {
+  add(findRetiredCanvasNodes(nodes, {
+    shots,
+    manifest,
+    extraIds: String(args["delete-node"] || "").split(",").map((item) => item.trim()).filter(Boolean),
+  }));
+}
+if (args["only-stale-work"] && args["delete-node"]) {
+  add(findRetiredCanvasNodes(nodes, {
+    shots: [],
+    manifest,
+    extraIds: String(args["delete-node"] || "").split(",").map((item) => item.trim()).filter(Boolean),
+  }));
+}
 if (args["include-board"]) add(findStaleAssetBoardNodes(nodes, assetManifest, (file) => fs.existsSync(path.resolve(project, file))));
-const needsLiveStatus = args.failed || args.settled || args["orphan-references"];
+const needsLiveStatus = args.failed || args.settled || includeStaleWork || args["orphan-references"];
 if (needsLiveStatus) {
-  const work = args.failed || args.settled ? findFailedWorkNodes(nodes, tasks, {
+  const work = args.failed || args.settled || includeStaleWork ? findFailedWorkNodes(nodes, tasks, {
     frameTasks,
     exists: (file) => Boolean(file) && fs.existsSync(path.resolve(project, file)),
-  }).filter((node) => args.failed || node.category === "settled-work") : [];
+    removedLabels: removedWorkLabels,
+    // --only-stale-work 明确表示“本阶段整份台账是权威来源”，可以直接对账；
+    // 默认全量清理仍只认显式撤下的标签，避免中途一份局部台账误删其他类型工位。
+    allMissing: Boolean(args["only-stale-work"]),
+  }).filter((node) => {
+    if (args.failed) return true;
+    if (node.category === "settled-work") return Boolean(args.settled);
+    return node.category === "stale-work" && includeStaleWork &&
+      staleWorkLedgerAvailable(node, { hasAssetLedger, hasFrameLedger });
+  }) : [];
   for (const node of work) {
     const status = await client.call("nodeTools", { nodeId: node.id, name: "node:getGenerationStatus", args: {} }, canvasTarget).catch(() => null);
     const state = status?.status || status?.task?.state;
     if (!status || ["running", "generating", "pending", "queued"].includes(state)) continue;
+    // 旧工位的默认回收只处理“可证明没有产物”的节点。节点里已有成功输出时，
+    // 即使台账已撤下也可能被人工拿去复用，必须留给 review-required。
+    if (node.category === "stale-work" && ["succeeded", "success"].includes(state)) {
+      node.category = "review-required";
+      node.reason = "旧工位已有成功输出，须先核对是否仍需保留，不自动删除";
+    }
     if (state === "succeeded") {
       node.category = "review-required";
       node.reason = "节点已有成功输出，须先核对是否已落盘，不自动删除";
@@ -174,5 +204,5 @@ else {
     );
   }
   if (apply) console.log(`已删除 ${report.deleted.length} 个节点；记录：${path.relative(project, outputReportFile)}`);
-  else console.log("确认后加 --apply 执行；已落盘工位加 --settled，零引用参考加 --orphan-references，失败/超时工位加 --failed，失效看板加 --include-board。");
+  else console.log("确认后加 --apply 执行；旧工位加 --stale-work，已落盘工位加 --settled，零引用参考加 --orphan-references，失败/超时工位加 --failed，失效看板加 --include-board。");
 }

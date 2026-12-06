@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, reclaimTemporaryWorkNode, sharedReferenceLabel } from "../lib/canvas-cleanup.mjs";
+import { findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, reclaimTemporaryWorkNode, sharedReferenceLabel, isSafeCleanupCategory, staleWorkLedgerAvailable } from "../lib/canvas-cleanup.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +28,55 @@ const work = findFailedWorkNodes([
 assert.deepEqual(work.map((node) => [node.id, node.category]), [
   ["failed", "failed-work"], ["reference", "retained-work"], ["frame", "failed-work"], ["video", "failed-work"],
 ]);
+
+// 旧工位只按“当前台账里有没有”判定，不能用“文件是否存在”代替。
+const staleWork = findFailedWorkNodes([
+  { id: "kept-asset", label: "资产 · C01 · character" },
+  { id: "old-asset", label: "资产 · C99 · character" },
+  { id: "kept-frame", label: "S001 · 首帧生成" },
+  { id: "old-frame", label: "S999 · 首帧生成" },
+  { id: "old-video", label: "S999 · 视频" },
+], [{ id: "C01", asset_type: "character", status: "exists", output: "C01.png" }], {
+  frameTasks: [{ shot_id: "S001", frame_ready: true, frame_file: "S001.png" }],
+  exists: () => true,
+  allMissing: true,
+});
+assert.deepEqual(staleWork.map((node) => [node.id, node.category]), [
+  ["kept-asset", "settled-work"],
+  ["old-asset", "stale-work"],
+  ["kept-frame", "settled-work"],
+  ["old-frame", "stale-work"],
+  ["old-video", "failed-work"],
+]);
+// 默认全量清理不允许仅凭“台账没写”推断旧工位，必须由调用方显式声明。
+assert.deepEqual(
+  findFailedWorkNodes(
+    [{ id: "one-off", label: "资产 · C99 · character" }],
+    [{ id: "C01", asset_type: "character", status: "exists", output: "C01.png" }],
+    { exists: () => true },
+  ).map((node) => node.category),
+  ["retained-work"],
+  "局部台账不能让其他类型工位变成 stale-work",
+);
+assert.equal(isSafeCleanupCategory("stale-work"), true);
+// 显式撤下的标签只有在当前任务确实不再引用时才能算旧工位。
+assert.deepEqual(
+  findFailedWorkNodes(
+    [
+      { id: "retired", label: "资产 · C99 · character" },
+      { id: "readded", label: "资产 · C01 · character" },
+    ],
+    [{ id: "C01", asset_type: "character", status: "failed" }],
+    { removedLabels: ["资产 · C99 · character", "资产 · C01 · character"] },
+  ).map((node) => [node.id, node.category]),
+  [["retired", "stale-work"], ["readded", "failed-work"]],
+  "已重新加入台账的工位不能被撤下记录误删",
+);
+// 资产旧工位只认资产台账，首帧旧工位只认首帧台账。
+assert.equal(staleWorkLedgerAvailable({ label: "资产 · C99 · character" }, { hasAssetLedger: true }), true);
+assert.equal(staleWorkLedgerAvailable({ label: "资产 · C99 · character" }, { hasFrameLedger: true }), false);
+assert.equal(staleWorkLedgerAvailable({ label: "S999 · 首帧生成" }, { hasFrameLedger: true }), true);
+assert.equal(staleWorkLedgerAvailable({ label: "S999 · 首帧生成" }, { hasAssetLedger: true }), false);
 console.log("canvas-cleanup-plan.test.mjs: ok");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-cleanup-shared-"));

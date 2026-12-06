@@ -632,9 +632,20 @@ async function execute(id) {
       }
       jobPhase("assets:inventory");
       try {
-        await runtime.run("cleanup_canvas.mjs", ["--project", project, "--settled", "--orphan-references", "--json", "--report-file", "08_records/canvas-inventory-assets.json"]);
+        await runtime.run("cleanup_canvas.mjs", [
+          "--project", project,
+          "--settled", "--orphan-references", "--json",
+          "--report-file", "08_records/canvas-inventory-assets.json",
+        ]);
+        jobPhase("assets:stale-work");
+        await runtime.run("cleanup_canvas.mjs", [
+          "--project", project,
+          "--only-stale-work", "--stale-work", "--apply", "--json",
+          "--report-file", "08_records/canvas-cleanup-assets.json",
+          ...(activeJob ? ["--ignore-job", activeJob.batch_id] : []),
+        ]);
       } catch (error) {
-        console.warn(`资产节点分类预览失败（不改变生成与验收结论）：${error.message}`);
+        console.warn(`资产旧工位清理失败（不改变生成与验收结论，可稍后手动重跑）：${error.message}`);
       }
       const problems = stageProblems(project, id);
       workflow.finish(id, problems.length ? "failed" : "awaiting_approval", { evidence: "资产任务与参考审计", ...(args["resume-assets"] ? { recovery: "00_producer/asset-recovery.json" } : {}), ...(problems.length ? { error: problems.join("\n") } : {}) });
@@ -709,9 +720,20 @@ async function execute(id) {
       }
       jobPhase("frames:inventory");
       try {
-        await runtime.run("cleanup_canvas.mjs", ["--project", project, "--settled", "--orphan-references", "--json", "--report-file", "08_records/canvas-inventory-frames.json"]);
+        await runtime.run("cleanup_canvas.mjs", [
+          "--project", project,
+          "--settled", "--orphan-references", "--json",
+          "--report-file", "08_records/canvas-inventory-frames.json",
+        ]);
+        jobPhase("frames:stale-work");
+        await runtime.run("cleanup_canvas.mjs", [
+          "--project", project,
+          "--only-stale-work", "--stale-work", "--apply", "--json",
+          "--report-file", "08_records/canvas-cleanup-frames.json",
+          ...(activeJob ? ["--ignore-job", activeJob.batch_id] : []),
+        ]);
       } catch (error) {
-        console.warn(`首帧节点分类预览失败（不改变生成与验收结论）：${error.message}`);
+        console.warn(`首帧旧工位清理失败（不改变生成与验收结论，可稍后手动重跑）：${error.message}`);
       }
       const problems = stageProblems(project, id);
       workflow.finish(id, problems.length ? "failed" : "awaiting_approval", {

@@ -794,11 +794,25 @@ function writeTaskFile() {
   const prior = readJson(tasksFile, { tasks: [] });
   const priorTasks = Array.isArray(prior.tasks) ? prior.tasks : [];
   const currentKeys = new Set(tasks.map((task) => `${task.asset_type}|${task.id}`));
-  const replaceTypes = new Set(only ? [] : requestedTypes);
+  // 只跑 master 或某类补充板时，其他类型可能仍在资产清单里并已落盘。
+  // 若按“本轮 --type”把它们从台账剔除，cleanup 会拿到一份局部台账并误删在用节点。
+  // 因此这里只撤下“本次选中的类型里已经消失的条目”，未选中的类型原样保留。
+  const removedLabels = [];
   const preserved = priorTasks.filter((task) => {
     const key = `${task.asset_type}|${task.id}`;
     if (currentKeys.has(key)) return false;
-    return !replaceTypes.has(task.asset_type);
+    // --ids 是定向补图，不声明“其余资产都撤下”；只撤下本次明确选中的旧项。
+    if (only) {
+      const selected = only.has(task.id) || only.has(task.name);
+      if (selected && requestedTypes.includes(task.asset_type)) {
+        removedLabels.push(`资产 · ${task.id} · ${task.asset_type}`);
+        return false;
+      }
+      return true;
+    }
+    const selectedType = requestedTypes.includes(task.asset_type);
+    if (selectedType) removedLabels.push(`资产 · ${task.id} · ${task.asset_type}`);
+    return !selectedType;
   });
   const priorByKey = new Map(priorTasks.map((task) => [`${task.asset_type}|${task.id}`, task]));
   const carryFields = ["batch_id", "generation_version", "attempt", "timeout_at", "last_checked_at", "error"];
@@ -867,6 +881,15 @@ function writeTaskFile() {
   };
   ensureDir(path.dirname(tasksFile));
   fs.writeFileSync(tasksFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  if (removedLabels.length) {
+    const retiredFile = path.join(project, "05_assets/asset-retired-work.json");
+    const priorRetired = readJson(retiredFile, { labels: [] });
+    fs.writeFileSync(retiredFile, `${JSON.stringify({
+      version: 1,
+      updated_at: new Date().toISOString(),
+      labels: [...new Set([...(priorRetired.labels || []), ...removedLabels])],
+    }, null, 2)}\n`, "utf8");
+  }
 }
 
 writeTaskFile();
