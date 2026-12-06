@@ -13,6 +13,7 @@ import { writeHandoff } from "./lib/handoff.mjs";
 import {
   readUiPlan,
   reconcileUiGeneration,
+  uiApprovalProblems,
 } from "./lib/ui-generation.mjs";
 import {
   createJob,
@@ -459,6 +460,63 @@ async function publishRuntimeNode() {
   await runtime.nodeTool(id, "node:setText", { text: JSON.stringify(summary, null, 2) }, target);
 }
 
+async function refreshUiPlan(stage) {
+  jobPhase(`${stage}:ui-plan`);
+  await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", stage]);
+  const plan = readUiPlan(project);
+  const problems = plan?.tasks?.length ? uiApprovalProblems(project, plan) : [];
+  if (problems.length) {
+    workflow.finish(stage, "awaiting_ui", {
+      evidence: "00_producer/ui-generation-plan.json",
+      reason: `界面计划已变化，需要重新授权：${problems.join("；")}`,
+    });
+    return null;
+  }
+  return plan;
+}
+
+async function configureUiStage(stage) {
+  if (stage === "assets") {
+    jobPhase("assets:ui-configure");
+    const assetArgs = [
+      "--concurrency", "3", "--dry-run", "--keep-nodes",
+      ...(args["max-assets"] ? ["--max-assets", String(args["max-assets"])] : []),
+      ...(args.timeout ? ["--timeout", String(args.timeout)] : []),
+      ...(args["image-model"] ? ["--image-model", String(args["image-model"])] : []),
+    ];
+    await runtime.run("gen_assets.mjs", ["--project", project, "--type", "master", ...assetArgs]);
+    await runtime.run("gen_assets.mjs", ["--project", project, "--type", "character,prop,sceneGrid", ...assetArgs]);
+    return;
+  }
+  if (stage === "frames") {
+    jobPhase("frames:ui-configure");
+    await runtime.run("toonflow_bridge.mjs", [
+      "--project", project,
+      "--frames-only",
+      "--keep-frame-nodes",
+      ...(args.shots ? ["--shots", String(args.shots)] : []),
+      ...(args["max-shots"] ? ["--max-shots", String(args["max-shots"])] : []),
+      ...(args["force-frames"] ? ["--force-frames"] : []),
+    ]);
+    return;
+  }
+  if (stage === "videos") {
+    jobPhase("videos:ui-configure");
+    await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
+    await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1"]);
+  }
+}
+
+async function refreshOrReconfigureUiPlan(stage) {
+  try {
+    return await refreshUiPlan(stage);
+  } catch (error) {
+    console.warn(`界面计划刷新失败，将按当前台账重建节点：${error.message}`);
+    await configureUiStage(stage);
+    return refreshUiPlan(stage);
+  }
+}
+
 async function execute(id) {
   const previous = workflow.inspect().stages[id];
   workflow.start(id);
@@ -493,11 +551,17 @@ async function execute(id) {
         "--project", project, "--push",
         ...(args.timeout ? ["--timeout", String(args.timeout)] : []),
       ]);
-      workflow.finish(id, "passed", { evidence: "04_storyboard/.canvas-sync.json" });
-      try {
-        await publishRuntimeNode();
-      } catch (error) {
-        console.warn(`运行时状态节点发布失败（不影响画布同步）：${error.message}`);
+      const problems = stageProblems(project, id);
+      workflow.finish(id, problems.length ? "failed" : "passed", {
+        evidence: "04_storyboard/.canvas-sync.json",
+        ...(problems.length ? { error: problems.join("\n") } : {}),
+      });
+      if (!problems.length) {
+        try {
+          await publishRuntimeNode();
+        } catch (error) {
+          console.warn(`运行时状态节点发布失败（不影响画布同步）：${error.message}`);
+        }
       }
       return;
     }
@@ -506,6 +570,8 @@ async function execute(id) {
         if (uiGenerationMode) {
           const existingPlan = readUiPlan(project);
           if (existingPlan?.stage === "assets") {
+            const refreshed = await refreshOrReconfigureUiPlan("assets");
+            if (!refreshed) return;
             jobPhase("assets:ui-reconcile");
             const reconciled = await reconcileUiGeneration({ project, stage: "assets", skillDir });
             if (reconciled.pending > 0 || reconciled.failed > 0) {
@@ -517,15 +583,7 @@ async function execute(id) {
               return;
             }
           } else {
-            jobPhase("assets:ui-configure");
-            const assetArgs = [
-              "--concurrency", "3", "--dry-run", "--keep-nodes",
-              ...(args["max-assets"] ? ["--max-assets", String(args["max-assets"])] : []),
-              ...(args.timeout ? ["--timeout", String(args.timeout)] : []),
-              ...(args["image-model"] ? ["--image-model", String(args["image-model"])] : []),
-            ];
-            await runtime.run("gen_assets.mjs", ["--project", project, "--type", "master", ...assetArgs]);
-            await runtime.run("gen_assets.mjs", ["--project", project, "--type", "character,prop,sceneGrid", ...assetArgs]);
+            await configureUiStage("assets");
             jobPhase("assets:ui-plan");
             await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "assets"]);
             const plan = readUiPlan(project);
@@ -539,6 +597,10 @@ async function execute(id) {
             return;
             }
           }
+          jobPhase("assets:board");
+          await runtime.run("asset_board.mjs", ["--project", project, "--push"]);
+          jobPhase("assets:audit");
+          await runtime.run("audit_references.mjs", ["--project", project]);
         }
         if (!uiGenerationMode) {
         const tasks = readJson(tasksFile, {});
@@ -583,6 +645,8 @@ async function execute(id) {
         if (uiGenerationMode) {
           const existingPlan = readUiPlan(project);
           if (existingPlan?.stage === "frames") {
+            const refreshed = await refreshOrReconfigureUiPlan("frames");
+            if (!refreshed) return;
             jobPhase("frames:ui-reconcile");
             const reconciled = await reconcileUiGeneration({ project, stage: "frames", skillDir });
             if (reconciled.pending > 0 || reconciled.failed > 0) {
@@ -594,15 +658,7 @@ async function execute(id) {
               return;
             }
           } else {
-            jobPhase("frames:ui-configure");
-            await runtime.run("toonflow_bridge.mjs", [
-              "--project", project,
-              "--frames-only",
-              "--keep-frame-nodes",
-              ...(args.shots ? ["--shots", String(args.shots)] : []),
-              ...(args["max-shots"] ? ["--max-shots", String(args["max-shots"])] : []),
-              ...(args["force-frames"] ? ["--force-frames"] : []),
-            ]);
+            await configureUiStage("frames");
             jobPhase("frames:ui-plan");
             await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "frames"]);
             const plan = readUiPlan(project);
@@ -657,7 +713,11 @@ async function execute(id) {
       } catch (error) {
         console.warn(`首帧节点分类预览失败（不改变生成与验收结论）：${error.message}`);
       }
-      workflow.finish(id, "awaiting_approval", { evidence: "04_storyboard/must-hit.json 与联系表；等待 frame-approval.json" });
+      const problems = stageProblems(project, id);
+      workflow.finish(id, problems.length ? "failed" : "awaiting_approval", {
+        evidence: "04_storyboard/must-hit.json 与联系表；等待 frame-approval.json",
+        ...(problems.length ? { error: problems.join("\n") } : {}),
+      });
       return;
     }
     if (id === "review") {
@@ -674,6 +734,8 @@ async function execute(id) {
         if (uiGenerationMode) {
           const existingPlan = readUiPlan(project);
           if (existingPlan?.stage === "videos") {
+            const refreshed = await refreshOrReconfigureUiPlan("videos");
+            if (!refreshed) return;
             jobPhase("videos:ui-reconcile");
             const reconciled = await reconcileUiGeneration({ project, stage: "videos", skillDir });
             if (reconciled.pending > 0 || reconciled.failed > 0) {
@@ -685,9 +747,7 @@ async function execute(id) {
               return;
             }
           } else {
-            jobPhase("videos:ui-configure");
-            await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
-            await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1"]);
+            await configureUiStage("videos");
             jobPhase("videos:ui-plan");
             await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "videos"]);
             const plan = readUiPlan(project);
@@ -734,7 +794,11 @@ async function execute(id) {
         evidence: "07_delivery/publish-kit.md、cover.jpg 与单画布交付节点；等待人工确认",
         ...(problems.length ? { error: problems.join("\n") } : {}),
       });
-      await publishRuntimeNode();
+      try {
+        await publishRuntimeNode();
+      } catch (error) {
+        console.warn(`运行时状态节点发布失败（不影响发布包生成）：${error.message}`);
+      }
     }
   } catch (error) {
     if (workflow.state.stages[id]?.status === "running") workflow.finish(id, "failed", { error: error.message });

@@ -161,7 +161,7 @@ Computer Use 只能执行计划内的界面操作：不得代替用户做资产/
 
 `00_producer/canvas-workflow.json` 是唯一的 13 阶段状态台账，依次为 `intake → spec → channels → style → script → storyboard → canvas → assets → frames → videos → render → review → publish`。每次只执行第一个未通过阶段；未通过前置时退出码 2，不能用 `--prepare`、`--deliver` 或 `--stage` 越级。`pending/running/failed/awaiting_approval/awaiting_ui/stale/passed/blocked` 分别表达未开始、执行中、失败、待人工、待界面提交、已失效、通过和被前置阻断。旧版 `canvas-runtime.json` 中的 `publish/deliver=passed` 不会升级为本流程通过。
 
-**文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。待审批阶段在执行完成到人工确认之间若输入或验收对象变化，也会直接失效，不能继续用旧结果审批。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；内容验收仍为 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
+**文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。待审批阶段在执行完成到人工确认之间若输入或验收对象变化，也会直接失效，不能继续用旧结果审批。人工阶段的审批只绑定本阶段真正决定的字段：后续写规格、渠道或风格不会反过来让上游审批失效，但本阶段决策字段一变（例如立项后改题材、规格后改分辨率）就立即失效。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；单集内容验收写入 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
 
 目录输入按递归文件 SHA 计算，目录内改图也会使审批失效。资产审批记录当前清单中的逐资产文件 SHA；首帧审批同时绑定分镜与全部首帧。只有全部校验通过后才写独立审批与阶段通过，不保留“文件已通过、阶段未通过”的半成品记录。纯本地前置阶段不启动画布 MCP；`--prepare` / `--deliver` 逐阶段推进，只校验当前阶段的真实前置。
 
@@ -389,13 +389,17 @@ node $s/toonflow_bridge.mjs --project $p --handle 1 --dry-run-config
 # 实际视频生成仅在用户明确授权后：
 node $s/canvas_workflow.mjs --project $p --prepare --generate-video --allow-paid --budget-note "视频生成批次与额度已确认"
 
-# 视频、渲染、内容验收、发布逐阶段推进。
-node $s/canvas_workflow.mjs --project $p --stage videos --allow-paid --budget-note "视频生成批次与额度已确认"
-node $s/canvas_workflow.mjs --project $p --stage render
-node $s/canvas_workflow.mjs --project $p --stage review
+# 视频、渲染、内容验收、发布逐阶段推进；长阶段在对话中必须后台执行。
+node $s/canvas_workflow.mjs --project $p --stage videos --detach --allow-paid --budget-note "视频生成批次与额度已确认"
+node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
+node $s/canvas_workflow.mjs --project $p --stage render --detach
+node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
+node $s/canvas_workflow.mjs --project $p --stage review --detach
+node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
 # review_content.mjs 逐项标记后，登记本阶段人工验收。
 node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看片，七项验收与接缝证据已逐项复核"
-node $s/canvas_workflow.mjs --project $p --stage publish
+node $s/canvas_workflow.mjs --project $p --stage publish --detach
+node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
 # 发布包生成后停在 awaiting_approval；核对封面取帧、标题候选与平台清单后再确认。
 node $s/canvas_workflow.mjs --project $p --approve publish --note "已核对封面、标题候选与平台发布清单"
 ```

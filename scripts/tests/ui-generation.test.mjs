@@ -71,6 +71,7 @@ const server = http.createServer(async (request, response) => {
         nodes: [
           { id: "n1", label: "资产 · C01 · master", type: "image" },
           { id: "n2", label: "S001 · 视频", type: "video" },
+          { id: "n3", label: "资产 · P01 · prop", type: "image" },
         ],
         hasMore: false,
       };
@@ -405,6 +406,144 @@ try {
     () => buildUiPlan({ project: sourceProject, stage: "videos", skillDir }),
     /缺少 prompt_reference/,
   );
+
+  const regenVideoLedger = {
+    version: 1,
+    tasks: [{
+      shot_id: "S001",
+      status: "configured",
+      prompt: "regenerated video prompt",
+      duration: 5,
+      planned_fingerprint: { digest: "planned-video-digest" },
+      clip_stale: true,
+      clip_stale_reason: "分镜内容已变化",
+      output_file: "06_video/clips/S001.mp4",
+    }],
+  };
+  fs.writeFileSync(
+    path.join(sourceProject, "06_video/video-tasks.json"),
+    JSON.stringify(regenVideoLedger, null, 2),
+  );
+  const regenVideoPlan = await buildUiPlan({ project: sourceProject, stage: "videos", skillDir });
+  beginUiGeneration({ project: sourceProject, stage: "videos", budgetNote: "视频回填测试", fromUser: true });
+  markUiTask({
+    project: sourceProject,
+    id: regenVideoPlan.tasks[0].id,
+    status: "submitted",
+    note: "已在生成源网页端提交视频",
+    evidence: "08_records/ui-generation/evidence/source-submit.png",
+  });
+  fs.writeFileSync(
+    path.join(intake, `${regenVideoPlan.tasks[0].source_stem}.mp4`),
+    "source-video-bytes",
+  );
+  const videoReconciled = await reconcileUiGeneration({
+    project: sourceProject,
+    stage: "videos",
+    skillDir,
+  });
+  assert.equal(videoReconciled.ready, 1);
+  const reconciledLedger = JSON.parse(
+    fs.readFileSync(path.join(sourceProject, "06_video/video-tasks.json"), "utf8"),
+  );
+  const reconciledVideo = reconciledLedger.tasks[0];
+  assert.equal(reconciledVideo.status, "success");
+  assert.equal(reconciledVideo.clip_stale, undefined, "界面回填成功后必须清除旧片段的过期标记");
+  assert.equal(reconciledVideo.clip_fingerprint.digest, "planned-video-digest", "界面回填必须绑定本次计划指纹");
+
+  const refreshProject = path.join(root, "refresh-project");
+  fs.mkdirSync(path.join(refreshProject, "00_producer"), { recursive: true });
+  fs.mkdirSync(path.join(refreshProject, "05_assets"), { recursive: true });
+  fs.writeFileSync(path.join(refreshProject, "00_producer/project.json"), JSON.stringify({
+    title: "计划刷新测试",
+    budget: { paid_allowed: true },
+    canvas: {
+      provider: "ui-canvas",
+      workspace: "canvas",
+      board: "board",
+      generation_submit: "computer-use",
+      mcp: { transport: "http", url: `http://127.0.0.1:${port}/mcp` },
+    },
+  }, null, 2));
+  const refreshLedgerFile = path.join(refreshProject, "05_assets/asset-tasks.json");
+  fs.writeFileSync(refreshLedgerFile, JSON.stringify({
+    version: 1,
+    tasks: [{
+      id: "C01",
+      asset_type: "master",
+      subject_type: "character",
+      status: "dry-run",
+      output: "05_assets/characters/C01_master_v01.png",
+    }],
+  }, null, 2));
+  const refreshEvidence = path.join(refreshProject, "08_records/ui-generation/evidence/submit.png");
+  fs.mkdirSync(path.dirname(refreshEvidence), { recursive: true });
+  fs.writeFileSync(refreshEvidence, "png");
+
+  const refreshPlan = await buildUiPlan({ project: refreshProject, stage: "assets", skillDir });
+  assert.equal(refreshPlan.tasks.length, 1);
+  beginUiGeneration({ project: refreshProject, stage: "assets", budgetNote: "刷新测试额度", fromUser: true });
+  markUiTask({
+    project: refreshProject,
+    id: "C01",
+    status: "submitted",
+    evidence: "08_records/ui-generation/evidence/submit.png",
+  });
+  const stablePlan = await buildUiPlan({ project: refreshProject, stage: "assets", skillDir });
+  assert.equal(stablePlan.tasks.length, 1);
+  assert.equal(stablePlan.tasks[0].status, "submitted");
+  assert.ok(
+    fs.existsSync(uiApprovalFile(refreshProject)),
+    "计划语义未变化时重新规划不得清除本轮授权",
+  );
+
+  const refreshLedger = JSON.parse(fs.readFileSync(refreshLedgerFile, "utf8"));
+  refreshLedger.tasks.push({
+    id: "P01",
+    asset_type: "prop",
+    subject_type: "prop",
+    status: "dry-run",
+    output: "05_assets/props/P01_master_v01.png",
+  });
+  fs.writeFileSync(refreshLedgerFile, JSON.stringify(refreshLedger, null, 2));
+  const expandedPlan = await buildUiPlan({ project: refreshProject, stage: "assets", skillDir });
+  assert.equal(expandedPlan.tasks.length, 2, "台账新增资产必须进入刷新后的计划");
+  assert.equal(
+    fs.existsSync(uiApprovalFile(refreshProject)),
+    false,
+    "新增节点改变计划语义后必须让旧授权失效",
+  );
+
+  const refreshVideoLedger = path.join(refreshProject, "06_video/video-tasks.json");
+  fs.mkdirSync(path.dirname(refreshVideoLedger), { recursive: true });
+  fs.mkdirSync(path.join(refreshProject, "06_video/clips"), { recursive: true });
+  fs.writeFileSync(path.join(refreshProject, "06_video/clips/S001.mp4"), "video");
+  fs.writeFileSync(refreshVideoLedger, JSON.stringify({
+    version: 1,
+    tasks: [{
+      shot_id: "S001",
+      status: "success",
+      clip_stale: true,
+      prompt: "submission prompt",
+      output_file: "06_video/clips/S001.mp4",
+    }],
+  }, null, 2));
+  const staleVideoPlan = await buildUiPlan({ project: refreshProject, stage: "videos", skillDir });
+  assert.equal(staleVideoPlan.tasks.length, 1, "已过期视频必须重新进入界面提交计划");
+
+  fs.writeFileSync(refreshVideoLedger, JSON.stringify({
+    version: 1,
+    tasks: [{
+      shot_id: "S001",
+      status: "success",
+      clip_stale: false,
+      prompt: "submission prompt",
+      output_file: "06_video/clips/S001.mp4",
+    }],
+  }, null, 2));
+  const currentVideoPlan = await buildUiPlan({ project: refreshProject, stage: "videos", skillDir });
+  assert.equal(currentVideoPlan.tasks.length, 0, "已落盘且未过期的视频不应重复提交");
+
   console.log("ui-generation：计划、授权、证据、回填与资产清单均通过");
 } finally {
   server.close();

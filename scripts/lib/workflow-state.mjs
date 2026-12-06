@@ -16,6 +16,7 @@ import { deliveryPlanOf } from "./delivery-plan.mjs";
 import { rightsGateProblems } from "./rights-gate.mjs";
 import { canvasSelectionProblems } from "./canvas-registry.mjs";
 import { readMediaReviews } from "./media-review.mjs";
+import { activeJobConflict, isProcessAlive, listJobs } from "./job.mjs";
 
 export const WORKFLOW_VERSION = 1;
 export const WORKFLOW_STAGES = [
@@ -57,8 +58,8 @@ const hashFile = (project, relative) => {
   walk(absolute);
   return digest(files.sort().map((item) => [path.relative(absolute, item).replaceAll("\\", "/"), digest(fs.readFileSync(item))]));
 };
-const decisionConfigOf = (project) => {
-  const config = structuredClone(configOf(project));
+const normalizedDecisionConfig = (value) => {
+  const config = structuredClone(value || {});
   delete config.updated_at;
   delete config.auto_profile?.detected_at;
   delete config.budget?.used;
@@ -71,8 +72,10 @@ const decisionConfigOf = (project) => {
   delete config.channels?.route_selection?.decided_at;
   delete config.channels?.model_selection?.decided_at;
   delete config.production_profile?.generatedAt;
+  delete config.directing_gates?.enabled_at;
   return config;
 };
+const decisionConfigOf = (project) => normalizedDecisionConfig(configOf(project));
 const decisionHash = (project) => digest(decisionConfigOf(project));
 const decisionSnapshotOf = (project) => {
   const config = structuredClone(configOf(project));
@@ -80,6 +83,70 @@ const decisionSnapshotOf = (project) => {
   delete config.budget?.note;
   return config;
 };
+
+// 人工阶段的审批只应绑定本阶段真正决定的字段。整份 project.json 会被后续阶段
+// 持续回写（规格、渠道、生产线），按整份摘要钉住会让审批后的创作输入改动也不失效。
+const DECISION_FIELDS = {
+  intake: [
+    "title",
+    "format",
+    "source",
+    "platform",
+    "platform_profile",
+    "language",
+    "episodes",
+    "episodes_source",
+    "target_duration",
+    "duration_scope",
+    "series",
+    "mode",
+    "brief_status",
+    "input_mode",
+    "field_sources",
+    "audience",
+    "genre",
+    "emotional_promise",
+    "protagonist",
+    "reference_status",
+    "reference_images",
+    "budget",
+    "content_boundaries",
+    "rights",
+    "aspect",
+  ],
+  spec: ["aspect", "resolution", "width", "height", "fps", "output_spec_status"],
+  channels: ["channel_status", "channels", "prompt_spec_policy", "model_source", "segment_link_mode", "production_profile"],
+  style: [
+    "visual_style",
+    "dialogue_style",
+    "subtitle",
+    "text_strategy",
+    "character_board",
+    "character_board_note",
+    "storyboard_rules",
+    "directing_gates",
+  ],
+};
+
+function decisionScopeOf(id, config) {
+  const fields = DECISION_FIELDS[id];
+  if (!fields) return digest(config);
+  const picked = {};
+  for (const key of fields) if (Object.hasOwn(config, key)) picked[key] = config[key];
+  if (id === "spec") {
+    const sources = config.field_sources || {};
+    picked.field_sources = Object.fromEntries(["ratio", "resolution"].filter((key) => Object.hasOwn(sources, key)).map((key) => [key, sources[key]]));
+  }
+  return digest(picked);
+}
+
+// 旧审批没有 decision_snapshot 时无法判断改动是否属于本阶段，保留原有整份钉住，
+// 避免升级技能后把仍在进行的项目一次性判为失效；新审批都有快照，按字段作用域比较。
+function decisionScopeUnchanged(id, project, priorApproval) {
+  const snapshot = priorApproval?.decision_snapshot;
+  if (!snapshot || typeof snapshot !== "object") return true;
+  return decisionScopeOf(id, normalizedDecisionConfig(configOf(project))) === decisionScopeOf(id, normalizedDecisionConfig(snapshot));
+}
 const clipFile = (project, shotId) => ["mp4", "mov", "webm", "mkv"].map((ext) => `06_video/clips/${shotId}.${ext}`).find((relative) => fs.existsSync(file(project, relative))) || null;
 const assetEvidence = (project) => {
   const manifest = readJson(file(project, "05_assets/asset-manifest.json"), {});
@@ -135,18 +202,26 @@ export function stageInputs(project, id) {
   return base;
 }
 
-export function stageFingerprint(project, id) {
+const REVIEW_ACCEPTANCE = /(^|\/)content-acceptance\.json$/;
+
+export function stageFingerprint(project, id, { pendingReviewAcceptance = false } = {}) {
   const approvalFile = { assets: "00_producer/asset-approval.json", frames: "04_storyboard/frame-approval.json", review: "07_delivery/content-acceptance.json" }[id];
-  const inputs = stageInputs(project, id).filter((relative) => relative !== approvalFile && relative !== "00_producer/channel-plan.json");
+  const inputs = stageInputs(project, id).filter((relative) =>
+    relative !== approvalFile &&
+    relative !== "00_producer/channel-plan.json" &&
+    !(pendingReviewAcceptance && id === "review" && REVIEW_ACCEPTANCE.test(relative)),
+  );
   return digest(inputs.map((relative) => [relative, relative === "00_producer/project.json" ? decisionHash(project) : hashFile(project, relative)]));
 }
 
-function compatibleInputFingerprint(project, id, previous, state) {
-  const current = digest([stageFingerprint(project, id), dependencyFingerprint(project, id, state)]);
+function compatibleInputFingerprint(project, id, previous, state, { pendingReviewAcceptance = false } = {}) {
+  const current = digest([stageFingerprint(project, id, { pendingReviewAcceptance }), dependencyFingerprint(project, id, state)]);
   if (previous?.input_sha256 === current) return current;
   const priorApproval = previous?.approval;
   const priorFingerprint = ["intake", "spec", "channels", "style"].includes(id) && priorApproval?.note
-    ? digest(stageInputs(project, id).filter((relative) => relative !== "00_producer/channel-plan.json").map((relative) => [relative, relative === "00_producer/project.json" ? priorApproval.decision_sha256 || decisionHash(project) : hashFile(project, relative)]))
+    ? digest(stageInputs(project, id).filter((relative) => relative !== "00_producer/channel-plan.json").map((relative) => [relative, relative === "00_producer/project.json"
+      ? decisionScopeUnchanged(id, project, priorApproval) ? priorApproval.decision_sha256 || decisionHash(project) : decisionHash(project)
+      : hashFile(project, relative)]))
     : null;
   const previousIndex = ids.indexOf(id) - 1;
   const previousStage = previousIndex >= 0 ? state.stages[ids[previousIndex]] : null;
@@ -155,7 +230,7 @@ function compatibleInputFingerprint(project, id, previous, state) {
   const dependency = previousStage?.status === "passed" && previousApproval?.subject_sha256 && ["intake", "spec", "channels", "style"].includes(previousId)
     ? digest([previousApproval.subject_sha256, previousStage.finished_at || null, previousApproval.confirmed_at || null])
     : dependencyFingerprint(project, id, state);
-  return digest([priorFingerprint || stageFingerprint(project, id), dependency]);
+  return digest([priorFingerprint || stageFingerprint(project, id, { pendingReviewAcceptance }), dependency]);
 }
 
 function dependencyFingerprint(project, id, state = null) {
@@ -329,9 +404,20 @@ export class WorkflowState {
     this.state = old?.version === WORKFLOW_VERSION && old.stages ? old : { version: WORKFLOW_VERSION, stages: {}, events: [] };
     this.state.events ||= [];
     this.interrupted = [];
+    const activeJob = readOnly ? null : activeJobConflict(this.project);
+    const liveStages = readOnly
+      ? new Set(listJobs(this.project, { limit: 100 })
+        .filter((job) => ["queued", "running"].includes(job.status) && isProcessAlive(job.pid))
+        .map((job) => job.stage))
+      : null;
     for (const [id, stage] of Object.entries(this.state.stages)) {
       if (stage.status !== "running") continue;
-      if (readOnly) { this.interrupted.push(id); continue; }
+      if (readOnly) {
+        if (!liveStages.has(id)) this.interrupted.push(id);
+        continue;
+      }
+      // 后台批次仍在运行时，状态文件里的 running 属于存活进程，不能由旁路命令改判失败。
+      if (activeJob?.stage === id) continue;
       stage.status = "failed";
       stage.error = "上次执行中断，未完成本阶段；请重跑。";
       this.event(id, "interrupted", { error: stage.error });
@@ -351,7 +437,11 @@ export class WorkflowState {
     const stages = {};
     for (const definition of WORKFLOW_STAGES) {
       const previous = this.state.stages[definition.id];
-      const fingerprint = compatibleInputFingerprint(this.project, definition.id, previous, this.state);
+      const fingerprint = compatibleInputFingerprint(this.project, definition.id, previous, this.state, {
+        // 分集内容验收文件由 review_content --init 生成、再由人逐项标记；
+        // 待验收期间它是本阶段的输出，不能反过来把本阶段判成输入过期。
+        pendingReviewAcceptance: definition.id === "review" && ["awaiting_approval", "awaiting_ui"].includes(previous?.status),
+      });
       let status = previous?.status || "pending";
       let reason = null;
       if (status === "running" && this.interrupted.includes(definition.id)) { status = "failed"; reason = "上次执行中断，未完成本阶段；请重跑。"; }
@@ -394,7 +484,9 @@ export class WorkflowState {
       : result === "awaiting_approval" ? "awaiting_approval"
         : result === "awaiting_ui" ? "awaiting_ui"
           : "failed";
-    const observedInputSha256 = compatibleInputFingerprint(this.project, id, current, this.state);
+    const observedInputSha256 = compatibleInputFingerprint(this.project, id, current, this.state, {
+      pendingReviewAcceptance: id === "review" && ["awaiting_approval", "awaiting_ui"].includes(status),
+    });
     const inputSha256 = status === "passed" ? observedInputSha256 : current.input_sha256;
     this.state.stages[id] = { ...current, status, input_sha256: inputSha256, observed_input_sha256: observedInputSha256, finished_at: new Date().toISOString(), ...details };
     this.event(id, status, details);

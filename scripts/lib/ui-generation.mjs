@@ -117,6 +117,14 @@ export function planDigest(plan) {
   });
 }
 
+function planChanged(previous, plan) {
+  return (
+    !previous ||
+    previous.stage !== plan.stage ||
+    planDigest(previous) !== planDigest(plan)
+  );
+}
+
 export function uiPlanProblems(plan) {
   if (!plan || !Array.isArray(plan.tasks)) return ["缺少 Computer Use 生成计划；先运行 ui_generation.mjs --plan。"];
   const problems = [];
@@ -248,10 +256,28 @@ async function injectSourceMedia(runtime, target, workspace, entry, file) {
   return mirrorRel.replaceAll("\\", "/");
 }
 
-function pendingOf(stage, task) {
-  if (stage === "assets") return !["exists", "generated", "skipped"].includes(task.status);
-  if (stage === "frames") return task.frame_ready !== true;
-  if (stage === "videos") return !["success", "exists"].includes(task.status) && !task.output_file;
+function mediaExists(project, relative) {
+  if (!relative) return false;
+  const absolute = path.isAbsolute(relative) ? relative : path.resolve(project, relative);
+  return fs.existsSync(absolute) && fs.statSync(absolute).isFile();
+}
+
+function pendingOf(project, stage, task) {
+  const output = expectedOutputOf(stage, task);
+  if (stage === "assets") {
+    if (!["exists", "generated", "skipped"].includes(task.status)) return true;
+    return task.status !== "skipped" && Boolean(output) && !mediaExists(project, output);
+  }
+  if (stage === "frames") {
+    return task.frame_ready !== true || !mediaExists(project, output);
+  }
+  if (stage === "videos") {
+    const done =
+      ["success", "exists"].includes(task.status) &&
+      task.clip_stale !== true &&
+      mediaExists(project, output);
+    return !done;
+  }
   return false;
 }
 
@@ -309,7 +335,8 @@ export async function buildUiPlan({ project, stage, skillDir }) {
     : null;
   const ledger = readLedger(project, stage);
   if (!ledger.data) throw new Error(`找不到 ${stage} 台账：${path.relative(project, ledger.file)}。先运行对应的配置步骤。`);
-  const pending = ledger.tasks.filter((task) => pendingOf(stage, task));
+  const previous = readUiPlan(project);
+  const pending = ledger.tasks.filter((task) => pendingOf(project, stage, task));
   if (!pending.length) {
     const plan = {
       version: 1,
@@ -327,7 +354,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
       tasks: [],
     };
     plan.plan_sha256 = planDigest(plan);
-    invalidateUiApproval(project);
+    if (planChanged(previous, plan)) invalidateUiApproval(project);
     writeJson(uiPlanFile(project), plan);
     return plan;
   }
@@ -335,7 +362,6 @@ export async function buildUiPlan({ project, stage, skillDir }) {
   try {
     const target = await runtime.openCanvas();
     const { byLabel, byId } = await nodesByLabel(runtime, target);
-    const previous = readUiPlan(project);
     const tasks = pending.map((task) => {
       const label = labelOf(stage, task);
       const found = byLabel.get(label) || (task.node_id ? byId.get(task.node_id) : null);
@@ -409,7 +435,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
       tasks,
     };
     plan.plan_sha256 = planDigest(plan);
-    invalidateUiApproval(project);
+    if (planChanged(previous, plan)) invalidateUiApproval(project);
     writeJson(uiPlanFile(project), plan);
     return plan;
   } finally {
@@ -651,7 +677,21 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
         generated_at: now,
       };
     }
-    return { ...task, status: "success", output_file: entry.expected_output, generated_at: now };
+    const next = {
+      ...task,
+      status: "success",
+      output_file: entry.expected_output,
+      generated_at: now,
+      usable_in: task.usable_in ?? 0,
+      usable_out: task.usable_out ?? Number(task.duration || 0),
+    };
+    // 界面提交没有走 toonflow_bridge 的成功分支；这里补记本次计划指纹，
+    // 并清掉旧片段的过期标记，否则下一次 prepare 会一直把它判回过期。
+    if (task.planned_fingerprint) next.clip_fingerprint = task.planned_fingerprint;
+    delete next.clip_stale;
+    delete next.clip_stale_reason;
+    delete next.error;
+    return next;
   });
   writeLedger(project, plan.stage, ledger, tasks);
   if (plan.stage === "assets") syncAssetManifest({ project, tasks, quiet: true });

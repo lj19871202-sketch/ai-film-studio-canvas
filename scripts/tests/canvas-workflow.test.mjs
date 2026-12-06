@@ -34,6 +34,31 @@ assert.match(
   /"cleanup_canvas\.mjs"[\s\S]*?"--policy", "safe"[\s\S]*?"08_records\/canvas-cleanup-auto\.json"/,
   "发布节点前必须按安全策略自动回收可证明无用的节点",
 );
+assert.match(
+  workflowSource,
+  /if \(id === "canvas"\)[\s\S]*?const problems = stageProblems\(project, id\)/,
+  "画布同步完成后必须用当前同步清单复核，不能只凭 push 成功就判通过",
+);
+assert.match(
+  workflowSource,
+  /if \(id === "frames"\)[\s\S]*?const problems = stageProblems\(project, id\)[\s\S]*?awaiting_approval/,
+  "首帧结束前必须复核 MUST-HIT 与首帧证据，缺图不能进入人工验收",
+);
+assert.match(
+  workflowSource,
+  /if \(id === "publish"\)[\s\S]*?try \{\s*await publishRuntimeNode\(\);[\s\S]*?\} catch/,
+  "发布状态节点失败不能把已生成的发布包判为失败",
+);
+assert.match(
+  workflowSource,
+  /async function refreshUiPlan[\s\S]*?uiApprovalProblems/,
+  "已有界面计划必须先按台账刷新，并校验计划变化后的授权",
+);
+assert.match(
+  workflowSource,
+  /if \(uiGenerationMode\)[\s\S]*?audit_references\.mjs/,
+  "Computer Use 资产路径必须补做参考审计，不能绕过资产阶段闸门",
+);
 assert.match(workflowSource, /runtime\.run\("make_review_sheets\.mjs", \["--project", project, "--input", "05_assets\/frames", "--out", "05_assets\/review\/ai"\]\)/, "首帧联系表必须收到项目目录与项目相对路径");
 assert.match(workflowSource, /if \(pendingFrames\.length\)[\s\S]*?configuration_pending: true/, "缺首帧时必须停在配置记录，不能制作空联系表或登记待验收");
 assert.match(workflowSource, /const status = frameConfig \? "configured"/, "配置完成但尚未付费不是生成失败");
@@ -98,6 +123,117 @@ fs.writeFileSync(path.join(pendingRoot, "00_producer/project.json"), JSON.string
 const pendingView = pending.inspect();
 assert.equal(pendingView.stages.intake.status, "stale", "待审批阶段输入变化必须失效，不能继续用旧结果审批");
 assert.throws(() => pending.approve("intake", "按旧内容确认"), /尚未执行/);
+
+const scopeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-scope-"));
+const scopeFile = path.join(scopeRoot, "00_producer/project.json");
+const scopeWrite = (change) => {
+  const current = JSON.parse(fs.readFileSync(scopeFile, "utf8"));
+  change(current);
+  fs.writeFileSync(scopeFile, JSON.stringify(current));
+};
+fs.mkdirSync(path.join(scopeRoot, "00_producer"), { recursive: true });
+fs.mkdirSync(path.join(scopeRoot, "03_direction"), { recursive: true });
+fs.writeFileSync(scopeFile, JSON.stringify({
+  title: "范围测试片",
+  format: "brand-film",
+  platform: "视频号",
+  language: "zh-CN",
+  episodes: 1,
+  episodes_source: "user",
+  target_duration: 60,
+  duration_scope: "per-episode",
+  series: false,
+  brief_status: "confirmed",
+  input_mode: "auto",
+  field_sources: {
+    input_mode: "user", genre: "user", emotional_promise: "user", audience: "user",
+    duration: "user", protagonist: "user", budget: "user", platform: "user",
+    ratio: "user", resolution: "user",
+  },
+  audience: "通勤人群",
+  genre: "都市剧情",
+  emotional_promise: "先压抑后释放",
+  protagonist: "一名夜班司机",
+  aspect: "9:16",
+  resolution: "1080P",
+  width: 1080,
+  height: 1920,
+  fps: 30,
+  output_spec_status: "confirmed",
+  channel_status: "confirmed",
+  channels: { route: "C", status: "confirmed", route_selection: { source: "user", note: "用户选择实拍混剪" } },
+  budget: { paid_allowed: false, amount_limit: null },
+  visual_style: "电影写实，低饱和",
+  dialogue_style: "短句",
+  subtitle: "中文硬字幕",
+  storyboard_rules: { shot_pace: "standard" },
+}));
+const styleEntry = "semi-real-cinematic-cg";
+fs.writeFileSync(path.join(scopeRoot, "03_direction/visual-bible.json"), JSON.stringify({ style: { style_ref: styleEntry } }));
+fs.writeFileSync(path.join(scopeRoot, "03_direction/style-choice.json"), JSON.stringify({
+  status: "confirmed", style_ref: styleEntry, style_digest: styleEntry,
+  source: "user", confirmed_at: new Date().toISOString(),
+}));
+const scopeState = new WorkflowState(scopeRoot);
+for (const id of ["intake", "spec", "channels", "style"]) {
+  scopeState.start(id);
+  scopeState.finish(id, "awaiting_approval");
+  scopeState.approve(id, `${id} 的人工依据`);
+}
+assert.equal(scopeState.inspect().stages.style.status, "passed");
+
+scopeWrite((config) => { config.genre = "硬核科幻"; });
+assert.equal(scopeState.inspect().stages.intake.status, "stale", "审批后改创作输入必须让立项失效");
+scopeWrite((config) => { config.genre = "都市剧情"; });
+assert.equal(scopeState.inspect().stages.intake.status, "passed", "恢复原值后不应继续失效");
+
+scopeWrite((config) => { config.resolution = "2K"; });
+const resolutionView = scopeState.inspect();
+assert.equal(resolutionView.stages.intake.status, "passed", "只改分辨率不应让立项失效");
+assert.equal(resolutionView.stages.spec.status, "stale", "改分辨率必须让规格阶段失效");
+scopeWrite((config) => { config.resolution = "1080P"; });
+
+scopeWrite((config) => { config.channels.video_model = "demo/video"; });
+const channelView = scopeState.inspect();
+assert.equal(channelView.stages.spec.status, "passed", "只改渠道模型不应让规格阶段失效");
+assert.equal(channelView.stages.channels.status, "stale", "改模型必须让渠道阶段失效");
+scopeWrite((config) => { delete config.channels.video_model; });
+
+scopeWrite((config) => { config.visual_style = "高饱和拼贴"; });
+const styleView = scopeState.inspect();
+assert.equal(styleView.stages.channels.status, "passed", "只改导演风格不应让渠道阶段失效");
+assert.equal(styleView.stages.style.status, "stale", "改导演风格必须让风格阶段失效");
+
+const episodeReviewRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-review-"));
+const reviewWrite = (relative, value) => {
+  const file = path.join(episodeReviewRoot, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
+};
+reviewWrite("00_producer/project.json", { episodes: 2, channels: { route: "C" } });
+reviewWrite("04_storyboard/storyboard.json", { shots: [{ shot_id: "S001", episode_id: 1 }, { shot_id: "S002", episode_id: 2 }] });
+for (const episode of ["E01", "E02"]) {
+  reviewWrite(`07_delivery/${episode}.mp4`, "film");
+  reviewWrite(`06_edit/timeline-${episode}.json`, { shots: [] });
+  reviewWrite(`07_delivery/episodes/${episode}/qc-report.json`, { checks: [] });
+  reviewWrite(`07_delivery/episodes/${episode}/content-acceptance.json`, { checks: {} });
+}
+const episodeReview = new WorkflowState(episodeReviewRoot);
+for (const definition of WORKFLOW_STAGES) {
+  if (definition.id === "review") break;
+  episodeReview.start(definition.id);
+  episodeReview.finish(definition.id, "passed", definition.manual ? { approval: { note: "前序确认" } } : {});
+}
+episodeReview.start("review");
+episodeReview.finish("review", "awaiting_approval");
+reviewWrite("07_delivery/episodes/E01/content-acceptance.json", { checks: { story: { status: "pass" } } });
+assert.equal(episodeReview.inspect().stages.review.status, "awaiting_approval", "人工逐项标记内容验收不能把待验收阶段判成 stale");
+assert.doesNotThrow(() => episodeReview.assertReady("review"), "标记完成后必须允许登记内容验收");
+episodeReview.state.stages.review.status = "running";
+episodeReview.finish("review", "passed", { approval: { note: "已逐项验收" } });
+assert.equal(episodeReview.inspect().stages.review.status, "passed");
+reviewWrite("07_delivery/episodes/E01/content-acceptance.json", { checks: { story: { status: "fail" } } });
+assert.equal(episodeReview.inspect().stages.review.status, "stale", "验收通过后篡改分集验收记录必须失效");
 
 const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-legacy-"));
 fs.mkdirSync(path.join(legacyRoot, "00_producer"), { recursive: true });
@@ -281,4 +417,26 @@ interrupted.save();
 const interruptedView = new WorkflowState(aliasRoot, null, { readOnly: true }).inspect();
 assert.equal(interruptedView.stages.intake.status, "failed");
 assert.match(interruptedView.stages.intake.reason, /中断/);
+
+const liveRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-live-"));
+fs.mkdirSync(path.join(liveRoot, "00_producer/jobs"), { recursive: true });
+fs.writeFileSync(path.join(liveRoot, "00_producer/canvas-workflow.json"), JSON.stringify({
+  version: 1,
+  stages: { intake: { status: "running", input_sha256: "live" } },
+  events: [],
+}));
+const liveJobFile = path.join(liveRoot, "00_producer/jobs/INTAKE-LIVE.json");
+fs.writeFileSync(liveJobFile, JSON.stringify({
+  version: 1, batch_id: "INTAKE-LIVE", stage: "intake", status: "running",
+  pid: process.pid, created_at: new Date().toISOString(),
+}));
+const liveGuard = new WorkflowState(liveRoot);
+assert.equal(liveGuard.state.stages.intake.status, "running", "活跃批次仍在运行时，旁路命令不能把阶段改判失败");
+assert.equal(new WorkflowState(liveRoot, null, { readOnly: true }).inspect().stages.intake.status, "running", "--check 不能把仍在运行的后台批次误报为中断");
+fs.writeFileSync(liveJobFile, JSON.stringify({
+  version: 1, batch_id: "INTAKE-LIVE", stage: "intake", status: "running",
+  pid: 999999, created_at: new Date().toISOString(),
+}));
+const deadGuard = new WorkflowState(liveRoot);
+assert.equal(deadGuard.state.stages.intake.status, "failed", "进程已退出时才允许把 running 判为中断");
 console.log("canvas-workflow：顺序、执行留痕、独立人工审批、变更失效与旧状态隔离均通过");
