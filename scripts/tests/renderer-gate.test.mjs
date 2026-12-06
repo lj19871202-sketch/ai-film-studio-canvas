@@ -55,12 +55,19 @@ try {
     }],
     { policy: "compatible", registry: registry.registry, registryResult: registry },
   );
-  assert.ok(
+  assert.equal(
     seedanceFl2va.problems.some(
       (item) => item.code === "prompt-spec-renderer-missing",
     ),
-    "Seedance 的 FL2VA 没有专用结构，不能静默当已覆盖",
+    false,
+    "Seedance FL2VA 已有 seedance2-fl2va，不应再报缺渲染器",
   );
+  const seedanceFl2vaResolved = resolvePromptSpec(
+    { spec: "toonflow/Seedance 2.0" },
+    { media: "video", route: "fl2va", registry: registry.registry },
+  );
+  assert.equal(seedanceFl2vaResolved.entry.renderer, "seedance2-fl2va");
+  assert.deepEqual(seedanceFl2vaResolved.entry.reference_limits, { image: 2 });
 
   const seedanceRef2va = promptSpecProblems(
     [{

@@ -7,7 +7,10 @@ import {
 import { REFERENCE_USES } from "./frame-references.mjs";
 import { AUDIO_REFERENCE_USES } from "./audio-reference.mjs";
 import { buildMinimaxH3Fl2vaPrompt, buildMinimaxH3Ref2vaPrompt } from "./minimax-h3-prompt.mjs";
-import { buildSeedance2Prompt } from "./seedance2-prompt.mjs";
+import {
+  buildSeedance2Fl2vaPrompt,
+  buildSeedance2Prompt,
+} from "./seedance2-prompt.mjs";
 import {
   bilingualPrompt,
   splitBilingualPrompt,
@@ -61,7 +64,9 @@ export function modelPromptProfile(
   // 只有精确命中当前路线或模型自己声明时才采用该模板；路线/媒体不匹配
   // 时退回能力推导，但保留 observed 状态，让闸门继续提示或阻断。
   const entry =
-    resolved.source === "registry" || resolved.source === "model-declared"
+    resolved.source === "registry" ||
+    resolved.source === "model-declared" ||
+    resolved.source === "family-inferred"
       ? observed
       : null;
   const style = entry?.style || (inferredRoute === "ref2va" ? "reference-slots" : inferredRoute === "fl2va" ? "shot-timeline" : "frame-composition");
@@ -96,7 +101,9 @@ export function modelPromptProfile(
     registry_version: resolved.registryVersion ?? null,
     supported_routes: observed?.routes || [],
     route_supported:
-      resolved.source === "registry" || resolved.source === "model-declared",
+      resolved.source === "registry" ||
+      resolved.source === "model-declared" ||
+      resolved.source === "family-inferred",
     language: entry?.language || "mixed",
     max_chars: entry?.max_chars ?? null,
     section_order: entry?.section_order || [],
@@ -307,6 +314,7 @@ function slotReferenceLines(manifest, labels = {}) {
 /** 强首尾帧与多模态参考不是同一套提示词；两者都只描述真实输入。 */
 export function buildDedicatedPrompt(profile, input = {}) {
   if (profile?.renderer === "seedance2") return buildSeedance2Prompt(input);
+  if (profile?.renderer === "seedance2-fl2va") return buildSeedance2Fl2vaPrompt(input);
   if (profile?.renderer === "minimax-h3-fl2va") return buildMinimaxH3Fl2vaPrompt(input);
   if (profile?.renderer === "minimax-h3-ref2va") return buildMinimaxH3Ref2vaPrompt(input);
   return null;
@@ -332,6 +340,14 @@ export function adaptShotPrompt({
     throw Object.assign(
       new Error(
         `提示词规范 ${profile.id} 需要 Seedance 专用渲染器；通用参考槽模板会丢失 @图片/@视频/@音频 与角色锚定。`,
+      ),
+      { code: 2 },
+    );
+  }
+  if (profile.renderer === "seedance2-fl2va") {
+    throw Object.assign(
+      new Error(
+        `提示词规范 ${profile.id} 需要 Seedance FL2VA 专用渲染器；通用首尾帧模板会丢失首尾帧对齐和方向锁。`,
       ),
       { code: 2 },
     );

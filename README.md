@@ -208,7 +208,7 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 猜厂商规则。解析顺序是模型 `prompt_profile` → 规范目录 → 能力推导。
 外部生成源的探测记录受命令行字段限制，`prompt_profile` 也可以写成字符串：规范目录的
 完整 `provider/modelId`、规范 `id`，或已实现的渲染器名
-（`minimax-h3-fl2va` / `minimax-h3-ref2va` / `seedance2`）。写成其他字符串会按
+（`minimax-h3-fl2va` / `minimax-h3-ref2va` / `seedance2` / `seedance2-fl2va`）。写成其他字符串会按
 `prompt-spec-invalid-declared` 在渠道预检阻断，不会静默回退通用模板。
 
 ```powershell
@@ -248,6 +248,12 @@ Seedance 2.0 / 2.5 的 Ref2VA 使用专用 `seedance2` 渲染器：参考素材�
 必须放在纯净提示词最前面；首帧图只锁第 0 秒，调度图只锁点位与轴线，场景角度图
 只锁拍摄方向和空间透视，道具图与首帧/场景角度同段出现时启用道具单实例锁。
 `风格锁定` 只在 CG/UE5/MetaHuman/动捕/3A 游戏过场等硬风格要求时单独输出。
+
+Seedance 的 FL2VA 使用 `seedance2-fl2va`：只接受首帧+尾帧两张图，
+`reference_limits.image = 2`，不接收 `@视频/@音频`。提示词固定为首尾帧对齐 →
+素材锚定 → 场景锚定 → 镜头轨 → 声音轨 → 硬锁 → 段末状态，并明确要求
+“不得互换首尾帧、不得从尾帧倒放、动作不能提前到达尾帧”。需要视频延续或
+多模态参考时改用 Ref2VA。
 台账和画布提交使用同一份参考清单。
 
 MiniMax H3 按路线使用两个专用渲染器：FL2VA 走 `minimax-h3-fl2va`，首行是

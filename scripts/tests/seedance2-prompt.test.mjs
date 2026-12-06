@@ -8,6 +8,7 @@ import {
 import {
   SEEDANCE_DURATION_RANGE,
   SEEDANCE_PROMPT_SOFT_LIMIT,
+  buildSeedance2Fl2vaPrompt,
   buildSeedance2Prompt,
 } from "../lib/seedance2-prompt.mjs";
 import { splitBilingualPrompt, submittedPromptOf } from "../lib/prompt-language.mjs";
@@ -117,6 +118,75 @@ assert.ok(
   "视频延长启动句必须在纯净提示词最前面",
 );
 assert.equal(SEEDANCE_PROMPT_SOFT_LIMIT, 1900);
+
+// FL2VA 只接受首帧+尾帧两张图，不能把 Ref2VA 的多模态参考混进来。
+const fl2vaManifest = buildReferenceManifest({
+  images: [
+    {
+      kind: "frame",
+      id: "S001",
+      rel: "05_assets/frames/S001.png",
+      use: "composition",
+      name: "计划首帧",
+    },
+    {
+      kind: "end-frame",
+      id: "S001_end",
+      rel: "05_assets/frames/S001_end.png",
+      use: "composition",
+      name: "计划尾帧",
+    }
+  ],
+});
+const fl2vaPrompt = buildSeedance2Fl2vaPrompt({
+  shot: { ...shot, characters: [], props: [] },
+  manifest: fl2vaManifest,
+  startFrame: { id: "S001" },
+  endFrame: { id: "S001_end" },
+  startState: shot.start_state,
+  action: shot.action,
+  endState: shot.end_state,
+});
+assert.match(fl2vaPrompt, /首尾帧对齐：/);
+assert.match(fl2vaPrompt, /@图片1 是本镜第 0 秒首帧/);
+assert.match(fl2vaPrompt, /@图片2 是本镜最后一帧/);
+assert.match(fl2vaPrompt, /不得互换首尾帧/);
+assert.match(fl2vaPrompt, /不能提前定格/);
+assert.doesNotMatch(fl2vaPrompt, /@视频|@音频/);
+
+const fl2vaNoEnd = buildSeedance2Fl2vaPrompt({
+  shot: { ...shot, characters: [], props: [] },
+  manifest: buildReferenceManifest({
+    images: [{
+      kind: "frame",
+      id: "S001",
+      rel: "05_assets/frames/S001.png",
+      use: "composition",
+    }],
+  }),
+  startFrame: { id: "S001" },
+  startState: shot.start_state,
+  action: shot.action,
+});
+assert.match(fl2vaNoEnd, /本镜只有首帧/);
+assert.doesNotMatch(fl2vaNoEnd, /@图片2/);
+
+assert.throws(
+  () => buildSeedance2Fl2vaPrompt({
+    shot,
+    startFrame: { id: "S001" },
+    manifest: buildReferenceManifest({
+      images: [
+        { kind: "frame", id: "S001", rel: "05_assets/frames/S001.png", use: "composition" },
+        { kind: "character", id: "C01", rel: "05_assets/characters/C01.png", use: "identity" },
+      ],
+    }),
+  }),
+  (error) =>
+    error.code === 2 &&
+    /必须同时提供首帧（kind=frame）和尾帧（kind=end-frame）/.test(error.message),
+);
+
 assert.deepEqual(SEEDANCE_DURATION_RANGE, { min: 4, max: 15 });
 
 // 调度图和场景角度图只锁空间逻辑，不能在纯净提示词里退化成“参考 MAP001”。

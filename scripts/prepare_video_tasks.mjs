@@ -875,7 +875,9 @@ const tasks = shots.map((shot, index) => {
   const submittedPrompt = submittedPromptOf(prompt, languageState.submit);
   const referencePrompt = referencePromptOf(prompt, languageState.submit);
   const promptChars = [...submittedPrompt].length;
-  const seedancePrompt = promptProfile.renderer === "seedance2";
+  const seedancePrompt =
+    promptProfile.renderer === "seedance2" ||
+    promptProfile.renderer === "seedance2-fl2va";
   const seedanceModel = seedancePrompt || /seedance/i.test(
     `${routeModel.spec || ""}/${routeModel.model_id || ""}`,
   );

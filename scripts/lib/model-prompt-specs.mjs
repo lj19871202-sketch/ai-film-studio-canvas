@@ -413,7 +413,7 @@ const FAMILY_RULES = [
     label: "Seedance",
     strong: [{ re: /seedance/i, marker: "seedance" }],
     weak: [],
-    renderer: /^seedance2$/,
+    renderer: /^seedance2(-fl2va)?$/,
   },
   {
     family: "wan",
@@ -770,7 +770,7 @@ export function resolvePromptSpec(
       registryVersion: reg.version,
       message:
         `prompt_profile "${ref}" 无法解析：请写规范目录的完整 provider/modelId、` +
-        `规范 ID，或已实现的渲染器名（如 minimax-h3-ref2va、seedance2）。`,
+        `规范 ID，或已实现的渲染器名（如 minimax-h3-ref2va、seedance2、seedance2-fl2va）。`,
     };
   }
   if (declared) {

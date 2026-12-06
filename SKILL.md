@@ -419,11 +419,14 @@ node $s/canvas_workflow.mjs --project $p --approve publish --note "已核对封�
 | MiniMax H3 | FL2VA | `minimax-h3-fl2va` | 帧对齐指令 + `integrated_multimodal_description` / `overall_soundscape` / `non_diegetic_music` |
 | MiniMax H3 | Ref2VA | `minimax-h3-ref2va` | `subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music` |
 | Seedance 2.0 / 2.5 | Ref2VA | `seedance2` | 导演轨 + `@图片N/@视频N/@音频N` |
+| Seedance 2.0 / 2.5 | FL2VA | `seedance2-fl2va` | 首尾帧对齐 + 方向锁 |
 | 其他模型 | 任意 | 通用模板 | 按能力推导 |
 
 MiniMax H3 的 FL2VA 只接两张帧图：`Picture 1` 对齐 0.00 秒，`Picture 2` 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。Ref2VA 的人物、场景、道具定义成 `<Subject N>`，图片作为来源写在定义内；只有真正充当首帧、尾帧或关键帧的图像才单独用 `<Picture N>`。`summary` 必须带 `[reference generation]` 等任务类型前缀，`retention_analysis` 使用 `fully_preserved` / `partially_preserved` / `weak_reference` / `reference` 等固定关系标记。字段名、标签和关系标记保持英文；默认英文正文，需要中英对照时在渠道阶段设 `prompt_language=bilingual` 并在分镜补 `prompt_i18n.en`；单段 4–15 秒、提示词上限 7000 字符，无配乐写 `non_diegetic_music: N/A`。
 
 Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材必须写清“只参考什么 / 不参考什么”。视频延长启动句放在纯净提示词最前面；只借运动结构时写进 `参考/连续性声明`，不能写成延长。首帧图只锁第 0 秒；调度图只锁点位、移动路线、摄影机安全区和内外侧；场景角度图只锁拍摄方向、空间透视和固定光源；道具图与首帧/场景角度同段出现时写道具单实例锁。普通真人写实段用项目风格自然语言继承，只有 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感才单独输出 `风格锁定`。单组图片 ≤9，单段 4–15 秒，1900 字安全线、2000 字硬上限；06 不改写台词，默认不生成 BGM。
+
+Seedance 的 FL2VA 使用 `seedance2-fl2va` 渲染器：只接受首帧+尾帧两张图片，`reference_limits.image = 2`，不接收 `@视频/@音频` 多模态参考。提示词结构固定为首尾帧对齐 → 素材锚定 → 场景锚定 → 镜头轨 → 声音轨 → 硬锁 → 段末状态。硬锁包含“不得互换首尾帧、不得从尾帧倒放、动作不能提前到达尾帧”。需要视频延续或多模态参考时改用 Ref2VA，不能把 Ref2VA 的 `@图片N/@视频N/@音频N` 结构套到 FL2VA 上。
 
 ### 提示词语言与中英对照
 

@@ -397,6 +397,36 @@
             "单段 4-15 秒；1900 字为安全线，2000 字为硬上限；超限先删低收益后缀与重复字段，再按镜头边界拆段。",
             "06 不改写台词，只做台词时长检查；默认不生成 BGM。"
           ]
+        },
+        "fl2va": {
+          "style": "shot-timeline",
+          "renderer": "seedance2-fl2va",
+          "language": "zh",
+          "max_chars": 2000,
+          "reference_limits": {
+            "image": 2
+          },
+          "section_order": [
+            "special_attention",
+            "material_anchors",
+            "continuity_declaration",
+            "style_lock",
+            "scene_anchor",
+            "shot_track",
+            "sound_track",
+            "hard_locks",
+            "end_state"
+          ],
+          "reference_labels": {
+            "image": "@图片",
+            "video": "@视频",
+            "audio": "@音频"
+          },
+          "instructions": [
+            "首帧+尾帧两张图；只取首帧构图与尾帧落幅，不把中间帧当参考。",
+            "纯净提示词不写时长、画幅、分辨率、生成模式和参数建议。",
+            "动作必须自然到达尾帧，不能提前定格或从尾帧倒放。"
+          ]
         }
       },
       "language": "zh",
@@ -472,6 +502,36 @@
             "风格锁定只在 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感时单独输出；普通真人写实段用项目风格自然语言继承。",
             "单段 4-15 秒；1900 字为安全线，2000 字为硬上限；超限先删低收益后缀与重复字段，再按镜头边界拆段。",
             "06 不改写台词，只做台词时长检查；默认不生成 BGM。"
+          ]
+        },
+        "fl2va": {
+          "style": "shot-timeline",
+          "renderer": "seedance2-fl2va",
+          "language": "zh",
+          "max_chars": 2000,
+          "reference_limits": {
+            "image": 2
+          },
+          "section_order": [
+            "special_attention",
+            "material_anchors",
+            "continuity_declaration",
+            "style_lock",
+            "scene_anchor",
+            "shot_track",
+            "sound_track",
+            "hard_locks",
+            "end_state"
+          ],
+          "reference_labels": {
+            "image": "@图片",
+            "video": "@视频",
+            "audio": "@音频"
+          },
+          "instructions": [
+            "首帧+尾帧两张图；只取首帧构图与尾帧落幅，不把中间帧当参考。",
+            "纯净提示词不写时长、画幅、分辨率、生成模式和参数建议。",
+            "动作必须自然到达尾帧，不能提前定格或从尾帧倒放。"
           ]
         }
       },
@@ -709,6 +769,36 @@
             "风格锁定只在 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感时单独输出；普通真人写实段用项目风格自然语言继承。",
             "单段 4-15 秒；1900 字为安全线，2000 字为硬上限；超限先删低收益后缀与重复字段，再按镜头边界拆段。",
             "06 不改写台词，只做台词时长检查；默认不生成 BGM。"
+          ]
+        },
+        "fl2va": {
+          "style": "shot-timeline",
+          "renderer": "seedance2-fl2va",
+          "language": "zh",
+          "max_chars": 2000,
+          "reference_limits": {
+            "image": 2
+          },
+          "section_order": [
+            "special_attention",
+            "material_anchors",
+            "continuity_declaration",
+            "style_lock",
+            "scene_anchor",
+            "shot_track",
+            "sound_track",
+            "hard_locks",
+            "end_state"
+          ],
+          "reference_labels": {
+            "image": "@图片",
+            "video": "@视频",
+            "audio": "@音频"
+          },
+          "instructions": [
+            "首帧+尾帧两张图；只取首帧构图与尾帧落幅，不把中间帧当参考。",
+            "纯净提示词不写时长、画幅、分辨率、生成模式和参数建议。",
+            "动作必须自然到达尾帧，不能提前定格或从尾帧倒放。"
           ]
         }
       },

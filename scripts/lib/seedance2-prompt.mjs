@@ -366,6 +366,231 @@ function buildSeedance2ZhPrompt({
     .join("\n");
 }
 
+function seedanceFl2vaFrames(input = {}) {
+  const manifest = input.manifest || { entries: [] };
+  const entries = manifest.entries || [];
+  const images = entries.filter((entry) => entry.media === "image");
+  const videos = entries.filter((entry) => entry.media === "video");
+  const audios = entries.filter((entry) => entry.media === "audio");
+  if (videos.length || audios.length) {
+    throw Object.assign(
+      new Error(
+        "Seedance FL2VA 只接受首帧和尾帧两张图片，不使用 @视频/@音频 参考；需要视频延续或多模态参考时改用 Ref2VA。",
+      ),
+      { code: 2 },
+    );
+  }
+  if (images.length > 2) {
+    throw Object.assign(
+      new Error(
+        `Seedance FL2VA 收到 ${images.length} 张图片，超过首帧+尾帧 2 张；不能把角色、场景或道具图混进首尾帧路线。`,
+      ),
+      { code: 2 },
+    );
+  }
+  const frameEntry = images.find((entry) => entry.kind === "frame") || null;
+  const endEntry = images.find((entry) => entry.kind === "end-frame") || null;
+  if (images.length && !frameEntry && !endEntry) {
+    throw Object.assign(
+      new Error(
+        "Seedance FL2VA 的图片必须声明 kind=frame 或 kind=end-frame，不能把普通参考图当首尾帧。",
+      ),
+      { code: 2 },
+    );
+  }
+  if (
+    images.length === 2 &&
+    (!frameEntry || !endEntry || frameEntry === endEntry)
+  ) {
+    throw Object.assign(
+      new Error(
+        "Seedance FL2VA 必须同时提供首帧（kind=frame）和尾帧（kind=end-frame），不能只给两张同类型图片。",
+      ),
+      { code: 2 },
+    );
+  }
+  const hasStart = Boolean(input.startFrame || frameEntry);
+  const hasEnd = Boolean(input.endFrame || endEntry);
+  if (!hasStart) {
+    throw Object.assign(
+      new Error(
+        "Seedance FL2VA 缺少首帧；没有首帧不能生成首尾帧视频。先补首帧验收或改用 Ref2VA。",
+      ),
+      { code: 2 },
+    );
+  }
+  return {
+    hasStart,
+    hasEnd,
+    startLabel: frameEntry ? labelOf(frameEntry, manifest) : "@图片1",
+    endLabel: hasEnd
+      ? endEntry
+        ? labelOf(endEntry, manifest)
+        : "@图片2"
+      : null,
+  };
+}
+
+function buildSeedance2Fl2vaZhPrompt({
+  shot = {},
+  manifest = { entries: [] },
+  subjectText = "",
+  sceneText = "",
+  propText = "",
+  dialogue = "",
+  startFrame = null,
+  endFrame = null,
+  startState = "",
+  action = "",
+  midState = "",
+  cameraMove = "",
+  endState = "",
+  directing = null,
+  mustHit = [],
+  actionBeats = null,
+  styleText = "",
+  styleNote = "",
+  styleNegative = "",
+  hints = [],
+  printedText = "",
+  textStrategyPrompt = "",
+  lipSync = null,
+  soundDesign = "",
+} = {}) {
+  const frames = seedanceFl2vaFrames({
+    manifest,
+    startFrame,
+    endFrame,
+  });
+  const style = splitStyleText([styleText, styleNote].filter(Boolean).join("；"));
+  const styleLocked = STYLE_LOCK.test(style.positive);
+  const styleNegativeText = [style.negative, styleNegative].filter(Boolean).join("；");
+
+  const alignment = [
+    `${frames.startLabel} 是本镜第 0 秒首帧：只锁定构图、人物站位、道具位置、光线方向和空间内外侧；不把首帧当整段。`,
+    frames.hasEnd
+      ? `${frames.endLabel} 是本镜最后一帧：只锁定落幅构图、姿态、道具状态和光线收束；动作必须自然到达，不能提前定格。`
+      : "",
+    frames.hasEnd
+      ? `全段必须从 ${frames.startLabel} 的第 0 秒状态出发，沿镜头轨连续推进，并在结尾准确落到 ${frames.endLabel}；不得互换首尾帧、跳帧或从尾帧倒放。`
+      : `本镜只有首帧 ${frames.startLabel}；从第 0 秒状态出发，按镜头轨连续推进，段末按“段末状态”收束。`,
+  ];
+
+  const anchors = [
+    subjectText ? `角色锚定：${subjectText}` : "",
+    propText ? `道具锚定：${propText}` : "",
+  ];
+
+  const shotParts = [
+    text(shot.function_label || shot.function || "本镜叙事推进"),
+    [shot.shot_size, cameraMove || shot.camera_move]
+      .filter(Boolean)
+      .join("，") || "按分镜机位与镜头运动",
+    [
+      startState
+        ? `起始：${startState}`
+        : `起始：${frames.startLabel} 的第 0 秒状态`,
+      action ? `动作：${action}` : "",
+      midState ? `中段：${midState}` : "",
+      dialogue ? `台词：${dialogue}` : "",
+    ]
+      .filter(Boolean)
+      .join("；"),
+    [
+      directing?.lighting ? `光线：${directing.lighting}` : "",
+      endState
+        ? `转接：${endState}`
+        : frames.hasEnd
+          ? `转接：准确落到 ${frames.endLabel}`
+          : "",
+    ]
+      .filter(Boolean)
+      .join("；"),
+  ];
+
+  const soundLines = [
+    soundDesign ? `环境声：${soundDesign}` : "",
+    lipSync?.prompt || "",
+    "默认不生成 BGM，只保留环境声、动作声、呼吸声和必要的对白原声。",
+  ];
+
+  const hardLocks = [
+    ...directingPromptLines(directing),
+    mustHitPromptLine({ must_hit: mustHit }),
+    ...hints,
+    styleNegativeText ? `避免：${styleNegativeText}` : "",
+    "首尾帧方向锁：不得互换首帧与尾帧，不得从尾帧倒放，不得让动作提前到达尾帧。",
+    "同一角色、场景和道具在本段内只使用一套外观，不得换人、换景、换道具或新增同款实例。",
+    "不新增未列出的角色、路人、人形剪影和多余肢体。",
+    printedText
+      ? `画面中只允许保留参考道具上已印好的“${printedText}”，不得改写、漂移或新增其他文字。`
+      : "不生成字幕、水印、UI、数字和屏幕文字。",
+    textStrategyPrompt,
+    propOrientationRule(propText),
+    continuousShotPromptLine({ action_beats: actionBeats }),
+  ];
+
+  const sceneAnchor = [
+    sceneText || "按分镜环境生成，不继承参考图构图。",
+    directing?.lighting ? `真实光源：${directing.lighting}。` : "",
+    propText ? `关键道具位置：${propText}。` : "",
+    style.positive && !styleLocked ? `项目风格：${style.positive}。` : "",
+  ]
+    .filter(Boolean)
+    .join("");
+
+  return [
+    "首尾帧对齐：",
+    ...uniqueLines(alignment),
+    "",
+    ...(uniqueLines(anchors).length
+      ? ["素材锚定：", ...uniqueLines(anchors), ""]
+      : []),
+    ...(styleLocked ? ["风格锁定：", style.positive, ""] : []),
+    "场景锚定：",
+    sceneAnchor,
+    "",
+    "镜头轨：",
+    `1｜${shotParts.join("｜")}`,
+    "",
+    "声音轨：",
+    ...uniqueLines(soundLines),
+    "",
+    "硬锁：",
+    ...uniqueLines(hardLocks),
+    "",
+    "段末状态：",
+    endState ||
+      (frames.hasEnd
+        ? `准确落到 ${frames.endLabel} 的落幅；人物位置、视线、道具朝向、光线方向和镜头方向保持可继承。`
+        : "动作完成后的稳定姿态；人物位置、视线、道具朝向、光线方向和镜头方向保持可继承。"),
+  ]
+    .filter((item) => item !== null && item !== undefined && item !== "")
+    .join("\n");
+}
+
+/**
+ * Seedance FL2VA 专用骨架：首帧+尾帧强约束，不与 Ref2VA 的
+ * @图片/@视频/@音频 多模态参考共用同一套提示词。
+ */
+export function buildSeedance2Fl2vaPrompt(input = {}) {
+  const language = input.language || "mixed";
+  const zh = buildSeedance2Fl2vaZhPrompt(input);
+  if (language === "zh" || language === "mixed") return zh;
+  const english = text(input.shot?.prompt_i18n?.en?.prompt);
+  if (!english) {
+    throw Object.assign(
+      new Error(
+        "Seedance FL2VA 英文版需要 shot.prompt_i18n.en.prompt；脚本不翻译中文脚手架。",
+      ),
+      { code: 2 },
+    );
+  }
+  if (language === "en") return english;
+  if (language === "bilingual") return bilingualPrompt(english, zh);
+  return zh;
+}
+
 /**
  * Seedance 的中文骨架是模型原生写法，不套 H3 字段名。
  * 英文版要求分镜提供 `prompt_i18n.en.prompt` 整段提示词；中文版仍由脚本装配，
