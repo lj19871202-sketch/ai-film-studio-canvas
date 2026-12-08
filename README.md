@@ -4,10 +4,10 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.14.1-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.16.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
-[![Tests](https://img.shields.io/badge/tests-52%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Tests](https://img.shields.io/badge/tests-68%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Codex Skill](https://img.shields.io/badge/Codex-Skill-6f42c1.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 
 [快速开始](#快速开始) · [13 阶段](#13-阶段工作流) · [画布接入](#画布接入) · [项目结构](#项目结构) · [测试](#测试) · [部署](DEPLOYMENT.md)
@@ -36,6 +36,13 @@
 - **缺渲染器不静默通用**：视频线路已登记但没有专用 renderer 时，渠道停在 `partial`，模型表显示“需确认（通用模板）”；用户显式接受后才可选，`verified` 策略直接阻断。
 - **模型盘点先问外部源**：`channels` 预检先列出画布内置模型，再明确询问是否还有网页端或独立应用模型；有则用 Computer Use 只观察模型选择器并截图留痕，用户确认型号后才并入同一份渠道清单，不绕过渠道闸门。
 - **减少往返**：共享 MCP 会话、差量同步、工作区路径引用，不通过 Base64 搬运媒体。
+- **生成任务可对账**：视频提交写入 `generation-journal.json`，保存幂等键、提示词哈希和供应商任务 ID；超时只进 `unknown`，先对账再决定是否重提。
+- **重试有硬上限**：每个镜头默认最多 3 次，按镜头统计，改提示词不能绕过；超过上限必须人工批准一次额外重试。
+- **修复两级审批**：审核报告 → 最小修复队列 → 二次生成授权；方案批准不等于生成授权，授权绑定提示词哈希且只能消费一次。
+- **批量质量审核**：`review_batch` 逐镜建立受限上下文，可选 `--run` 调用只读 Codex；相邻镜头写入 continuity 上下文，SSIM 只做确定性证据。
+- **修复隔离暂存**：`repair_execute` 只对已批准方案生成候选提示词包，不覆盖原文件、不授权生成；`repair_queue --show` 先看证据再批准。
+- **修复后复审闸门**：修复生成的新视频必须完成局部复审和人工验收，验收绑定视频 SHA-256，否则拒绝正式渲染。
+- **可配置质量闸门**：`project.json` 的 `quality_engine.gate` 支持 `repaired`（默认）、`required` 和 `off`，不新增第 14 阶段。
 - **可迁移部署**：不要求固定盘符，不要求在技能目录执行 `npm install`；依赖和验收方式见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 ## 13 阶段工作流
@@ -84,6 +91,21 @@ flowchart TB
 | 13 | `publish` | 发布包与画布交付节点完成 | `publish-kit.md`、交付节点 |
 
 > 人工阶段必须先执行到 `awaiting_approval`，再用 `--approve <阶段> --note "<依据>"` 登记通过。空说明、未执行或验收对象变化都会被拒绝。
+
+## 横向引擎
+
+13 阶段保持原样；质量控制不新增第 14 阶段，而是作为横切能力挂在 `videos` 与 `render` 之间：
+
+| 引擎 | 实现 | 作用 |
+|---|---|---|
+| Job Engine | `generation-journal` / `retry-budget` / 项目锁 / `reconcile_generations` | 幂等、对账、断点恢复、费用边界 |
+| Quality Engine | `review_batch` / `review_with_codex` / `post_generation_review` | 只读 Codex 输出结构化 ReviewReport |
+| Repair Engine | `repair_queue` / `repair_execute` / `generation_authorize` | 失败分类、最小方案、人工批准、隔离暂存、二次授权 |
+| Continuity Engine | `plan_continuity` / `audit_seams` + `review_batch` neighbors | 结构接缝 + 语义连续性 |
+| Asset Engine | `asset-manifest` / SHA-256 共享 / `review_media` | 版本、引用、审批指纹 |
+| Model Engine | `model-prompt-specs` / `model-prompt-adapter` / 专用 renderer | 模型能力与提示词规范 |
+
+第一优先闭环是 `Videos → Review → Repair → Videos → Render`：生成片段 → 只读复审 → 结构化问题 → 人工批准 → 仅重做失败镜头 → 重新复审 → 渲染。`project.json` 的 `quality_engine.gate` 控制复审闸门范围：`repaired`（默认，只拦修复后新 Take）、`required`（所有镜头）、`off`。
 
 ## 快速开始
 
@@ -181,6 +203,15 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `canvas_workflow.mjs --approve <阶段> --note <说明>` | 登记人工通过 |
 | `canvas_workflow.mjs --job-status <批次ID>` | 只读后台批次摘要 |
 | `canvas_workflow.mjs --job-resume <批次ID>` | 查询原任务状态后恢复 `assets / frames / videos` 批次 |
+| `reconcile_generations.mjs --project <项目> --json` | 只读核对生成台账与画布任务状态；`--recover` 找回已成功输出 |
+| `review_batch.mjs --project <项目>` | 批量建立每镜受限审核上下文与连续性接缝清单；默认不调用模型 |
+| `review_batch.mjs --project <项目> --run` | 逐镜调用只读 Codex，输出结构化 ReviewReport |
+| `review_with_codex.mjs --project <项目> --shot <镜头>` | 单镜只读 Codex 审核 |
+| `repair_queue.mjs --project <项目> --build` | 从结构化审核报告生成最小修复队列 |
+| `repair_queue.mjs --project <项目> --show <ID>` | 查看单个问题的证据、根因、方案和审批状态 |
+| `repair_execute.mjs --project <项目> --stage <ID> --by <执行人>` | 为已批准方案建立隔离暂存包，不改原文件 |
+| `generation_authorize.mjs --project <项目> --request ...` | 申请、审批、预检、一次性消费二次生成授权 |
+| `post_generation_review.mjs --project <项目> --shot <镜头>` | 生成后自动 Codex 复审、统一台账与人工验收 |
 | `cleanup_canvas.mjs --project <项目>` | 预览画布多余节点，默认只读 |
 | `cleanup_canvas.mjs --policy safe --apply --failed --include-board` | 只删可证明无用的节点；`canvas` 阶段会自动执行 |
 | `cleanup_canvas.mjs --only-stale-work --stale-work --apply` | 回收当前台账已不存在的旧资产/首帧工位；`assets`、`frames` 阶段收尾自动执行 |
@@ -200,6 +231,44 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 参考图按文件内容 SHA-256 全局复用：同一张图被多个资产或镜头引用时只保留一个图片节点，再分别连线。首帧与资产生成会分页读取全部画布节点，不再只看前 100 个，避免已有参考被误判为不存在而重复新建。
 
 历史画布若已有重复共享参考，先用 `dedupe_canvas_references.mjs` 预览。它会保留出边最多的那个节点，把其他重复节点的连线改接到保留节点，再删除重复节点；有活动批次时拒绝执行。
+
+## 审核与修复闭环
+
+正式渲染前的推荐顺序：
+
+```powershell
+# 1. 批量建立审核上下文；--run 才逐镜调用只读 Codex
+node $s/review_batch.mjs --project $p
+node $s/review_batch.mjs --project $p --run
+
+# 2. 生成最小修复队列；先看证据再批准
+node $s/repair_queue.mjs --project $p --build
+node $s/repair_queue.mjs --project $p --show <repair_id>
+node $s/repair_queue.mjs --project $p --approve <repair_id> --by producer
+
+# 3. 为已批准方案建立隔离暂存包；不改原文件
+node $s/repair_execute.mjs --project $p --stage <repair_id> --by operator `
+  --replacement-prompt "<修订后的完整提示词>"
+
+# 4. 二次生成授权 + 提交
+node $s/generation_authorize.mjs --project $p --request --repair <repair_id> `
+  --shot S001 --prompt-file 06_video/prompts/S001.txt --by producer --reason "<根因>"
+node $s/generation_authorize.mjs --project $p --approve <authorization_id> --by reviewer
+node $s/toonflow_bridge.mjs --project $p --shots S001 --allow-paid `
+  --repair-authorization <authorization_id> --repair-executor operator
+
+# 5. 生成后自动复审 + 人工验收
+node $s/post_generation_review.mjs --project $p --shot S001 `
+  --video 06_video/clips/S001.mp4 --prompt-file 06_video/prompts/S001.txt
+node $s/post_generation_review.mjs --project $p --shot S001 --accept `
+  --by reviewer --note "<验收依据>"
+```
+
+审核报告、修复方案和暂存包都不授权生成；只有 `generation_authorize.mjs` 的二次审批能解锁一次提交。复审闸门范围通过 `00_producer/project.json` 配置：
+
+```json
+{ "quality_engine": { "gate": "required" } }
+```
 
 ## 模型提示词规范
 
@@ -452,7 +521,7 @@ Get-ChildItem scripts\tests -Filter *.test.mjs | ForEach-Object {
 }
 ```
 
-当前版本离线测试共 52 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型绑定与重建、模型源、Computer Use 界面提交与模型探测、生成源模型并入渠道、渠道与风格闸门、模型提示词规范、分镜审计、资产/首帧就绪、视频与渲染、内容验收、部署与画布会话等。
+当前版本离线测试共 68 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型绑定与重建、模型源、Computer Use 界面提交与模型探测、生成源模型并入渠道、渠道与风格闸门、模型提示词规范、分镜审计、资产/首帧就绪、生成任务对账与重试预算、批量审核上下文、审核报告/修复队列/修复暂存/二次生成授权、质量闸门、视频与渲染、内容验收、部署与画布会话等。
 
 ## 可迁移部署
 

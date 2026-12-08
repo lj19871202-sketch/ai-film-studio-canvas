@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { cancelInterruptedTask } from "../lib/generation-task.mjs";
+import {
+  cancelInterruptedTask,
+  generationSubmissionDecision,
+} from "../lib/generation-task.mjs";
 
 function fakeClient(state, calls) {
   return {
@@ -35,5 +38,17 @@ assert.equal(
   ),
   false,
 );
+
+assert.deepEqual(generationSubmissionDecision({}), {
+  action: "submit", reason: "node has no recorded generation task",
+});
+assert.equal(generationSubmissionDecision({ task: { state: "interrupted" } }).cancelFirst, true);
+assert.equal(generationSubmissionDecision({ status: "failed" }).action, "submit");
+assert.equal(generationSubmissionDecision({ status: "accepted" }).action, "wait");
+assert.equal(generationSubmissionDecision({ status: "running" }).action, "wait");
+assert.equal(generationSubmissionDecision({ status: "succeeded" }).action, "reconcile");
+assert.equal(generationSubmissionDecision({ task: { state: "new-provider-state" } }).action, "reconcile");
+assert.equal(generationSubmissionDecision(null).action, "reconcile");
+assert.equal(generationSubmissionDecision({}, { queryFailed: true }).action, "reconcile");
 
 console.log("generation-task.test：全部通过");

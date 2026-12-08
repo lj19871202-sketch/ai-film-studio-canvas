@@ -98,6 +98,49 @@ MiniMax H3 按路线走两个专用渲染器，不能共用一个模板：
 
 首帧的参考图链路由阶段 5 完成：角色、道具、场景定样图先接入首帧生成节点，首帧通过验收后，视频节点只接收这张首帧。不要把角色四视图、场景宫格直接接到视频节点，否则模型会同时处理排版图与动作，身份和构图更容易漂移。
 
+## 提交台账与失败恢复
+
+视频提交必须走 `00_producer/generation-journal.json`，不能只看 `06_video/clips/<shot>.mp4` 是否存在：
+
+- 提交前写 `submitting`、`idempotency_key`、`prompt_sha256` 和请求指纹；
+- `node:generateVideo` 返回后写 `accepted`，能拿到就记录 `provider_task_id`；
+- 轮询到运行中写 `running`，明确失败写 `failed`，成功并落盘后写 `succeeded`；
+- 超时、断网、进程退出或提交异常只写 `unknown`，禁止自动重提；
+- 远端成功但本地找不到视频写 `recovery_pending`，先找回，不能重生成。
+
+```powershell
+node scripts/reconcile_generations.mjs --project "<项目>" --json
+node scripts/reconcile_generations.mjs --project "<项目>" --recover
+```
+
+同一镜头默认最多生成 3 次（`budget.max_generation_attempts`）。`unknown` 不消耗次数但会阻断重提；达到上限后必须人工批准：
+
+```powershell
+node scripts/toonflow_bridge.mjs --project "<项目>" --shots S001 --allow-paid `
+  --approve-retry S001 --approve-retry-by producer --approve-retry-note "<根因与修改点>"
+```
+
+每次只改一个变量。同类失败连续出现时先停，不要继续换种子或改提示词绕过次数限制。
+
+## 修复生成的两级审批
+
+审核发现问题后，不允许直接重新生成。先产出结构化报告和最小修复方案，再按两级审批执行：
+
+1. 结构化审核：`review_batch.mjs --run` 或 `review_with_codex.mjs`，每镜输出 ReviewReport；`post_generation_review.mjs` 对修复后的新 Take 自动抽帧并复审。
+2. 修复方案批准：`repair_queue.mjs --show` 查看证据与根因，再用 `--approve` 只批准“怎么修”，`execution_authorized / generation_authorized` 仍为 false。
+3. 隔离暂存：`repair_execute.mjs --stage <repair_id> --by <执行人> --replacement-prompt "<新提示词>"` 只写 `07_delivery/reviews/staged-repairs/<stage_id>/repair-stage.json`，不覆盖原始分镜或提示词。非提示词修复不接收替换文本。
+4. 二次生成授权：`generation_authorize.mjs --request / --approve / --preflight / --consume / --ack`。申请人不能批准自己的申请；授权绑定 `shot_id + prompt_sha256`，提示词在审批后变化立即失效；授权只能消费一次。
+
+`toonflow_bridge.mjs --repair-authorization <ID> --repair-executor <执行人> --allow-paid` 会先做授权预检，再消费授权、写生成台账、提交。没有明确回执时进入 `unknown`，必须对账，不能再次提交。
+
+修复生成的新 take 必须完成 `post_generation_review.mjs` 的局部复审和人工验收，验收绑定当前视频 SHA-256。没有复审、未验收、仍有 critical/high 问题，或验收后视频变化，`render_film.mjs` 都会拒绝正式渲染。复审结果同时写入 `07_delivery/reviews/post-generation-gate.json`。
+
+`00_producer/project.json` 的 `quality_engine.gate` 控制正式渲染前的语义复审范围：
+
+- `repaired`（默认）：只检查使用二次生成授权产生的新 Take。
+- `required`：所有已有视频片段的镜头都必须有当前视频的 ReviewReport，且 `summary.blocking=0`。
+- `off`：关闭语义复审闸门；技术 QC、接缝检查和内容验收仍然生效。
+
 ## 提交前八问
 
 每次正式提交前，用当前入口的真实 schema 回答：

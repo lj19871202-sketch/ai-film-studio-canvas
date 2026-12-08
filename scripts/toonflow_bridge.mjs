@@ -6,6 +6,20 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isPaidAllowed } from "./lib/budget.mjs";
 import {
+  approveExtraRetry,
+  beginGeneration,
+  markSubmissionAccepted,
+  markSubmissionUnknown,
+  maxAttemptsOf,
+  updateGeneration,
+} from "./lib/generation-journal.mjs";
+import {
+  acknowledgeGenerationAuthorization,
+  consumeGenerationAuthorization,
+  preflightGenerationAuthorization,
+} from "./lib/generation-authorization.mjs";
+import { generationSubmissionDecision } from "./lib/generation-task.mjs";
+import {
   assertNoCanvasSplit,
   canvasBindingOf,
   ensureCanvasBinding,
@@ -138,6 +152,11 @@ if (args.help) {
   --no-tail-frame        本次运行改为并行策略，不改项目配置
   --ref2va-tail-seconds <秒>  Ref2VA 从上一镜截取的参考视频时长，默认 3
   --allow-paid           真正调用生成
+  --approve-retry S001   人工批准该镜头在次数上限外再生成一次；只批准一次，必须同时给 --approve-retry-by
+  --approve-retry-by <批准人>  记录超预算重试的批准人
+  --approve-retry-note <说明>  记录超预算重试的人工依据
+  --repair-authorization <ID>  使用已审批的二次生成授权；只能处理一个镜头，必须同时给 --repair-executor
+  --repair-executor <执行人>   记录本次修复生成的实际执行人
   --strict-prompt-specs  要求所选模型都有 verified 提示词规范；缺规范或 provisional 都阻断
   --skip-preflight       跳过付费前静态预检（仅确认误报时用）
   --budget-note <说明>   未授权付费时必填（显式授权本轮）
@@ -185,6 +204,11 @@ if (!args.project || !fs.existsSync(project)) {
   --no-tail-frame        本次运行改为并行策略，不改项目配置
   --ref2va-tail-seconds <秒>  Ref2VA 从上一镜截取的参考视频时长，默认 3
   --allow-paid           真正调用生成
+  --approve-retry S001   人工批准该镜头在次数上限外再生成一次；只批准一次，必须同时给 --approve-retry-by
+  --approve-retry-by <批准人>  记录超预算重试的批准人
+  --approve-retry-note <说明>  记录超预算重试的人工依据
+  --repair-authorization <ID>  使用已审批的二次生成授权；只能处理一个镜头，必须同时给 --repair-executor
+  --repair-executor <执行人>   记录本次修复生成的实际执行人
   --budget-note <说明>   未授权付费时必填（显式授权本轮）
   --force                已有片段也重新生成
   --timeout <秒>         单镜等待上限，默认 900
@@ -420,6 +444,40 @@ if (onlySegments) {
   }
 }
 const allowPaid = Boolean(args["allow-paid"]);
+if (args["approve-retry"] !== undefined) {
+  const shotId = String(args["approve-retry"] || "").trim();
+  if (!shotId || !only || only.size !== 1 || !only.has(shotId)) {
+    console.error("--approve-retry 必须指定一个存在的镜头，并同时用 --shots 限定该镜头。");
+    process.exit(1);
+  }
+  const approval = approveExtraRetry(project, {
+    shotId,
+    by: String(args["approve-retry-by"] || "").trim(),
+    note: String(args["approve-retry-note"] || args["budget-note"] || "").trim(),
+  });
+  console.log(`${shotId}: 已记录一次超预算重试批准（${approval.approval_id}）。`);
+  process.exit(0);
+}
+const repairAuthorizationId = args["repair-authorization"] && args["repair-authorization"] !== true
+  ? String(args["repair-authorization"])
+  : null;
+const repairExecutor = args["repair-executor"] && args["repair-executor"] !== true
+  ? String(args["repair-executor"]).trim()
+  : "";
+if (repairAuthorizationId) {
+  if (!allowPaid) {
+    console.error("--repair-authorization 只能与 --allow-paid 一起使用：授权不等于自动付费，仍需显式开启。");
+    process.exit(2);
+  }
+  if (!only || only.size !== 1) {
+    console.error("--repair-authorization 一次只能处理一个镜头：请用 --shots S001 精确限定。");
+    process.exit(2);
+  }
+  if (!repairExecutor) {
+    console.error("--repair-authorization 必须同时给 --repair-executor <执行人>。");
+    process.exit(2);
+  }
+}
 // 缺首帧默认按路线阻断；只有明确声明“接受文生视频降级”才放行。
 const allowNoKeyframe = Boolean(args["allow-no-keyframe"]);
 const force = Boolean(args.force);
@@ -3334,6 +3392,29 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   );
   const prompt = submittedPromptOf(builtPrompt, languageState.submit);
   const promptReference = referencePromptOf(builtPrompt, languageState.submit);
+  // 提交提示词落盘：授权、复审和复现都绑定同一份文本，不能只存在节点里。
+  const promptFileRel = `06_video/prompts/${shotId}.txt`;
+  const promptFileAbs = path.resolve(project, promptFileRel);
+  ensureDir(path.dirname(promptFileAbs));
+  fs.writeFileSync(promptFileAbs, `${prompt}\n`, "utf8");
+  if (repairAuthorizationId) {
+    try {
+      preflightGenerationAuthorization(project, {
+        authorizationId: repairAuthorizationId,
+        shotId,
+        prompt,
+      });
+    } catch (error) {
+      console.error(`${shotId}: 生成授权预检失败：${error.message}`);
+      results.push({
+        shot_id: shotId,
+        status: "blocked",
+        reason_code: "repair_authorization_invalid",
+        error: error.message,
+      });
+      continue;
+    }
+  }
   await client.call(
     "nodeTools",
     { nodeId: videoNodeId, name: "node:setPrompt", args: { prompt } },
@@ -3437,6 +3518,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     }),
     reference_manifest: referenceManifest,
     prompt,
+    prompt_file: promptFileRel,
     ...(promptReference ? { prompt_reference: promptReference } : {}),
     status: "configured",
     task_id: null,
@@ -3445,6 +3527,8 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     selected_take: taskMap.get(shotId)?.selected_take || null,
     output_file: null,
     actual_cost: null,
+    repair_authorization_id:
+      repairAuthorizationId || taskMap.get(shotId)?.repair_authorization_id || null,
   };
 
   if (!allowPaid) {
@@ -3462,12 +3546,45 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   }
 
   generated += 1;
-  record.attempt_no += 1;
 
-  const before = await client
-    .call("nodeTools", { nodeId: videoNodeId, name: "node:getGenerationStatus", args: {} }, canvasTarget)
-    .catch(() => null);
-  if (before?.task?.state === "interrupted") {
+  let before = null;
+  let statusQueryFailed = false;
+  try {
+    before = await client.call(
+      "nodeTools",
+      { nodeId: videoNodeId, name: "node:getGenerationStatus", args: {} },
+      canvasTarget,
+    );
+  } catch (error) {
+    statusQueryFailed = true;
+    console.warn(`${shotId}: 无法确认画布现有任务状态：${error.message}`);
+  }
+  const beforeState = String(before?.task?.state || before?.status || "").toLowerCase();
+  const submissionDecision = generationSubmissionDecision(before, { queryFailed: statusQueryFailed });
+  const priorSucceeded = ["succeeded", "success", "completed", "complete"].includes(beforeState);
+  // --force 只允许覆盖“旧任务已成功且本地成片仍在”的明确状态；状态未知或查询失败一律不提交。
+  const forceOverridesSucceeded = force && priorSucceeded && fs.existsSync(outputAbs);
+  if (submissionDecision.action !== "submit" && !forceOverridesSucceeded) {
+    const outputMissing = priorSucceeded && !fs.existsSync(outputAbs);
+    record.status = outputMissing
+      ? "recovery_pending"
+      : submissionDecision.action === "wait"
+        ? "generating"
+        : "blocked";
+    record.reason_code = outputMissing
+      ? "remote_succeeded_output_missing"
+      : submissionDecision.action === "wait"
+        ? "generation_in_flight"
+        : "generation_state_unknown";
+    record.error = outputMissing
+      ? "画布节点显示已成功，但本地没有视频；先运行 reconcile_generations.mjs --recover，不能重提。"
+      : `${submissionDecision.reason}；为避免重复生成，本次不重新提交。请先在 Toonflow 对账并恢复结果。`;
+    console.warn(`${shotId}: ${record.error}`);
+    results.push(record);
+    taskMap.set(shotId, record);
+    continue;
+  }
+  if (submissionDecision.cancelFirst) {
     console.warn(`${shotId}: 检测到上次任务状态 interrupted，先放弃旧任务再重生成。`);
     await client.call(
       "nodeTools",
@@ -3476,27 +3593,125 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     );
   }
 
+  let journalEntry = null;
+  try {
+    journalEntry = beginGeneration(project, {
+      shotId,
+      stage: "video",
+      nodeId: videoNodeId,
+      provider: model.providerId,
+      modelId: model.modelId,
+      mode,
+      prompt,
+      request: {
+        prompt_sha256: crypto.createHash("sha256").update(prompt, "utf8").digest("hex"),
+        clip_fingerprint,
+        model: `${model.providerId}/${model.modelId}`,
+        resolution: picked.resolution,
+        duration: picked.duration,
+      },
+      maxAttempts: maxAttemptsOf(config),
+    });
+  } catch (error) {
+    record.status = "blocked";
+    record.reason_code = error.code === 4 ? "retry_budget_exhausted" : "generation_reconcile_required";
+    record.error = error.message;
+    console.error(`${shotId}: ${error.message}`);
+    results.push(record);
+    taskMap.set(shotId, record);
+    continue;
+  }
+  record.attempt_no = journalEntry.attempt_no;
+  record.journal_id = journalEntry.journal_id;
+  record.idempotency_key = journalEntry.idempotency_key;
+
+  if (repairAuthorizationId) {
+    try {
+      consumeGenerationAuthorization(project, {
+        authorizationId: repairAuthorizationId,
+        by: repairExecutor,
+        provider: "toonflow",
+        nodeId: videoNodeId,
+      });
+    } catch (error) {
+      updateGeneration(project, journalEntry.journal_id, {
+        status: "confirmed_absent",
+        reason_code: "authorization_consume_failed",
+        error: error.message,
+        note: "授权消费失败，未调用生成接口",
+      });
+      record.status = "blocked";
+      record.reason_code = "authorization_consume_failed";
+      record.error = error.message;
+      console.error(`${shotId}: ${error.message}`);
+      results.push(record);
+      taskMap.set(shotId, record);
+      continue;
+    }
+  }
+
   console.log(`${shotId}: 发起生成（第 ${record.attempt_no} 次）…`);
-  await client.call(
-    "nodeTools",
-    { nodeId: videoNodeId, name: "node:generateVideo", args: {} },
-    canvasTarget,
-  );
+  let submitResponse = null;
+  try {
+    submitResponse = await client.call(
+      "nodeTools",
+      { nodeId: videoNodeId, name: "node:generateVideo", args: {} },
+      canvasTarget,
+    );
+  } catch (error) {
+    markSubmissionUnknown(project, journalEntry.journal_id, error);
+    record.status = "unknown";
+    record.reason_code = "submit_unknown";
+    record.error = `提交未得到明确回执：${error.message}；已记 unknown，先对账，不要重提。`;
+    console.error(`${shotId}: ${record.error}`);
+    results.push(record);
+    taskMap.set(shotId, record);
+    continue;
+  }
+  const submittedTaskId =
+    submitResponse?.task?.taskId ||
+    submitResponse?.task?.id ||
+    submitResponse?.taskId ||
+    submitResponse?.task_id ||
+    null;
+  markSubmissionAccepted(project, journalEntry.journal_id, {
+    providerTaskId: submittedTaskId,
+    status: "accepted",
+    note: "node:generateVideo 已返回",
+  });
+  if (repairAuthorizationId && submittedTaskId) {
+    acknowledgeGenerationAuthorization(project, {
+      authorizationId: repairAuthorizationId,
+      providerTaskId: submittedTaskId,
+    });
+  }
   record.status = "generating";
 
   const deadline = Date.now() + timeoutSec * 1000;
   let final = null;
+  let lastJournalState = null;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, pollMs));
     const status = await client
       .call("nodeTools", { nodeId: videoNodeId, name: "node:getGenerationStatus", args: {} }, canvasTarget)
       .catch(() => null);
     if (!status) continue;
-    if (status.status === "succeeded") {
+    const state = String(status?.task?.state || status.status || "").toLowerCase();
+    if (["running", "processing", "generating"].includes(state) && lastJournalState !== "running") {
+      updateGeneration(project, journalEntry.journal_id, { status: "running", note: "轮询到 running" });
+      lastJournalState = "running";
+    }
+    if (status.status === "succeeded" || state === "succeeded" || state === "completed") {
       final = status;
       break;
     }
-    if (status.status === "failed") {
+    if (status.status === "failed" || state === "failed") {
+      updateGeneration(project, journalEntry.journal_id, {
+        status: "failed",
+        error: status.error || "生成失败",
+        provider_task_id: status?.task?.taskId || journalEntry.provider_task_id || null,
+        note: "远端明确失败",
+      });
       record.status = "failed";
       record.error = status.error || "生成失败";
       break;
@@ -3506,9 +3721,11 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   if (final) {
     const url = final.outputs?.video?.value?.url;
     let sourceAbs = null;
-    if (url && fs.existsSync(path.resolve(workspace, url))) {
-      sourceAbs = path.resolve(workspace, url);
-    } else {
+    if (url) {
+      const candidate = path.resolve(workspace, url);
+      if (candidate.startsWith(`${workspace}${path.sep}`) && fs.existsSync(candidate)) sourceAbs = candidate;
+    }
+    if (!sourceAbs) {
       const dir = path.join(workspace, "assets", videoNodeId);
       const candidate = fs.existsSync(dir)
         ? fs.readdirSync(dir).filter((name) => name.endsWith(".mp4")).sort().at(-1)
@@ -3528,6 +3745,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
           mode,
           attempt: record.attempt_no,
           gen_duration: picked.duration,
+          journal_id: journalEntry.journal_id,
         },
       });
       record.takes = [...(record.takes || []), take];
@@ -3537,16 +3755,46 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       record.clip_fingerprint = clip_fingerprint;
       delete record.clip_stale;
       delete record.clip_stale_reason;
+      updateGeneration(project, journalEntry.journal_id, {
+        status: "succeeded",
+        provider_task_id: final?.task?.taskId || journalEntry.provider_task_id || null,
+        output_file: outputRel,
+        output_sha256: record.clip_sha256,
+        note: "视频已归档到 clips 与 takes",
+      });
+      record.task_id = final.task?.taskId || null;
+      if (repairAuthorizationId && final.task?.taskId) {
+        acknowledgeGenerationAuthorization(project, {
+          authorizationId: repairAuthorizationId,
+          providerTaskId: final.task.taskId,
+        });
+      }
+      record.status = "success";
+      record.output_file = outputRel;
+      record.cost_note = model.supportsPrice
+        ? "供应商支持价格查询，实际扣费以 Toonflow 账单为准"
+        : "供应商未提供价格接口，实际扣费以账单为准";
+    } else {
+      updateGeneration(project, journalEntry.journal_id, {
+        status: "recovery_pending",
+        provider_task_id: final?.task?.taskId || journalEntry.provider_task_id || null,
+        reason_code: "remote_succeeded_output_missing",
+        error: "远端已成功，但本地找不到视频；禁止重提，先对账/恢复。",
+        note: "远端成功但输出缺失",
+      });
+      record.status = "recovery_pending";
+      record.error = "远端已成功但未找到视频文件；运行 reconcile_generations.mjs --recover。";
     }
-    record.task_id = final.task?.taskId || null;
-    record.status = fs.existsSync(outputAbs) ? "success" : "failed";
-    record.output_file = fs.existsSync(outputAbs) ? outputRel : null;
-    record.cost_note = model.supportsPrice
-      ? "供应商支持价格查询，实际扣费以 Toonflow 账单为准"
-      : "供应商未提供价格接口，实际扣费以账单为准";
   } else if (record.status !== "failed") {
-    record.status = "timeout";
-    record.error = `等待 ${timeoutSec}s 未完成；任务未取消，可稍后重跑查询`;
+    updateGeneration(project, journalEntry.journal_id, {
+      status: "unknown",
+      reason_code: "poll_timeout",
+      error: `等待 ${timeoutSec}s 未确认终态`,
+      note: "超时未确认；禁止自动重提，先对账",
+    });
+    record.status = "unknown";
+    record.reason_code = "poll_timeout";
+    record.error = `等待 ${timeoutSec}s 未确认终态；已记 unknown，先运行 reconcile_generations.mjs。`;
   }
 
   console.log(`${shotId}: ${record.status}${record.output_file ? ` → ${record.output_file}` : ""}`);

@@ -707,6 +707,7 @@ const project = {
     used: 0,
     max_assets_per_run: 1,
     max_shots_per_run: 1,
+    max_generation_attempts: 3,
     note: paidAllowed
       ? amountLimit === null
         ? "用户已授权付费生成；未声明金额上限，脚本不做金额控制（无统一价格接口）"

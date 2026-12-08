@@ -88,6 +88,13 @@ node .codex/skills/ai-film-studio-canvas/scripts/plan_continuity.mjs --project "
 
 不能查的是语义：`end_state` 与下一镜 `start_state` 是否真能接上、动作速度是否合理、表演是否自然。这些必须靠读剧本和看画面，不要因为退出码 0 就认为衔接已通过。
 
+语义连续性由 Quality Engine 补一道只读审核：
+
+- `review_batch.mjs --project "<项目>"` 为每镜建立受限 packet，`neighbors` 带前后镜的 `start_state / action / end_state / camera_move`。
+- `review_batch.mjs --project "<项目>" --run` 逐镜调用只读 Codex，问题分类重点看 `continuity / scene / action / camera`。
+- Codex 只输出证据、根因和修复建议；critical/high 进入 `repair_queue.mjs`，人工批准后才可申请二次生成。
+- SSIM 和接缝检查仍是确定性证据，不能用画面相似度替代动作方向、视线、道具状态和剧情因果判断。
+
 退出码 2 时先改分镜或补过渡镜，不要进生成阶段试探。尾帧接力由 `link.anchor=tail-frame` 触发，`action-continuous` 与 `action-gap` 都可以声明；`action-continuous` 是其中最强的一类约束，要求动作无缝连续。
 
 ### 生成时的余量
@@ -123,6 +130,21 @@ SSIM 只是辅助证据。快速运动、景深变化、调色和压缩都会拉
 
 确认当前接缝可接受时，写回具体依据：`audit_seams.mjs --mark "S001->S002=pass" --note "已看 tail/head，动作方向、手持道具与落幅一致"`。报告绑定分镜、时间线和两侧片段摘要，任一变化后必须重新审计；Ref2VA 不做强首帧 SSIM，但连续性也要人工标记。按集路径用 `--timeline 06_edit/timeline-E01.json --out 07_delivery/episodes/E01/seams`，只检查本集镜头。
 
+### 跨镜语义连续性九项
+
+SSIM 只能证明两帧相似，不能证明表演接得上。每个接缝和每个修复后的镜头，按下面九项逐条写结论；任一项没有证据，不能只凭“看起来还行”通过。
+
+| 维度 | 必答问题 | 证据 |
+| --- | --- | --- |
+| 人物身份 | 脸、发型、体型、年龄感是否同一人 | 角色参考图 + 本镜首/中/落帧 |
+| 服装造型 | 版本、颜色、领口、袖长、配饰是否同一版 | `C01_LOOKxx` 与画面 |
+| 画面位置 | 人物在画左/画中/画右是否连续 | 上一镜落帧 + 本镜起帧 |
+| 姿态与动作阶段 | 动作做到哪一步，下一镜是否从同一步继续 | `end_state` / `start_state` 与切点帧 |
+| 手持道具 | 在哪只手、朝向、遮挡关系是否连续 | 道具台账 + 切点帧 |
+| 摄影机运动 | 推/拉/摇/移方向与速度是否接得上 | 运镜声明 + 实际片段 |
+| 场景空间 | 门窗、家具、光源方位是否同一空间 | 场景角度图 + 背景 |
+| 光照与天气 | 光向、色温、雨雪、时间是否连续 | 画面与场景台账 |
+| 剧情因果 | 上一镜结束状态是否自然导致本镜开始 | 分镜动作与台词 |
 ## 常见穿帮
 
 - 左右手互换、手指数量异常、饰品跳到另一侧。

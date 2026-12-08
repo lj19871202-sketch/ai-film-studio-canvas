@@ -17,6 +17,7 @@ import { rightsGateProblems } from "./rights-gate.mjs";
 import { canvasSelectionProblems } from "./canvas-registry.mjs";
 import { readMediaReviews } from "./media-review.mjs";
 import { activeJobConflict, isProcessAlive, listJobs } from "./job.mjs";
+import { generationProblems } from "./generation-journal.mjs";
 
 export const WORKFLOW_VERSION = 1;
 export const WORKFLOW_STAGES = [
@@ -403,22 +404,23 @@ export function stageProblems(project, id, { approval = false, approving = false
   }
   if (id === "videos") {
     if (route === "C") return shots.filter((shot) => !clipFile(project, shot.shot_id)).map((shot) => `${shot.shot_id}：缺少用户实拍片段。`);
+    const journalProblems = generationProblems(project, { stage: "video" });
     if (route === "B") {
-      return deliveryUnits(project).flatMap((unit) => {
+      return [...journalProblems, ...deliveryUnits(project).flatMap((unit) => {
         const timeline = readJson(file(project, unit.timeline));
         return timeline ? sampleGateProblems(project, timeline, unit.timeline).map((problem) => `${unit.id}：${problem}`) : [`${unit.id}：路线 B 缺少时间线与样张验收，不能进入正式渲染。`];
-      });
+      })];
     }
     const tasks = readJson(file(project, "06_video/video-tasks.json"))?.tasks || [];
     const rows = new Map(tasks.map((task) => [String(task.shot_id), task]));
-    return shots.flatMap((shot) => {
+    return [...journalProblems, ...shots.flatMap((shot) => {
       const task = rows.get(String(shot.shot_id));
       const output = task?.output_file || `06_video/clips/${shot.shot_id}.mp4`;
       if (!task) return [`${shot.shot_id}：未进入本阶段视频任务台账。`];
       if (task.status !== "success" || task.clip_stale || !fs.existsSync(file(project, output))) return [`${shot.shot_id}：视频任务未成功或输入已过期。`];
       if (task.clip_sha256 && hashFile(project, output) !== task.clip_sha256) return [`${shot.shot_id}：视频片段内容与任务台账不一致。`];
       return [];
-    });
+    })];
   }
   if (id === "render") {
     return deliveryUnits(project).flatMap((unit) => {

@@ -16,6 +16,8 @@ import { loadTimeline } from "./lib/timeline.mjs";
 import { isRouteB, sampleGateProblems } from "./lib/route-b-sample.mjs";
 import { writeAutoProfile } from "./lib/auto-profile.mjs";
 import { missingRouteAClips, productionGateProblems } from "./lib/production-gate.mjs";
+import { postGenerationGateProblems } from "./lib/post-generation-review.mjs";
+import { qualityGateProblems } from "./lib/quality-gate.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -73,6 +75,10 @@ if (isFeatureTimeline) {
     }
   }
   for (const item of gate.warnings) console.warn(`提示：${item}`);
+  // 修复生成的新 take 必须先完成局部复审和人工验收，且验收绑定当前视频哈希。
+  gate.problems.push(...postGenerationGateProblems(project));
+  // 所有镜头的语义复审闸门由 project.json 的 quality_engine.gate 控制。
+  gate.problems.push(...qualityGateProblems(project, gate.shots));
   if (gate.problems.length) {
     console.error(`正式生产闸门未通过，不能渲染：\n${gate.problems.map((item) => `- ${item}`).join("\n")}`);
     process.exit(2);

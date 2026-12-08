@@ -17,6 +17,8 @@
 
 任何会改变像素、声音、时长或费用的字段变化，都创建新候选，不覆盖旧请求。临时下载 URL 不参与指纹，真实素材摘要要参与。
 
+当前 Toonflow 视频提交已把这些字段落到 `00_producer/generation-journal.json`：每条记录保存 `journal_id`、`shot_id`、`node_id`、`prompt_sha256`、`request_fingerprint`、`idempotency_key`、`provider_task_id`、`attempt_no`、`output_file` 和 `output_sha256`。`toonflow_bridge.mjs` 在调用 `node:generateVideo` 之前先写 `submitting`；拿到回执才写 `accepted`；超时或断开只写 `unknown`。不能用“本地没有视频”推断任务不存在。
+
 ## 状态机
 
 ```
@@ -28,16 +30,26 @@ planned → previewed → confirmed → submitted → processing
 
 ```
 cancel_requested → cancelled
-unknown → recovered | failed
+unknown → reconciling → recovered | confirmed_absent | failed
 ```
 
 规则：
 
 - `confirmed` 只对完整请求指纹有效；请求变化后回到 `previewed`。
 - 超时、断网或客户端退出只产生 `unknown`，不能直接重提。
+- 每次提交前先查 `node:getGenerationStatus`；查询异常、返回空值或状态无法识别时按 `unknown` 处理，fail-closed，不得当成“没有任务”继续提交。
 - 先按任务 ID、幂等键或服务商任务历史恢复；确认不存在后才允许新提交。
 - `completed` 只代表拿到输出；只有 `accepted` 才解锁依赖段。
 - 已取消任务后来返回结果，保留为未验收候选，不自动进入正式状态。
+
+对账命令：
+
+```powershell
+node scripts/reconcile_generations.mjs --project "<项目>" --json
+node scripts/reconcile_generations.mjs --project "<项目>" --recover
+```
+
+对账只查询 `node:getGenerationStatus`，不调用生成接口、不取消任务、不自动重试。`recovery_pending` 表示远端已成功但本地找不到视频，必须继续找回，不能重提。`confirmed_absent` 才表示可以重新提交。
 
 ## 失败分类与恢复
 
@@ -86,10 +98,20 @@ Toonflow 路线已落地：`toonflow_bridge.mjs` 每次成功先归档 `06_video
 
 每次重试只改一个变量。达到一半预算仍无进展，就切换模式、拆分镜头、降低复杂度或换方案，不得无限重抽。同一候选连续 2–3 次同类失败，视为系统性问题，不再换种子。
 
+Toonflow 视频已执行硬限制：`00_producer/project.json` 的 `budget.max_generation_attempts` 默认 3，按 `shot_id` 统计，不按提示词指纹统计，改提示词不能绕过。`unknown / submitting / reconciling` 不消耗次数，但会阻断重提；明确 `failed / cancelled` 才计数。达到上限后只能由人批准一次额外重试：
+
+```powershell
+node scripts/toonflow_bridge.mjs --project "<项目>" --shots S001 --allow-paid `
+  --approve-retry S001 --approve-retry-by producer --approve-retry-note "已定位根因，只改动作方向"
+```
+
+批准是一次性的，消费后自动失效；其他镜头不受影响。
+
 ## 并发与断点
 
 - 只并发没有状态依赖的节点；每个节点记录依赖任务和解锁条件。
 - 同一节点同一指纹只允许一个有效租约，防止两个 Agent 重复付费。
+- 项目级执行锁在 `00_producer/locks/workflow.lock`，前台、后台、恢复和审批入口共用；PID 已退出的锁才会被回收，活进程的锁绝不抢占。
 - 检查点至少保存：最近已验收段、未决任务、费用余额、候选谱系、人工修改后的失效范围。
 - 恢复时先刷新运行状态和项目文件，再继续；不得凭旧对话记忆假设任务仍在运行。
 - 自动重试受 `max_retries`、预算、授权、重复失败模式和时间窗共同限制。

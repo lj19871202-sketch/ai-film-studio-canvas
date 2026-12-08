@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -11,7 +12,95 @@ export function jobsDir(project) {
 
 export function newBatchId(stage) {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
-  return `${String(stage || "job").toUpperCase()}-${stamp}`;
+  // 秒级时间戳不足以区分同一秒启动的两个批次；加随机后缀，避免台账互相覆盖。
+  return `${String(stage || "job").toUpperCase()}-${stamp}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
+export function projectLockFile(project) {
+  return path.join(path.resolve(project), "00_producer/locks/workflow.lock");
+}
+
+export function readProjectLock(project) {
+  return readJson(projectLockFile(project));
+}
+
+function writeLock(file, payload) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const fd = fs.openSync(file, "wx");
+  try {
+    fs.writeFileSync(fd, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * 同一项目只允许一个生成/渲染流程。wx 创建是原子操作；
+ * 旧锁只在 PID 已退出时回收，活进程的锁绝不抢占。
+ */
+export function acquireProjectLock(project, {
+  stage = null,
+  batchId = null,
+  pid = process.pid,
+  token = null,
+} = {}) {
+  const file = projectLockFile(project);
+  const payload = {
+    version: 1,
+    token: token || crypto.randomUUID(),
+    pid,
+    stage,
+    batch_id: batchId,
+    created_at: new Date().toISOString(),
+    heartbeat_at: new Date().toISOString(),
+  };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      writeLock(file, payload);
+      return payload;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      const existing = readJson(file);
+      if (existing && isProcessAlive(existing.pid)) {
+        const conflict = new Error(
+          `项目已有活动锁：${existing.stage || "未知阶段"} / PID ${existing.pid}` +
+            `${existing.batch_id ? ` / 批次 ${existing.batch_id}` : ""}。` +
+            `先查看 --job-status；锁文件 ${path.relative(project, file).replaceAll("\\", "/")}。`,
+        );
+        conflict.code = 2;
+        throw conflict;
+      }
+      // PID 已退出或锁内容损坏：安全回收后重试一次。
+      fs.rmSync(file, { force: true });
+    }
+  }
+  throw Object.assign(new Error("无法获取项目锁，请检查 00_producer/locks/workflow.lock。"), { code: 2 });
+}
+
+export function assertProjectLock(project, token) {
+  const existing = readProjectLock(project);
+  if (!existing || !token || existing.token !== token) {
+    throw Object.assign(
+      new Error("项目锁已失效或被其他流程替换；为避免并发生成，本次执行已停止。"),
+      { code: 2 },
+    );
+  }
+  return existing;
+}
+
+export function touchProjectLock(project, token) {
+  const existing = readProjectLock(project);
+  if (!existing || existing.token !== token) return null;
+  const next = { ...existing, heartbeat_at: new Date().toISOString() };
+  fs.writeFileSync(projectLockFile(project), `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  return next;
+}
+
+export function releaseProjectLock(project, token) {
+  const existing = readProjectLock(project);
+  if (!existing || (token && existing.token !== token)) return false;
+  fs.rmSync(projectLockFile(project), { force: true });
+  return true;
 }
 
 export function jobFile(project, id) {

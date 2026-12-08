@@ -16,6 +16,7 @@ import {
   uiApprovalProblems,
 } from "./lib/ui-generation.mjs";
 import {
+  acquireProjectLock,
   createJob,
   guardActiveJob,
   isProcessAlive,
@@ -24,6 +25,7 @@ import {
   loadJob,
   newBatchId,
   readSummary,
+  releaseProjectLock,
   scanUnfinished,
   updateJob,
   writeSummary,
@@ -251,6 +253,24 @@ if (args.check) {
   console.log(JSON.stringify({ project, canvas_selection_problems: canvasSelectionProblems(project), canvas_credential_problems: canvasCredentialProblems(project), ...workflow.inspect() }, null, 2));
   process.exit(0);
 }
+
+// 同一项目同一时刻只允许一个执行入口。--detach / --job-resume 的父进程
+// 只负责启动子进程，由子进程拿锁；前台、--approve 和 --run-job 都在这里拿。
+let projectLockToken = null;
+try {
+  const lock = acquireProjectLock(project, {
+    stage: activeJob?.stage || planned[0] || "workflow",
+    batchId: activeJob?.batch_id || null,
+  });
+  projectLockToken = lock.token;
+  process.on("exit", () => {
+    try { releaseProjectLock(project, projectLockToken); } catch { /* 退出阶段不再抛错 */ }
+  });
+} catch (error) {
+  console.error(error.message);
+  process.exit(error.code || 2);
+}
+
 if (args.approve) {
   try {
     const id = String(args.approve);

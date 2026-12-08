@@ -974,6 +974,7 @@ const tasks = shots.map((shot, index) => {
     usable_out: exists ? Number(shot.duration || 0) : null,
     actual_cost: null,
     review_result: null,
+    repair_authorization_id: null,
     notes: shot.notes || "",
   };
 });
@@ -994,6 +995,7 @@ for (const task of tasks) {
   task.selected_take = old.selected_take ?? task.selected_take;
   task.actual_cost = old.actual_cost ?? task.actual_cost;
   task.review_result = old.review_result ?? task.review_result;
+  task.repair_authorization_id = old.repair_authorization_id ?? task.repair_authorization_id;
   // 失败原因属于下一次诊断的证据，重排台账时不能丢。
   if (!task.error && old.error) task.error = old.error;
   // 重跑时不带 --provider / --model 不应该清掉上次记录的真实模型。
