@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.16.4-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.16.5-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-68%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -20,7 +20,7 @@
 
 `ai-film-studio-canvas` 是一个可迁移的 Codex 技能，用于把一句话需求、剧本或小说，推进到可播放的 AI 短片/短剧成片。
 
-它保留完整的创作、授权和验收闸门，同时把画布层抽象为可插拔的 MCP 适配器：**Toonflow 是默认主画布**，其他画布工具只要实现同一套完整 MCP 工具契约也可以替换主画布。MCP 能力不完整的工具不会被硬塞成画布，而是可登记为 Computer Use 生成源，继续由 Toonflow 串联全链路；生成源既可以是网页，也可以是独立应用窗口。
+它保留完整的创作、授权和验收闸门，同时把画布层抽象为可插拔的 MCP 适配器：**Toonflow 是默认主画布**，其他画布工具只要实现同一套完整 MCP 工具契约也可以替换主画布。MCP 能力不完整的工具不会被硬塞成画布，而是可登记为界面生成源，继续由 Toonflow 串联全链路；生成源既可以是网页，也可以是独立应用窗口。
 
 项目不把“方案”当成“成片”，也不把“文件存在”当成“阶段完成”。每个阶段都必须有当前输入摘要、执行记录和验收证据。
 
@@ -30,11 +30,11 @@
 - **13 阶段状态机**：未通过前一步不能执行下一步；人工选择、资产验收、首帧验收和内容验收分别留痕。
 - **变更自动失效**：上游文件、分镜、资产、首帧或审批对象变化，下游旧通过自动变为 `stale` 或 `blocked`。
 - **画布可选**：每次重新加载技能先选择画布，历史画布作为候选，也可以注册新画布。
-- **生成源可选**：其他画布或工具只提供部分能力时，用 `--add-source` 登记为生成源；生成源不要求 MCP，网页端或独立应用都可以；模型经渠道预检并入 `channels`，Computer Use 在对应界面提交，结果回灌 Toonflow 节点。
+- **生成源可选**：其他画布或工具只提供部分能力时，用 `--add-source` 登记为生成源；生成源不要求 MCP，网页端或独立应用都可以；模型经渠道预检并入 `channels`，网页优先用 Codex 内置浏览器提交，独立应用或不兼容网页用 Computer Use，结果回灌 Toonflow 节点。
 - **模型提示词规范**：按完整 `provider/modelId` 精确匹配提示词模板、参考标签、语言和长度上限；支持 `prompt_language=en|bilingual` 的中英对照，缺英文块在分镜阶段阻断。
 - **同品牌结构继承**：新型号没有精确条目时，先按同品牌、同媒体、同线路继承已登记的专用渲染器，并标记为 `family-inferred`/`provisional`；`verified` 严格策略仍阻断。
 - **缺渲染器不静默通用**：视频线路已登记但没有专用 renderer 时，渠道停在 `partial`，模型表显示“需确认（通用模板）”；用户显式接受后才可选，`verified` 策略直接阻断。
-- **模型盘点先问外部源**：`channels` 预检先列出画布内置模型，再明确询问是否还有网页端或独立应用模型；有则用 Computer Use 只观察模型选择器并截图留痕，用户确认型号后才并入同一份渠道清单，不绕过渠道闸门。
+- **模型盘点先问外部源**：`channels` 预检先列出画布内置模型，再明确询问是否还有网页端或独立应用模型；网页优先用 Codex 内置浏览器观察模型选择器并截图留痕，不兼容时回退 Computer Use；用户确认型号后才并入同一份渠道清单，不绕过渠道闸门。
 - **减少往返**：共享 MCP 会话、差量同步、工作区路径引用，不通过 Base64 搬运媒体。
 - **生成任务可对账**：视频提交写入 `generation-journal.json`，保存幂等键、提示词哈希和供应商任务 ID；超时只进 `unknown`，先对账再决定是否重提。
 - **重试有硬上限**：每个镜头默认最多 3 次，按镜头统计，改提示词不能绕过；超过上限必须人工批准一次额外重试。
@@ -375,12 +375,12 @@ node:setText / node:getConfig / node:setConfig / node:setPrompt
 | 主画布 | 必须通过完整 MCP 契约检查 | `canvas_registry.mjs --add --codex-server <服务名>` |
 | 生成源 | 不需要 MCP | 网页给 `--web-url`，独立应用给 `--app-id`；有 MCP 才额外写 `--codex-server` |
 
-主画布负责 13 阶段的节点、状态和验收留痕；生成源只负责按计划提交生成并把结果回灌主画布。生成源没有 MCP 不影响登记、选择和 Computer Use 提交。
+主画布负责 13 阶段的节点、状态和验收留痕；生成源只负责按计划提交生成并把结果回灌主画布。生成源没有 MCP 不影响登记、选择和界面提交。
 
 有些 MCP 只提供模型清单、草稿准备和任务查询，没有完整节点画布能力；也可能有工具完全没有 MCP，只有网页或独立应用界面。这类工具不能绑定为主画布，但有两种正确用法：
 
 1. 只作为模型/草稿源；
-2. 有网页端或独立应用生成界面时，登记为 Computer Use 生成源，仍由 Toonflow 承载画布；生成源不要求 MCP。
+2. 有网页端或独立应用生成界面时，登记为界面生成源，仍由 Toonflow 承载画布；生成源不要求 MCP。
 
 登记为生成源：
 
@@ -394,7 +394,7 @@ node $s/canvas_registry.mjs --apply --project $p
 ```
 
 上面的命令不需要 MCP。只有该生成源同时提供可用的 MCP 模型/任务工具时，才额外加
-`--codex-server <服务名>`；它只用于增强模型与任务探测，不改变 Computer Use 提交方式。
+`--codex-server <服务名>`；它只用于增强模型与任务探测，不改变界面提交方式。
 
 独立应用生成源用 `--app-id` 代替 `--web-url`，同样不需要 MCP，可加窗口标题和自动启动：
 
@@ -421,7 +421,7 @@ node $s/model_source.mjs --project $p --status <任务ID>
 
 如果候选里只有 `draft`、`catalog` 或 `limited`，不要把它选成主画布。继续选择 Toonflow 或另一个完整画布，再把该 MCP 登记为生成源/模型源。这样不会绕过 13 阶段闸门，也不会产生“第二张工作画布”。
 
-## MCP 不能提交生成时：Computer Use
+## MCP 不能提交生成时：界面提交
 
 有些画布 MCP 能建节点、配提示词、读状态，但没有 `node:generateImage` / `node:generateVideo`。把项目设为 `canvas.generation_submit: "computer-use"`，工作流会只配置节点并停在 `awaiting_ui`，不提交、不计费：
 
@@ -434,7 +434,7 @@ node $s/ui_generation.mjs --project $p --reconcile --stage assets
 node $s/canvas_workflow.mjs --project $p --stage assets --detach
 ```
 
-Computer Use 只点击计划内节点的生成按钮；提示词、模型和比例不得在网页端或应用窗口临时改写。每阶段复用同一标签页/窗口与持久会话；掉线后先用 `ui_generation.mjs --status` 检查授权和任务状态，再续接原计划，不重建链接或重复提交未知状态任务。计划里的 `prompt` 是提交版，`prompt_reference` 是对照版；双语任务缺对照版会直接阻断，不能只带一版进界面。外部生成源确认到 MiniMax H3 时，探测记录用 `--prompt-profile minimax-h3-fl2va` 或 `minimax-h3-ref2va` 声明渲染器，且必须与用户确认的真实路线一致。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。外部生成源的结果先放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再复制到计划路径并调用 `node:setImage` / `node:setVideo` 回灌画布节点。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。
+网页外部生成源优先用 Codex 内置浏览器复用现有标签页，通过语义/DOM 控件操作，不按截图坐标猜测；内置浏览器不可用、登录态缺失、页面控件不兼容或无法保存项目内截图证据时，才回退外部浏览器 Computer Use。独立应用始终用 Computer Use。内置浏览器与 Edge/Chrome 等系统浏览器的登录态相互独立，迁移到新环境后需在所选浏览器中分别登录。每阶段复用同一标签页/窗口与持久会话；掉线后先用 `ui_generation.mjs --status` 检查授权和任务状态，再续接原计划，不重建链接或重复提交未知状态任务。提示词、模型和比例不得在网页端或应用窗口临时改写。计划里的 `prompt` 是提交版，`prompt_reference` 是对照版；双语任务缺对照版会直接阻断，不能只带一版进界面。外部生成源确认到 MiniMax H3 时，探测记录用 `--prompt-profile minimax-h3-fl2va` 或 `minimax-h3-ref2va` 声明渲染器，且必须与用户确认的真实路线一致。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。外部生成源的结果先放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再复制到计划路径并调用 `node:setImage` / `node:setVideo` 回灌画布节点。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。
 
 `plan_channels.mjs` 只能列出画布 MCP 返回的模型。确认路线和模型之前，必须先问用户：**除画布内置模型外，是否还有网页端或独立应用里的可用模型？**
 
@@ -443,7 +443,7 @@ Computer Use 只点击计划内节点的生成按钮；提示词、模型和比�
 
 外部模型与内置模型对用户是同一份候选清单，区别只在提交方式：内置模型通常走 `mcp`，外部模型走 `computer-use`。先问再做盘点，是为了避免网页端独有模型被误判为“不存在”，导致路线、渲染器、参考上限和首尾帧策略全部按错误模型确定。
 
-网页目标先在 `00_producer/project.json` 写 `canvas.web_url`（画布网页端，不是 MCP API）；启用外部生成源时优先写 `generation_source.web_url` / `generation_source.model_probe_urls`。独立应用写 `ui_target: "app"` 和 `app.id`，可加 `app.window_title`，不需要网页地址。链接不得带 token、API key 或用户名密码。`--plan` 会先输出实际目标，供用户打开或由 Computer Use 导航。
+网页目标先在 `00_producer/project.json` 写 `canvas.web_url`（画布网页端，不是 MCP API）；启用外部生成源时优先写 `generation_source.web_url` / `generation_source.model_probe_urls`。独立应用写 `ui_target: "app"` 和 `app.id`，可加 `app.window_title`，不需要网页地址。链接不得带 token、API key 或用户名密码。`--plan` 会先输出实际目标，供用户打开或由界面工具导航。
 
 ```powershell
 node $s/cu_model_probe.mjs --project $p --plan --media video
@@ -524,7 +524,7 @@ Get-ChildItem scripts\tests -Filter *.test.mjs | ForEach-Object {
 }
 ```
 
-当前版本离线测试共 68 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型绑定与重建、模型源、Computer Use 界面提交与模型探测、生成源模型并入渠道、渠道与风格闸门、模型提示词规范、分镜审计、资产/首帧就绪、生成任务对账与重试预算、批量审核上下文、审核报告/修复队列/修复暂存/二次生成授权、质量闸门、视频与渲染、内容验收、部署与画布会话等。
+当前版本离线测试共 68 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型绑定与重建、模型源、网页/应用界面提交与模型探测、生成源模型并入渠道、渠道与风格闸门、模型提示词规范、分镜审计、资产/首帧就绪、生成任务对账与重试预算、批量审核上下文、审核报告/修复队列/修复暂存/二次生成授权、质量闸门、视频与渲染、内容验收、部署与画布会话等。
 
 ## 可迁移部署
 

@@ -509,7 +509,7 @@ try {
   assert.deepEqual(
     uiApprovalProblems(refreshProject, stablePlan),
     [],
-    "Computer Use 断线后可沿用同一计划授权续做",
+    "界面提交断线后可沿用同一计划授权续做",
   );
 
   const refreshLedger = JSON.parse(fs.readFileSync(refreshLedgerFile, "utf8"));

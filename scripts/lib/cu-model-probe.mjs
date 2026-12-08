@@ -173,12 +173,12 @@ export function probeLinksOf(project, media = "both") {
   const sourceIsApp = source.enabled && source.uiTarget === "app";
   if (sourceIsApp && !source.app?.id) {
     problems.push(
-      `生成源 ${source.label || source.id} 缺少 app.id；Computer Use 无法定位独立应用窗口。`,
+      `生成源 ${source.label || source.id} 缺少 app.id；界面工具无法定位独立应用窗口。`,
     );
   }
   if (source.enabled && !sourceIsApp && !sourceWebUrl && !sourceWeb.problems.length) {
     problems.push(
-      `生成源 ${source.label || source.id} 缺少 web_url；Computer Use 无法打开模型网页端。`,
+      `生成源 ${source.label || source.id} 缺少 web_url；界面工具无法打开模型网页端。`,
     );
   }
   if (sourceWebUrl && source.mcp?.url && sameEndpoint(sourceWebUrl, source.mcp.url)) {

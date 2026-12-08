@@ -137,7 +137,7 @@ function planChanged(previous, plan) {
 }
 
 export function uiPlanProblems(plan) {
-  if (!plan || !Array.isArray(plan.tasks)) return ["缺少 Computer Use 生成计划；先运行 ui_generation.mjs --plan。"];
+  if (!plan || !Array.isArray(plan.tasks)) return ["缺少界面生成计划；先运行 ui_generation.mjs --plan。"];
   const problems = [];
   const pending = plan.tasks.filter((task) => !["succeeded", "reconciled"].includes(task.status));
   if (pending.length) problems.push(`还有 ${pending.length} 个节点未完成界面提交/回填：${pending.map((task) => task.label || task.id).join("、")}`);
@@ -161,15 +161,15 @@ export function uiPlanProblems(plan) {
 export function uiApprovalProblems(project, plan) {
   const approval = readJson(uiApprovalFile(project), null);
   if (!approval) {
-    return ["缺少本轮 Computer Use 付费授权：先运行 ui_generation.mjs --begin --allow-paid --from-user --budget-note \"<额度说明>\"。"];
+    return ["缺少本轮界面付费授权：先运行 ui_generation.mjs --begin --allow-paid --from-user --budget-note \"<额度说明>\"。"];
   }
   const problems = [];
   if (approval.approved !== true || approval.source !== "user-confirmed") {
-    problems.push("Computer Use 授权记录不是用户确认来源。");
+    problems.push("界面授权记录不是用户确认来源。");
   }
-  if (!String(approval.budget_note || "").trim()) problems.push("Computer Use 授权记录缺少预算说明。");
+  if (!String(approval.budget_note || "").trim()) problems.push("界面授权记录缺少预算说明。");
   if (approval.plan_sha256 !== planDigest(plan)) {
-    problems.push("Computer Use 授权与当前计划不一致（计划已变化），必须重新确认。");
+    problems.push("界面授权与当前计划不一致（计划已变化），必须重新确认。");
   }
   return problems;
 }
@@ -318,25 +318,25 @@ export async function buildUiPlan({ project, stage, skillDir }) {
   const source = generationSourceOf(project);
   if (!usesComputerUseGeneration(project)) {
     throw new Error(
-      `当前画布 generation_submit=${canvas.generationSubmit}，不需要 Computer Use 提交。` +
+      `当前画布 generation_submit=${canvas.generationSubmit}，不需要界面提交。` +
         "只有画布 MCP 不能提交生成，或配置了网页端生成源时才运行本命令。",
     );
   }
   if (canvas.uiTarget === "app" && !canvas.app?.id) {
     throw new Error(
-      `画布 ${canvas.provider} 标记为独立应用目标，但缺少 app.id；Computer Use 无法定位窗口。` +
+      `画布 ${canvas.provider} 标记为独立应用目标，但缺少 app.id；界面工具无法定位窗口。` +
         "先在 project.json 的 canvas 补 app.id，或重新用 --app-id 登记画布。",
     );
   }
   if (source.enabled && source.uiTarget === "app" && !source.app?.id) {
     throw new Error(
-      `生成源 ${source.label || source.id} 缺少应用目标；Computer Use 无法定位窗口。` +
+      `生成源 ${source.label || source.id} 缺少应用目标；界面工具无法定位窗口。` +
         "先在 project.json 的 generation_source 补 app.id，或重新用 --app-id 登记。",
     );
   }
   if (source.enabled && source.uiTarget !== "app" && !source.webUrl) {
     throw new Error(
-      `生成源 ${source.label || source.id} 缺少 web_url；Computer Use 无法打开模型网页端。` +
+      `生成源 ${source.label || source.id} 缺少 web_url；界面工具无法打开模型网页端。` +
         "先在 project.json 的 generation_source 补 web_url，或改用 ui_target=app。",
     );
   }
@@ -484,7 +484,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
 
 export function beginUiGeneration({ project, stage, budgetNote, fromUser = false }) {
   const plan = readUiPlan(project);
-  if (!plan) throw new Error("还没有 Computer Use 生成计划；先运行 ui_generation.mjs --plan。");
+  if (!plan) throw new Error("还没有界面生成计划；先运行 ui_generation.mjs --plan。");
   if (stage && plan.stage !== stage) throw new Error(`当前计划属于 ${plan.stage}，与 --stage ${stage} 不一致。`);
   if (!fromUser) throw new Error("界面提交属于付费动作，必须由用户确认后加 --from-user。");
   const note = String(budgetNote || "").trim();
@@ -514,7 +514,7 @@ export function markUiTask({ project, id, status, note = "", evidence = "" }) {
     throw new Error(`--status ${status} 必须提供 --evidence <项目内截图>，证明本轮界面操作。`);
   }
   const plan = readUiPlan(project);
-  if (!plan) throw new Error("还没有 Computer Use 生成计划；先运行 ui_generation.mjs --plan。");
+  if (!plan) throw new Error("还没有界面生成计划；先运行 ui_generation.mjs --plan。");
   const task = (plan.tasks || []).find((item) => item.id === id || item.task_id === id || item.shot_id === id);
   if (!task) throw new Error(`计划中找不到任务 "${id}"。`);
   if (status !== "failed") {
@@ -607,14 +607,14 @@ async function mediaFor(runtime, target, workspace, entry) {
 
 export async function reconcileUiGeneration({ project, stage, skillDir }) {
   const plan = readUiPlan(project);
-  if (!plan) throw new Error("还没有 Computer Use 生成计划；先运行 ui_generation.mjs --plan。");
+  if (!plan) throw new Error("还没有界面生成计划；先运行 ui_generation.mjs --plan。");
   if (stage && plan.stage !== stage) throw new Error(`当前计划属于 ${plan.stage}，与 --stage ${stage} 不一致。`);
   const needsWork = (plan.tasks || []).some((task) => task.status !== "reconciled");
   const approval = readJson(uiApprovalFile(project), {});
   const approvalProblems = needsWork ? uiApprovalProblems(project, plan) : [];
   if (approvalProblems.length) throw new Error(approvalProblems.join("\n"));
   const approvalAt = Date.parse(approval.approved_at || "");
-  if (needsWork && !Number.isFinite(approvalAt)) throw new Error("Computer Use 授权记录缺少有效 approved_at，重新执行 --begin。");
+  if (needsWork && !Number.isFinite(approvalAt)) throw new Error("界面授权记录缺少有效 approved_at，重新执行 --begin。");
   const earliestMediaAt = approvalAt - 2000;
   const ledger = readLedger(project, plan.stage);
   const runtime = new CanvasRuntime({ project, skillDir });

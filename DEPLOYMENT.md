@@ -41,9 +41,11 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 迁移旧配置时，若注册表或项目里仍有明文 `mcp.token`、`Authorization`、API Key 或同类凭据，脚本会在写入前脱敏并提示；预检的 `canvas-credentials` 检查和画布阶段会直接阻断，直到改为 `mcp.server` 引用 Codex MCP，或直接连接时改用 `mcp.tokenEnv` 并在新环境设置对应环境变量。stdio 画布必须在 `canvas.mcp` 显式写 `"allowCommand": true`，或在 `canvas_registry.mjs --add` 时加 `--allow-stdio-command`；未授权时不会启动本地命令。只接入可信画布，不要把本机 Codex 配置或含凭据的项目目录提交到公开仓库。
 
-只有模型清单、草稿准备和任务查询能力的 MCP 不能当主画布。仍用 Toonflow 或另一个完整画布承载全链路：有网页生成界面时，用 `node scripts/canvas_registry.mjs --add-source ... --web-url <生成源网页端>` 登记为 Computer Use 生成源；只列模型/准备草稿时，用 `node scripts/model_source.mjs --project <项目> --set-server <Codex MCP 服务名>` 登记为 `model_source`。`canvas/assets/frames/videos` 仍由主画布执行。
+只有模型清单、草稿准备和任务查询能力的 MCP 不能当主画布。仍用 Toonflow 或另一个完整画布承载全链路：有网页生成界面时，用 `node scripts/canvas_registry.mjs --add-source ... --web-url <生成源网页端>` 登记为界面生成源；只列模型/准备草稿时，用 `node scripts/model_source.mjs --project <项目> --set-server <Codex MCP 服务名>` 登记为 `model_source`。`canvas/assets/frames/videos` 仍由主画布执行。
 
-画布结构完整但 MCP 不能提交生成时，把 `00_producer/project.json` 的 `canvas.generation_submit` 设为 `"computer-use"`（或登记画布时加 `--generation-submit computer-use`）。外部生成源则写 `generation_source`，其中 `submit` 固定为 `"computer-use"`，主画布仍保持 Toonflow/完整画布。两种模式都会让 `assets/frames/videos` 只配置节点并停在 `awaiting_ui`；必须用 `ui_generation.mjs --begin --allow-paid --from-user` 取得本轮授权，Computer Use 点击后 `--reconcile` 回填，再重跑阶段。
+画布结构完整但 MCP 不能提交生成时，把 `00_producer/project.json` 的 `canvas.generation_submit` 设为 `"computer-use"`（或登记画布时加 `--generation-submit computer-use`）。这是兼容的内部值，代表界面提交，不代表必须使用屏幕点击。外部生成源则写 `generation_source`，其中 `submit` 固定为 `"computer-use"`，主画布仍保持 Toonflow/完整画布。两种模式都会让 `assets/frames/videos` 只配置节点并停在 `awaiting_ui`；必须用 `ui_generation.mjs --begin --allow-paid --from-user` 取得本轮授权，界面工具提交后 `--reconcile` 回填，再重跑阶段。
+
+外部网页生成源优先使用 Codex 内置浏览器中的现有标签页，以 DOM/语义控件操作并复用当前登录会话；内置浏览器缺少登录态、页面不兼容或不能保存项目内操作截图时，回退到外部浏览器 Computer Use。独立应用始终使用 Computer Use。Codex 内置浏览器与系统浏览器的登录态相互独立，新环境需分别登录；两种浏览器都必须保留现有授权、提交留痕和回填闸门。
 
 生成源的结果先放 `08_records/generation-source/intake/<source_stem>.<ext>`；`--reconcile` 会复制到预期输出并回灌主画布节点。Toonflow 节点不会写入生成源专属的 provider/model ID。迁移到新环境时保留 `00_producer/ui-generation-plan.json` 与 `00_producer/ui-generation-approval.json` 可恢复进度，但换环境后必须重新核对计划、画布节点和生成源登录态是否一致。
 

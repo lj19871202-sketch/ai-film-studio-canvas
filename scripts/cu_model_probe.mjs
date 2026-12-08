@@ -19,7 +19,7 @@ const args = parseArgs(process.argv.slice(2));
 if (args.help) {
   console.log(`用法：node scripts/cu_model_probe.mjs --project <项目目录> <命令>
 
-可选的 Computer Use 模型探测。只在 MCP 模型清单缺少网页端模型时使用，
+可选的网页/应用模型探测。只在 MCP 模型清单缺少网页端模型时使用，
 只观察模型选择器，不点击生成、不修改提示词/比例，也不产生费用。
 
   --plan --media image|video|both [--note <说明>]

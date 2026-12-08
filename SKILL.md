@@ -1,8 +1,8 @@
 ---
 name: ai-film-studio-canvas
-description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
+description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持内置浏览器或 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.16.4"
+  version: "1.16.5"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -53,7 +53,7 @@ node $s/canvas_registry.mjs --apply --project $p
 
 一个项目只绑定一张主画布，默认 `ai-film-studio-canvas`。所有故事、剧本、分镜、角色/场景/道具、首帧、视频、配音、成片和质检记录均由这张主画布串联，禁止把不同阶段分发到多张工作画布。主画布默认是 Toonflow；其他画布只要通过完整 MCP 契约检查，就可以替换为主画布。
 
-其他画布的 MCP 只提供部分能力时，**不要把它伪装成画布**：继续用 Toonflow 作主画布，把该工具登记为外部**生成源**（`generation_source`），通过 Computer Use 在其网页端或独立应用窗口提交生成，再把结果回灌 Toonflow 节点。生成源不是第二张画布，不改变 13 阶段、单画布或人工验收闸门。
+其他画布的 MCP 只提供部分能力时，**不要把它伪装成画布**：继续用 Toonflow 作主画布，把该工具登记为外部**生成源**（`generation_source`），在其网页端或独立应用窗口提交生成，再把结果回灌 Toonflow 节点。网页目标优先用 Codex 内置浏览器，独立应用或不兼容网页用 Computer Use；生成源不是第二张画布，不改变 13 阶段、单画布或人工验收闸门。
 
 ## 画布提供商（MCP）
 
@@ -63,24 +63,24 @@ node $s/canvas_registry.mjs --apply --project $p
 - 画布工具至少要实现 `getCanvas`、`addCanvas`、`switchCanvas`、`findCanvasNodes`、`addNode`、`deleteNodes`、`moveNodes`、`connectNodes`、`deleteEdges`、`nodeTools`，以及 `node:setText`、`node:getConfig`、`node:setConfig`、`node:setPrompt`。不同工具名通过 `canvas.tools` 映射，参数默认直传；Toonflow 使用 `envelope: "toonflow"`。
 - 任何画布工具都不能只靠“文件存在”冒充阶段完成；本技能的 13 阶段闸门和人工验收留痕不变。
 
-## 生成提交：MCP 或 Computer Use
+## 生成提交：MCP 或界面提交
 
 画布结构完整，不等于 MCP 能提交生成。项目在 `canvas.generation_submit` 声明提交方式：
 
 | 取值 | 含义 | 适用 |
 | --- | --- | --- |
 | `mcp` | 由 `node:generateImage` / `node:generateVideo` 提交 | Toonflow 及实现生成工具的完整画布 |
-| `computer-use` | MCP 只建节点、配提示词；生成按钮由 Computer Use 在画布网页或独立应用窗口点击 | 有界面、但 MCP 没有生成提交工具的画布 |
+| `computer-use` | MCP 只建节点、配提示词；生成按钮在画布网页或独立应用界面点击 | 有界面、但 MCP 没有生成提交工具的画布；网页优先内置浏览器，应用或网页不兼容时用 Computer Use |
 
 `computer-use` 的硬流程：
 
 1. 先跑 `canvas_workflow.mjs --stage assets|frames|videos --detach`。脚本只配置节点，阶段停在 `awaiting_ui`，并写 `00_producer/ui-generation-plan.json`；不会调用生成接口，也不会计费。
 2. 读取计划，逐项核对节点标签、模型、比例和提示词。计划与画布不一致时停止，先修配置，不能边点边改提示词。
 3. 界面提交是付费动作。取得用户明确授权后运行 `ui_generation.mjs --begin --allow-paid --from-user --budget-note "<额度与范围>"`；没有这份授权，`--mark submitted/succeeded` 会被拒绝。
-4. 用 Computer Use 打开画布网页或独立应用窗口，每阶段复用同一标签页/窗口和持久会话，按计划点击生成；每次提交/完成用 `ui_generation.mjs --mark <任务ID> --status submitted|succeeded|failed --evidence <项目内截图>` 留痕。掉线后先用 `--status` 核对授权与任务状态，再复用原标签页/窗口续接，不重复建计划或重提未知状态任务。没有 Computer Use 工具时停在 `awaiting_ui`，让用户手动提交后记录同样的证据。
+4. 网页目标优先使用 Codex 内置浏览器的现有标签页和 DOM 控件；整阶段复用同一标签页与浏览器会话。仅在内置浏览器不可用、无法登录/操作该页面或不能保存项目内截图证据时，回退到外部浏览器 Computer Use；独立应用始终使用 Computer Use。按计划点击生成，每次提交/完成用 `ui_generation.mjs --mark <任务ID> --status submitted|succeeded|failed --evidence <项目内截图>` 留痕。掉线后先用 `--status` 核对授权与任务状态，再复用原标签页/窗口续接，不重复建计划或重提未知状态任务。没有可用界面工具时停在 `awaiting_ui`，让用户手动提交后记录同样的证据。
 5. 运行 `ui_generation.mjs --reconcile --stage <阶段>` 从画布节点回填媒体、更新台账和资产清单，再重跑 `canvas_workflow.mjs --stage <阶段>`。回填只接受本轮授权后、有 `submitted` 留痕的节点媒体；计划输出路径里的旧文件不算完成，媒体时间早于授权也会保持待完成。回填不通过时阶段仍是 `awaiting_ui`，不能进入联系表或人工验收。
 
-外部生成源复用同一套 Computer Use 流程，但项目同时保留：
+外部生成源复用同一套界面提交流程，但项目同时保留：
 
 ```json
 {
@@ -124,9 +124,9 @@ node $s/canvas_registry.mjs --apply --project $p
 
 此时 `plan_channels.mjs` 会把生成源里已确认的模型与 Toonflow 内置模型放进同一份渠道清单；Toonflow 节点只承载提示词、比例和参考，不写入生成源专属的 provider/model ID，避免 `node:setConfig` 拒绝未知模型。提交后结果按计划放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再回灌节点。
 
-Computer Use 只能执行计划内的界面操作：不得代替用户做资产/首帧/内容验收，不得跳过授权，不得把“已点击”写成“已生成”，不得用截图代替真实媒体文件。详细步骤见 [canvas-computer-use](references/canvas-computer-use.md)。
+内置浏览器与 Computer Use 都只能执行计划内的界面操作：不得代替用户做资产/首帧/内容验收，不得跳过授权，不得把“已点击”写成“已生成”，不得用截图代替真实媒体文件。详细步骤见 [canvas-computer-use](references/canvas-computer-use.md)。
 
-如果模型只出现在画布网页端或独立应用界面的选择器、MCP 模型清单没有返回，先做一次**可选的 Computer Use 模型探测**（见下方阶段 0 的“网页端/应用模型探测”）。探测只观察模型选择器并截图，不点击生成；确认结果也不会绕过渠道闸门。启用外部生成源时，探测目标优先指向生成源网页端或应用窗口。
+如果模型只出现在画布网页端或独立应用界面的选择器、MCP 模型清单没有返回，先做一次**可选的网页/应用模型探测**（见下方阶段 0 的“网页端/应用模型探测”）。网页目标优先使用 Codex 内置浏览器观察现有标签页；不可用或页面不兼容时回退到外部浏览器 Computer Use。独立应用使用 Computer Use。探测只观察模型选择器并保存截图，不点击生成；确认结果也不会绕过渠道闸门。启用外部生成源时，探测目标优先指向生成源网页端或应用窗口。
 
 布局按固定区域阅读：
 
@@ -198,13 +198,13 @@ Computer Use 只能执行计划内的界面操作：不得代替用户做资产/
 
 提示词语言也要单独确认：用户要中英对照时，用 `--prompt-language bilingual --from-user` 写回 `channels.prompt_language`；`en` / `bilingual` 会让分镜阶段强制校验 `prompt_i18n.en`。不指定时保持 `auto`，不改变老项目。
 
-#### 必问：网页端/应用模型盘点（Computer Use）
+#### 必问：网页端/应用模型盘点（界面工具）
 
 `channels` 预检只列出画布 MCP 返回的模型。确认路线和模型之前，必须先问用户：**除画布内置模型外，是否还有网页端或独立应用里的可用模型？** 用户确认没有，才可按内置清单继续；用户说有，就先登记生成源或网页目标并做一次模型探测。否则会把真实可用模型误判为不存在，后面按错误模型选线路和提示词规范。
 
 外部模型与内置模型对用户是同一份候选清单，区别只在提交方式：内置模型通常走 `mcp`，外部模型走 `computer-use`。探测不是新的第 14 阶段，也不改变 13 阶段顺序，只作为 `channels` 阶段前的模型盘点证据。
 
-先配置探测目标：网页画布写网页端地址，独立应用写 `ui_target: "app"` 和 `app.id`。探测计划会输出实际目标，供用户打开或由 Computer Use 导航。默认读画布目标；启用外部生成源时优先读生成源：
+先配置探测目标：网页画布写网页端地址，独立应用写 `ui_target: "app"` 和 `app.id`。探测计划会输出实际目标，供用户打开或由界面工具导航。默认读画布目标；启用外部生成源时优先读生成源：
 
 ```json
 {
@@ -231,7 +231,7 @@ Computer Use 只能执行计划内的界面操作：不得代替用户做资产/
 # 1. 生成探测计划：先打印画布网页端/模型选择页链接；只观察，不提交、不计费
 node $s/cu_model_probe.mjs --project $p --plan --media video
 
-# 2. Computer Use 打开画布模型选择器并截图；只看，不点生成
+# 2. 网页优先用 Codex 内置浏览器复用现有标签页；应用或网页不兼容时用 Computer Use。只观察并截图，不点生成
 node $s/cu_model_probe.mjs --project $p --record --media video `
   --label "<界面显示名>" --provider-id "<供应商ID>" --model-id "<模型ID>" `
   --mode "imageReference:9,singleImage" --limit-image 9 `
@@ -250,7 +250,7 @@ node $s/plan_channels.mjs --project $p
 - `--plan` 会输出实际目标：网页端显示 `画布网页端` 与当前媒体的 `模型选择页`，独立应用显示 `画布应用` / `外部生成源应用`；没有目标时只提示补配置，不阻断登记，但不要拿 MCP API 地址代替。
 - 网页显示名不能自动映射成 `provider/modelId`；缺一项只能登记为候选，候选永远不能用于生成。
 - 画布 `generation_submit=mcp` 且没有外部生成源时，网页端或应用端独有模型会被阻断；启用 `generation_source.submit=computer-use` 后，它会与内置模型一起进入渠道清单。
-- 生成源模型不写入 Toonflow 节点的 `providerId/modelId`；节点只写提示词、比例、参考等可承载参数，提交与结果回灌走 Computer Use。
+- 生成源模型不写入 Toonflow 节点的 `providerId/modelId`；节点只写提示词、比例、参考等可承载参数，提交与结果回灌走界面工具。
 - 外部生成源确认到 MiniMax H3 时，探测记录可用 `--prompt-profile minimax-h3-fl2va` 或 `minimax-h3-ref2va` 声明路线渲染器；写成无法解析的字符串会在渠道预检阻断，不能静默回退通用模板。
 - 探测确认不写 `channel_status`，不能替代渠道闸门、首帧验收或内容验收；路线与模型仍必须由用户在 `plan_channels.mjs` 中正式选择。
 
@@ -458,7 +458,7 @@ Seedance 的 FL2VA 使用 `seedance2-fl2va` 渲染器：只接受首帧+尾帧�
 - `auto`：没有 `prompt_i18n.en` 时保持规范声明语言；有英文块时自动输出 `===== EN =====` / `===== ZH =====` 对照。
 - `en` / `bilingual`：分镜阶段强制要求每镜有 `prompt_i18n.en`，缺字段直接阻断，不能等到生成前再补。
 - 节点只提交一种语言：MiniMax H3 提交英文版，Seedance 提交中文原生版；另一版写入 `prompt_reference` 供人工复核，不塞进画布节点。
-- 外部生成源的 Computer Use 计划同时保存 `prompt`（提交版）和 `prompt_reference`（对照版）；双语任务缺 `prompt_reference` 时计划直接阻断。
+- 外部生成源的界面提交计划同时保存 `prompt`（提交版）和 `prompt_reference`（对照版）；双语任务缺 `prompt_reference` 时计划直接阻断。
 - 脚本不翻译中文正文。H3 用结构化字段（`style / subject / scene / start_state / action / mid_state / end_state / camera_move / sound / must_hit` 等），Seedance 与通用模板用整段 `prompt` 覆盖；对话、歌词和画面可见文字保留原文。
 - H3 英文正文建议 350–500 词；中文对照保留英文语法标签、参考标签、关系标记、任务前缀和运镜词，只把描述正文与字段名中文化。
 
@@ -537,13 +537,13 @@ node $s/post_generation_review.mjs --project $p --shot S001 --accept `
 | `audit_rights.mjs --project <项目>` | 扫描进入图像提示词的品牌/角色名 | 只读；有风险时退出码 2 |
 | `audit_rights.mjs --approve --note <说明>` | 登记用户保留某角色的决定 | 写入 `00_producer/rights-decision.json`，风险词变化即失效 |
 | `canvas_hub.mjs --sync-delivery` | 把配音、成片建立为同画布节点 | 镜像媒体路径，不上传 Base64 |
-| `canvas_registry.mjs --add-source ... --web-url <网页端>` 或 `--app-id <应用ID>` | 把能力不完整或没有 MCP 的工具登记为 Computer Use 生成源 | 不替换主画布；项目写入 `generation_source`；生成源不要求 MCP |
+| `canvas_registry.mjs --add-source ... --web-url <网页端>` 或 `--app-id <应用ID>` | 把能力不完整或没有 MCP 的工具登记为界面生成源 | 不替换主画布；项目写入 `generation_source`；生成源不要求 MCP |
 | `canvas_registry.mjs --select-source <S1\|ID\|none>` | 选择/关闭外部生成源 | 与画布选择分开留痕 |
 | `model_source.mjs --set-server <服务名>` | 把有限 MCP 登记为模型/草稿源 | 项目只保存服务名，不保存地址和 token |
 | `model_source.mjs --list` | 读取模型源的模型清单 | 只读 |
 | `model_source.mjs --prepare --mode text\|image\|video --prompt <提示词>` | 准备站内草稿并记录路径 | 创建草稿记录，不等于生成或验收 |
 | `model_source.mjs --status <任务ID>` | 查询模型源任务状态 | 只读 |
-| `ui_generation.mjs --plan --stage <阶段>` | 生成 Computer Use 界面提交计划 | 只配置，不提交、不计费 |
+| `ui_generation.mjs --plan --stage <阶段>` | 生成界面提交计划 | 只配置，不提交、不计费 |
 | `ui_generation.mjs --begin --allow-paid --from-user --budget-note <说明>` | 登记本轮界面提交的用户付费授权 | 缺少授权时拒绝记录提交成功 |
 | `ui_generation.mjs --mark <任务ID> --status <状态> --evidence <截图>` | 记录界面提交/结果证据 | `submitted/succeeded` 必须带项目内截图 |
 | `ui_generation.mjs --reconcile --stage <阶段>` | 从画布节点回填媒体并更新台账 | 未完成时退出码 3，阶段保持 awaiting_ui |

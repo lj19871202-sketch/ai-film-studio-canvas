@@ -60,7 +60,7 @@ node "$skill/scripts/plan_channels.mjs" --project $project --provider "<供应�
 
 命令只做预检、不写回时，不带这两个来源参数是正常的；只有要改 `project.json` 才强制要求来源。
 
-## 必问：网页端/应用界面模型盘点（Computer Use）
+## 必问：网页端/应用界面模型盘点（界面工具）
 
 `plan_channels.mjs` 只列出画布 MCP `node:getConfig` 返回的 `models[]`。确认路线和模型之前，必须先问用户：**除画布内置模型外，是否还有网页端或独立应用里的可用模型？** 用户说没有，才按内置清单继续；用户说有，就先登记生成源或网页目标，再做一次模型探测。
 
@@ -76,7 +76,7 @@ node "$skill/scripts/plan_channels.mjs" --project $project --provider "<供应�
 # 1. 生成探测计划；先打印画布网页端/应用目标，只观察模型选择器
 node scripts/cu_model_probe.mjs --project <项目> --plan --media video
 
-# 2. Computer Use 打开画布网页或应用窗口，截图模型列表；不点击生成
+# 2. 网页优先用 Codex 内置浏览器复用现有标签页；应用或网页不兼容时用 Computer Use。截图模型列表，不点击生成
 node scripts/cu_model_probe.mjs --project <项目> --record --media video `
   --label "<界面显示名>" --provider-id "<供应商ID>" --model-id "<模型ID>" `
   --mode "imageReference:9,singleImage" --limit-image 9 `
@@ -99,7 +99,7 @@ node scripts/plan_channels.mjs --project <项目>
 - 截图必须放在 `08_records/cu-model-probe/evidence/`，记录会保存 SHA-256。截图被替换或删除后，旧确认自动失效。
 - 探测记录在确认后被修改，或画布 `provider/workspace/board/ui_target/app`、生成源 `id/web_url/app/submit` 变化，旧确认会失效。
 - 画布 `generation_submit=mcp` 且没有外部生成源时，网页端或应用端独有模型会被阻断。启用 `generation_source.submit=computer-use` 后，它与主画布内置模型一起进入同一份渠道清单。
-- 生成源模型不会强写进 Toonflow 节点的 `providerId/modelId`；节点只承载提示词、比例、分辨率和参考，结果由 Computer Use 生成后回灌。
+- 生成源模型不会强写进 Toonflow 节点的 `providerId/modelId`；节点只承载提示词、比例、分辨率和参考，结果由内置浏览器或 Computer Use 生成后回灌。
 - 探测确认不写 `channel_status`，不替代路线/模型选择。用户仍需用 `plan_channels.mjs --from-user` 正式选路线和模型。
 
 ## 可用状态

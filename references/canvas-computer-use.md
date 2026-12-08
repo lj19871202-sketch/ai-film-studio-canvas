@@ -1,17 +1,17 @@
-# Computer Use 提交生成
+# 网页/应用界面提交生成
 
 适用于两类场景：
 
 - 主画布 MCP 能建节点、改提示词和读状态，但不能在 MCP 内提交图片/视频生成；
-- 另一个画布或工具的 MCP 能力不完整，甚至完全没有 MCP，但网页端或独立应用能生成；此时 Toonflow 仍是主画布，该工具登记为外部生成源，Computer Use 在生成源网页端或应用窗口提交，结果回灌 Toonflow 节点。
+- 另一个画布或工具的 MCP 能力不完整，甚至完全没有 MCP，但网页端或独立应用能生成；此时 Toonflow 仍是主画布，该工具登记为外部生成源，在生成源网页端或应用窗口提交，结果回灌 Toonflow 节点。
 
-MCP 仍是画布操作入口；Computer Use 只补“在正确的网页端或应用窗口点击生成按钮”这一段。
+MCP 仍是画布操作入口。网页生成目标优先由 Codex 内置浏览器操作；Computer Use 主要用于独立应用，并作为网页不兼容时的回退方式。
 
 ## 0. 可选：模型探测（不提交生成）
 
 如果模型只存在于网页端或独立应用界面的模型选择器、MCP 模型清单没有返回，先用 `cu_model_probe.mjs` 做一次模型探测，再进入渠道预检：
 
-默认读 `canvas.web_url` / `canvas.model_probe_urls`；启用外部生成源时优先读 `generation_source`。网页目标用 `web_url` / `model_probe_urls`，独立应用目标用 `app.id` / `app.window_title`。`--plan` 会先输出实际目标；先把它发给用户或用 Computer Use 打开，再观察模型选择器。链接不得带 token、API key 或用户名密码。
+默认读 `canvas.web_url` / `canvas.model_probe_urls`；启用外部生成源时优先读 `generation_source`。网页目标用 `web_url` / `model_probe_urls`，独立应用目标用 `app.id` / `app.window_title`。`--plan` 会先输出实际目标。网页目标优先复用 Codex 内置浏览器中已打开的匹配标签页；没有匹配标签页时只新建一个并在本阶段内复用。独立应用按 `app.id` / `window_title` 使用 Computer Use。链接不得带 token、API key 或用户名密码。
 
 ```powershell
 node scripts/cu_model_probe.mjs --project <项目> --plan --media video
@@ -23,7 +23,7 @@ node scripts/cu_model_probe.mjs --project <项目> --confirm --media video --id 
   --from-user --note "用户确认型号、线路与参考上限"
 ```
 
-探测阶段只打开模型选择器并截图，**不点击生成**；不改提示词、比例、参考图和模型配置。探测确认只证明用户认定了界面显示名对应的 `providerId/modelId` 与能力，不会写入 `project.json` 的 `channels`，也不能绕过渠道闸门。
+探测阶段只打开模型选择器并截图，**不点击生成**；不改提示词、比例、参考图和模型配置。网页先用 Codex 内置浏览器读取页面并保存项目内截图；如果当前工具无法导出截图到项目证据目录，或页面登录/控件/画布不兼容，则回退到外部浏览器 Computer Use。探测确认只证明用户认定了界面显示名对应的 `providerId/modelId` 与能力，不会写入 `project.json` 的 `channels`，也不能绕过渠道闸门。
 
 画布 `generation_submit=mcp` 且没有外部生成源时，网页端或应用端独有模型会被 `plan_channels.mjs` 阻断。启用 `generation_source.submit=computer-use` 后，模型与内置模型一起进入渠道清单；生成源模型不会写入 Toonflow 节点的 `providerId/modelId`，避免未知模型被 `node:setConfig` 拒绝。
 
@@ -158,10 +158,12 @@ node scripts/ui_generation.mjs --project <项目> --begin --stage assets `
 
 授权写入 `00_producer/ui-generation-approval.json`，并绑定当前计划摘要。重新生成计划或本轮全部回填完成后授权自动失效，不能跨轮复用。
 
-## 5. Computer Use 操作
+## 5. 界面操作
 
-用当前环境的 Computer Use 工具打开画布网页，或用 `app.id` / `window_title` 绑定独立应用窗口，只执行计划内动作：
+网页优先用 Codex 内置浏览器打开并绑定画布；独立应用用 Computer Use 按 `app.id` / `window_title` 绑定窗口。只执行计划内动作：
 
+- **网页优先级**：先用 Codex 内置浏览器绑定现有匹配标签页；若不存在，只创建一个标签页并复用于本阶段。优先使用网页语义/DOM 定位，不用坐标猜测。只有内置浏览器不可用、登录态缺失、页面控件或画布不兼容、下载/上传无法完成，或无法把必需截图写入项目证据目录时，才回退到外部浏览器 Computer Use；回退时仍绑定同一个外部浏览器标签页，不重复开页。独立应用始终使用 Computer Use。
+- 内置浏览器登录态与 Edge/Chrome 等外部浏览器相互独立。新环境没有登录态时，使用该浏览器自己的正常登录流程；不得把账号密码、验证码或密钥写入项目配置或 URL。
 - 每个阶段只建立一次网页/应用目标；整批任务复用同一浏览器标签页或应用窗口。工具支持持久会话、tab ID 或 window handle 时，在长生命周期会话中保存并复用；不要每个任务重新打开链接、创建标签页、初始化控制会话或重新登录。
 - 批次内按顺序处理计划任务。只有登录过期、目标标签页/窗口确实关闭或控制会话失效时才重新连接；优先枚举并绑定已打开的目标，不要重复启动或新建同一网页。
 
@@ -188,11 +190,11 @@ node scripts/ui_generation.mjs --project <项目> --mark C01 `
 
 `submitted` / `succeeded` 必须带截图，截图保存在 `08_records/ui-generation/evidence/`；截图只作为操作留痕，不能代替媒体文件。
 
-没有 Computer Use 工具时，停在 `awaiting_ui`，让用户手动点击，并按同样格式记录 `--mark` 与截图。
+没有可用界面工具时，停在 `awaiting_ui`，让用户手动点击，并按同样格式记录 `--mark` 与截图。
 
 ### 断线续接
 
-Computer Use 断线不代表计划、画布任务或用户授权失效。恢复时先复用原网页标签页/应用窗口并运行：
+界面控制断线不代表计划、画布任务或用户授权失效。恢复时先复用原网页标签页/应用窗口并运行：
 
 ```powershell
 node scripts/ui_generation.mjs --project <项目> --status
@@ -224,7 +226,7 @@ node scripts/canvas_workflow.mjs --project <项目> --stage assets --detach
 ## 7. 禁止事项
 
 - 不得把 `awaiting_ui` 当成已通过，也不得手工改台账冒充回填。
-- 不得在 Computer Use 中修改提示词、模型、比例或参考图来“碰运气”。
+- 不得在界面操作中修改提示词、模型、比例或参考图来“碰运气”。
 - 不得用截图、空文件或旧媒体冒充本次生成。
 - 不得跳过用户付费授权；`--mark submitted/succeeded` 没有有效授权会被拒绝。
-- 不得用 Computer Use 代替资产、首帧或内容验收；这些仍是独立人工闸门。
+- 不得用界面提交代替资产、首帧或内容验收；这些仍是独立人工闸门。

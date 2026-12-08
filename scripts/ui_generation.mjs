@@ -19,20 +19,20 @@ if (args.help) {
   console.log(`用法：node scripts/ui_generation.mjs --project <项目> <命令>
 
 适用于画布 MCP 只能建节点/配提示词、不能在 MCP 内提交生成的画布。
-提交由 Computer Use 在画布网页或独立应用窗口点击，脚本只负责计划、授权留痕和结果回填。
+网页优先由 Codex 内置浏览器提交；独立应用或网页不兼容时由 Computer Use 提交。脚本只负责计划、授权留痕和结果回填。
 
   --plan --stage assets|frames|videos   扫描已配置节点，生成界面提交计划
   --begin --stage <阶段> --allow-paid --from-user --budget-note "<说明>"
                                         登记本轮界面提交的用户付费授权
   --mark <任务ID> --status submitted|succeeded|failed --evidence <截图> [--note <说明>]
-                                        记录 Computer Use 提交/结果证据
+                                        记录界面提交/结果证据
   --reconcile [--stage <阶段>]          从画布节点回填已完成的媒体并更新台账
   --status                              只读查看计划进度
 
 计划文件：00_producer/ui-generation-plan.json
 授权文件：00_producer/ui-generation-approval.json
 双语任务的 submit 版与 review 版分别写入 prompt / prompt_reference；
-Computer Use 只提交 prompt，prompt_reference 用于人工核对，不能只带单语版。
+界面工具只提交 prompt，prompt_reference 用于人工核对，不能只带单语版。
 没有授权时 --mark submitted/succeeded 会被拒绝；submitted/succeeded 必须带项目内截图，失败记录可以先写。`);
   process.exit(0);
 }
@@ -45,7 +45,7 @@ if (!args.project) {
 
 function printStatus(plan, project) {
   if (!plan) {
-    console.log("还没有 Computer Use 生成计划。");
+    console.log("还没有界面生成计划。");
     return;
   }
   const count = (status) => (plan.tasks || []).filter((task) => task.status === status).length;
@@ -104,7 +104,7 @@ try {
     const plan = await buildUiPlan({ project, stage, skillDir });
     if (args.json) console.log(JSON.stringify(plan, null, 2));
     else {
-      console.log(`已生成 Computer Use 计划：${plan.tasks.length} 个节点。`);
+      console.log(`已生成界面生成计划：${plan.tasks.length} 个节点。`);
       if (plan.generation_source) {
         console.log(`生成源${targetText(plan.generation_source)}`);
         console.log(`生成结果保存目录：${GENERATION_SOURCE_INTAKE}/`);
