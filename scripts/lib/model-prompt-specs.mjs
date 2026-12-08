@@ -560,11 +560,17 @@ function defaultStyle(route) {
 
 function declaredEntry(declared, { media, route }) {
   const style = declared.style || defaultStyle(route);
+  const declaredRoutes = Array.isArray(declared.routes) && declared.routes.length
+    ? declared.routes
+    : Object.keys(declared.route_styles || {}).length
+      ? Object.keys(declared.route_styles)
+      : [route];
   return {
     id: declared.id || `${style}-v1`,
     style,
     media,
-    routes: Array.isArray(declared.routes) && declared.routes.length ? declared.routes : [route],
+    routes: declaredRoutes,
+    ...(declared.route_styles ? { route_styles: declared.route_styles } : {}),
     language: declared.language || "mixed",
     ...(declared.max_chars ? { max_chars: declared.max_chars } : {}),
     ...(declared.total_reference_limit
@@ -774,12 +780,13 @@ export function resolvePromptSpec(
     };
   }
   if (declared) {
-    const entry = declaredEntry(declared, { media, route: routeKey });
+    const baseEntry = declaredEntry(declared, { media, route: routeKey });
+    const entry = withRouteOverride(baseEntry, routeKey);
     return {
       key,
       route: routeKey,
       media,
-      source: "model-declared",
+      source: baseEntry.routes.includes(routeKey) ? "model-declared" : "route-mismatch",
       entry,
       digest: promptSpecDigest(entry),
       registryVersion: reg.version,

@@ -339,6 +339,16 @@ const reportShots = shots.map((shot, index) => {
   const estBeats = explicitBeats ?? estimateActionBeats(shot.action);
   const issues = [];
   const suggestions = [];
+  if (promptProfile?.route_supported === false && promptProfile.spec_source !== "missing") {
+    issues.push(
+      record(
+        "model-route-mismatch",
+        `${shotId}: 模型 ${promptProfile.model} 的提示词规范只覆盖 ` +
+          `${(promptProfile.supported_routes || []).join("|") || "?"}，当前镜头走 ${route}；` +
+          "先换模型或改 video_route，不能回退通用模板。",
+      ),
+    );
+  }
   if (languageState?.requires_i18n) {
     for (const problem of promptI18nProblems({ profile: promptProfile, shot })) {
       issues.push(record("prompt-i18n-missing", `${shotId}: ${problem}`));

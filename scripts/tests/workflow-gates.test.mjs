@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { adaptationGateProblems, adaptationSourceDigest, confirmAdaptation } from "../lib/adaptation-gate.mjs";
 import { assertCanvasBoardFresh, hashShots } from "../lib/canvas-board.mjs";
 import { creationGateProblems, scriptDigestOf } from "../lib/creation-gates.mjs";
-import { storyboardDigestOf } from "../lib/channel-gate.mjs";
+import { channelContractOf, storyboardDigestOf } from "../lib/channel-gate.mjs";
 import { continuityGateProblems } from "../lib/directing-gates.mjs";
 import { confirmStyle } from "../lib/style-gate.mjs";
 import { searchStyles } from "../lib/style-library.mjs";
@@ -190,6 +190,60 @@ try {
   assert.ok(specReport.project_issues.some((item) => item.message.includes("分镜画幅")), "项目级规格冲突必须写入报告");
   assert.equal(specReport.output_spec.resolution, "1080P");
   assert.match(specReport.platform_guidance, /9:16/);
+
+  const declaredRouteProject = makeProject();
+  const declaredRouteConfig = {
+    ...specConfig,
+    channel_status: "confirmed",
+    channels: {
+      route: "A",
+      image_model: "p/image",
+      video_model: "p/declared-fl2va",
+      route_selection: { source: "user" },
+      model_selection: { source: "user" },
+    },
+    segment_link_mode: "ref2va",
+    production_profile: {
+      route: "A",
+      segment_link_mode: "ref2va",
+      image: { spec: "p/image", modes: ["multiReference"] },
+      video: {
+        spec: "p/declared-fl2va",
+        prompt_profile: {
+          id: "fl2va-only-declared-v1",
+          routes: ["fl2va"],
+          renderer: "minimax-h3-fl2va",
+        },
+        modes: ["imageReference:9"],
+      },
+      max_shot_seconds_ref2va: 8,
+      motion_budget: { max_beats_ref2va: 2, reference_video_max_seconds: null },
+    },
+  };
+  write(declaredRouteProject.root, "00_producer/project.json", declaredRouteConfig);
+  const declaredRouteBoard = {
+    shots: [{ shot_id: "S001", duration: 4, link: { mode: "open", anchor: "new-composition" } }],
+  };
+  declaredRouteBoard.channel_contract = {
+    ...channelContractOf(declaredRouteConfig, declaredRouteProject.root),
+    status: "sealed",
+  };
+  write(declaredRouteProject.root, "04_storyboard/storyboard.json", declaredRouteBoard);
+  const declaredRouteResult = spawnSync(process.execPath, [
+    path.join(scripts, "plan_shot_prompts.mjs"), "--project", declaredRouteProject.root, "--draft",
+  ], { encoding: "utf8", windowsHide: true, timeout: 5000 });
+  assert.equal(
+    declaredRouteResult.status,
+    2,
+    `对象声明只覆盖 fl2va 时，ref2va 分镜必须阻断：${declaredRouteResult.stdout}\n${declaredRouteResult.stderr}`,
+  );
+  const declaredRouteReport = JSON.parse(fs.readFileSync(path.join(declaredRouteProject.root, "04_storyboard/shot-prompt-plan.json"), "utf8"));
+  assert.ok(
+    declaredRouteReport.shots.some((shot) =>
+      shot.issues.some((item) => item.code === "model-route-mismatch"),
+    ),
+    "分镜审计必须提前拦截模型声明不支持的线路",
+  );
 
   for (const flag of ["--allow-unplanned", "--no-rules"]) {
     const result = spawnSync(process.execPath, [path.join(scripts, "plan_continuity.mjs"), "--project", plain.root, flag], { encoding: "utf8", windowsHide: true });

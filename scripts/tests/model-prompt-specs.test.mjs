@@ -213,6 +213,74 @@ try {
   assert.equal(declared.id, "vendor-override-v1");
   assert.equal(declared.spec_source, "model-declared");
 
+  const declaredRouteProfiles = {
+    spec: "external/route-aware-model",
+    prompt_profile: {
+      id: "route-aware-v1",
+      style: "shot-timeline",
+      routes: ["fl2va", "ref2va"],
+      renderer: "minimax-h3-fl2va",
+      route_styles: {
+        ref2va: {
+          style: "reference-slots",
+          renderer: "minimax-h3-ref2va",
+          max_chars: 7000,
+        },
+      },
+    },
+  };
+  const declaredFl2va = modelPromptProfile(declaredRouteProfiles, {
+    media: "video",
+    route: "fl2va",
+  });
+  const declaredRef2va = modelPromptProfile(declaredRouteProfiles, {
+    media: "video",
+    route: "ref2va",
+  });
+  assert.equal(declaredFl2va.renderer, "minimax-h3-fl2va");
+  assert.equal(declaredFl2va.style, "shot-timeline");
+  assert.equal(declaredRef2va.renderer, "minimax-h3-ref2va");
+  assert.equal(declaredRef2va.style, "reference-slots");
+  assert.equal(declaredRef2va.max_chars, 7000);
+
+  const declaredFl2vaOnly = modelPromptProfile({
+    spec: "external/fl2va-only-model",
+    prompt_profile: {
+      id: "fl2va-only-v1",
+      routes: ["fl2va"],
+      renderer: "minimax-h3-fl2va",
+    },
+  }, { media: "video", route: "ref2va" });
+  assert.equal(declaredFl2vaOnly.route_supported, false);
+  assert.equal(declaredFl2vaOnly.spec_source, "route-mismatch");
+  const declaredRouteMismatch = promptSpecProblems(
+    [{
+      model: {
+        spec: "external/fl2va-only-model",
+        prompt_profile: {
+          id: "fl2va-only-v1",
+          routes: ["fl2va"],
+          renderer: "minimax-h3-fl2va",
+        },
+      },
+      media: "video",
+      route: "ref2va",
+      label: "FL2VA-only model",
+    }],
+    { policy: "compatible", registry: registry, registryResult: loaded },
+  );
+  assert.equal(declaredRouteMismatch.blocking[0]?.code, "prompt-spec-route-mismatch");
+
+  const declaredRoutesInferred = resolvePromptSpec({
+    spec: "external/ref2va-only-profile",
+    prompt_profile: {
+      id: "ref2va-only-profile-v1",
+      route_styles: { ref2va: { style: "reference-slots" } },
+    },
+  }, { media: "video", route: "fl2va" });
+  assert.equal(declaredRoutesInferred.source, "route-mismatch");
+  assert.deepEqual(declaredRoutesInferred.entry.routes, ["ref2va"]);
+
   const stringDeclared = modelPromptProfile(
     {
       spec: "external/new-minimax",

@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.16.2-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.16.3-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-68%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -279,6 +279,9 @@ node $s/post_generation_review.mjs --project $p --shot S001 --accept `
 完整 `provider/modelId`、规范 `id`，或已实现的渲染器名
 （`minimax-h3-fl2va` / `minimax-h3-ref2va` / `seedance2` / `seedance2-fl2va`）。写成其他字符串会按
 `prompt-spec-invalid-declared` 在渠道预检阻断，不会静默回退通用模板。
+对象式 `prompt_profile` 支持按线路声明 `routes` 和 `route_styles`；当前线路覆盖优先，
+未声明支持的线路会在渠道预检、分镜审计和任务配置前阻断，不回退到顶层 renderer
+或通用模板。
 
 ```powershell
 node scripts/prompt_specs.mjs --list

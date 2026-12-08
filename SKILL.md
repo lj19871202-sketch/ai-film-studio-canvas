@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.16.2"
+  version: "1.16.3"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 

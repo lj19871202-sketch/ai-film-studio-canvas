@@ -13,6 +13,11 @@
 不会按模型名称或厂商名猜测私有规则。`MiniMax`、`Seedance`、`Wan` 等名字本身
 不能证明厂商要求某种提示词格式。
 
+对象式 `prompt_profile` 同时支持 `routes` 和 `route_styles`。解析时先按当前
+线路应用 `route_styles.<线路>`，再检查该线路是否在 `routes` 内；只写了
+`route_styles` 时，键名即声明覆盖的线路。未声明支持的线路按
+`route-mismatch` 阻断，不能回退到顶层 renderer 或通用模板。
+
 外部生成源的探测记录受命令行字段限制，`prompt_profile` 也可以写成字符串：
 规范目录的完整 `provider/modelId`、规范 `id`，或已实现的渲染器名
 （`minimax-h3-fl2va` / `minimax-h3-ref2va` / `seedance2`）。写成其他字符串会在
