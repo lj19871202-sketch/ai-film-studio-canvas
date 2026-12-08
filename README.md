@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.16.1-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.16.2-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-68%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)

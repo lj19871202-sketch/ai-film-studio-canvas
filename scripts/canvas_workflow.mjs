@@ -244,15 +244,19 @@ if (activeJob && args.stage && String(args.stage) !== activeJob.stage) {
   process.exit(1);
 }
 
-const planned = activeJob ? [activeJob.stage]
-  : args.stage ? [String(args.stage)]
-    : args.prepare ? ["canvas", "assets", "frames", ...(args["generate-video"] ? ["videos"] : [])]
-      : args.deliver ? ["render", "review", "publish"]
-        : [workflow.inspect().next].filter(Boolean);
 if (args.check) {
   console.log(JSON.stringify({ project, canvas_selection_problems: canvasSelectionProblems(project), canvas_credential_problems: canvasCredentialProblems(project), ...workflow.inspect() }, null, 2));
   process.exit(0);
 }
+
+const deliverStages = ["render", "review", "publish"];
+const workflowView = workflow.inspect();
+const deliverStart = deliverStages.findIndex((id) => workflowView.stages[id].status !== "passed");
+const planned = activeJob ? [activeJob.stage]
+  : args.stage ? [String(args.stage)]
+    : args.prepare ? ["canvas", "assets", "frames", ...(args["generate-video"] ? ["videos"] : [])]
+      : args.deliver ? deliverStages.slice(deliverStart < 0 ? deliverStages.length : deliverStart)
+        : [workflowView.next].filter(Boolean);
 
 // 同一项目同一时刻只允许一个执行入口。--detach / --job-resume 的父进程
 // 只负责启动子进程，由子进程拿锁；前台、--approve 和 --run-job 都在这里拿。
@@ -287,6 +291,10 @@ const firstStage = selectedStages()[0];
 if (firstStage) {
   const stage = workflow.inspect().stages[firstStage];
   if (stage.status === "blocked") { console.error(`${firstStage} 不能执行：${stage.reason}`); process.exit(2); }
+  if (args.deliver && ["awaiting_approval", "awaiting_ui"].includes(stage.status)) {
+    console.error(`${firstStage} 当前状态为 ${stage.status}；先完成该阶段确认或界面提交，再重跑 --deliver。`);
+    process.exit(2);
+  }
 }
 if (!activeJob && !args.detach && !args.foreground && !args.prepare && !args.deliver) {
   const longStage = selectedStages().find((id) => LONG_STAGES.has(id));
@@ -815,9 +823,12 @@ async function execute(id) {
         }
       } else if (config.channels?.route === "B") {
         if (stageProblems(project, id).length) await runtime.run("auto_film.mjs", ["--project", project, "--b-sample", "--no-derivatives"]);
-      } else await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
+      } else if (config.channels?.route !== "C") {
+        throw Object.assign(new Error(`未知视频制作路线：${config.channels?.route || "未设置"}`), { code: 2 });
+      }
       const problems = stageProblems(project, id);
-      workflow.finish(id, problems.length ? "failed" : "passed", { evidence: "06_video/video-tasks.json", ...(problems.length ? { error: problems.join("\n") } : {}) });
+      const evidence = config.channels?.route === "C" ? "06_video/clips/（逐镜实拍素材）" : "06_video/video-tasks.json";
+      workflow.finish(id, problems.length ? "failed" : "passed", { evidence, ...(problems.length ? { error: problems.join("\n") } : {}) });
       return;
     }
     if (id === "render") {

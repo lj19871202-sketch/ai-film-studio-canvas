@@ -46,6 +46,16 @@ assert.match(
 );
 assert.match(
   workflowSource,
+  /else if \(config\.channels\?\.route !== "C"\)[\s\S]*?未知视频制作路线/,
+  "路线 C 不能落入只支持路线 A 的视频任务脚本",
+);
+assert.doesNotMatch(
+  workflowSource,
+  /else await runtime\.run\("prepare_video_tasks\.mjs"/,
+  "未知或实拍路线不能用路线 A 脚本兜底",
+);
+assert.match(
+  workflowSource,
   /if \(id === "publish"\)[\s\S]*?try \{\s*await publishRuntimeNode\(\);[\s\S]*?\} catch/,
   "发布状态节点失败不能把已生成的发布包判为失败",
 );
@@ -497,7 +507,11 @@ assert.ok(stageProblems(seriesRoot, "render").some((item) => item.includes("E02"
 assert.ok(stageProblems(seriesRoot, "review").some((item) => item.includes("E01")));
 fs.mkdirSync(path.join(seriesRoot, "06_edit"), { recursive: true });
 fs.writeFileSync(path.join(seriesRoot, "06_edit/timeline-master.json"), JSON.stringify({ shots: [] }));
-assert.deepEqual(deliveryUnits(seriesRoot).map((unit) => unit.id), ["master"]);
+assert.deepEqual(
+  deliveryUnits(seriesRoot).map((unit) => unit.id),
+  ["E01", "E02"],
+  "衍生合集时间线不能替代逐集交付、QC 与内容验收",
+);
 
 const videoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-video-sha-"));
 fs.mkdirSync(path.join(videoRoot, "00_producer"), { recursive: true });
@@ -515,6 +529,25 @@ assert.ok(
   stageProblems(videoRoot, "videos").some((item) => item.includes("S001") && item.includes("不一致")),
   "片段字节被替换后 videos 阶段必须失效",
 );
+
+const routeCRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-route-c-"));
+fs.mkdirSync(path.join(routeCRoot, "00_producer"), { recursive: true });
+fs.mkdirSync(path.join(routeCRoot, "04_storyboard"), { recursive: true });
+fs.mkdirSync(path.join(routeCRoot, "06_video/clips"), { recursive: true });
+fs.writeFileSync(path.join(routeCRoot, "00_producer/project.json"), JSON.stringify({ channels: { route: "C" } }));
+fs.writeFileSync(path.join(routeCRoot, "04_storyboard/storyboard.json"), JSON.stringify({ shots: [{ shot_id: "S001" }, { shot_id: "S002", source: "05_assets/real/S002.mov" }] }));
+fs.mkdirSync(path.join(routeCRoot, "05_assets/real"), { recursive: true });
+fs.writeFileSync(path.join(routeCRoot, "05_assets/real/S002.mov"), "real-clip");
+assert.deepEqual(
+  stageProblems(routeCRoot, "videos"),
+  ["S001：缺少用户实拍片段。"],
+  "路线 C 必须同时识别 06_video/clips 与分镜声明的 source/video 路径",
+);
+const routeCFingerprint = stageFingerprint(routeCRoot, "videos");
+fs.writeFileSync(path.join(routeCRoot, "05_assets/real/S002.mov"), "real-clip-v2");
+assert.notEqual(stageFingerprint(routeCRoot, "videos"), routeCFingerprint, "路线 C 的声明实拍文件变化必须使 videos 失效");
+fs.writeFileSync(path.join(routeCRoot, "06_video/clips/S001.mp4"), "clip-one");
+assert.deepEqual(stageProblems(routeCRoot, "videos"), [], "路线 C 的逐镜实拍素材齐全后可以进入渲染");
 
 write("00_producer/project.json", { channels: { route: "B" } });
 assert.ok(stageProblems(root, "videos").some((item) => item.includes("路线 B")), "路线 B 缺样张不能进入渲染");
@@ -539,6 +572,28 @@ assert.doesNotMatch(aliasRun.stderr, /assets 不能执行：前置阶段 canvas 
 const longForeground = spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", chainRoot, "--stage", "canvas"], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
 assert.equal(longForeground.status, 2, "长阶段不能在前台阻塞 Codex 流");
 assert.match(longForeground.stderr, /--detach/, "必须提示改用后台批次");
+
+const deliverRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-deliver-"));
+const deliver = new WorkflowState(deliverRoot);
+for (const definition of WORKFLOW_STAGES.slice(0, 11)) {
+  deliver.start(definition.id);
+  deliver.finish(definition.id, "passed", definition.manual ? { approval: { note: "已确认" } } : {});
+}
+deliver.start("review");
+deliver.finish("review", "awaiting_approval");
+deliver.save();
+const deliverWaiting = spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", deliverRoot, "--deliver"], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
+assert.equal(deliverWaiting.status, 2, "待人工验收时 --deliver 必须停下");
+assert.match(deliverWaiting.stderr, /review 当前状态为 awaiting_approval/, "--deliver 不能越过待确认的 review");
+assert.doesNotMatch(deliverWaiting.stderr, /Toonflow|MCP/, "待验收检查不能提前启动画布会话");
+
+deliver.state.stages.review.status = "passed";
+deliver.state.stages.review.approval = { note: "已确认", confirmed_at: new Date().toISOString() };
+deliver.state.stages.publish = { status: "awaiting_approval" };
+deliver.save();
+const deliverPublish = spawnSync(process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", deliverRoot, "--deliver"], { encoding: "utf8", env: { ...process.env, TOONFLOW_MCP_URL: "http://127.0.0.1:1/mcp" } });
+assert.equal(deliverPublish.status, 2, "待确认的 publish 必须停下");
+assert.match(deliverPublish.stderr, /publish 当前状态为 awaiting_approval/, "已通过 review 后 --deliver 应从 publish 继续，不能重跑 render");
 
 const interrupted = new WorkflowState(aliasRoot, null, { readOnly: true });
 interrupted.state.stages.intake.status = "running";

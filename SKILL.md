@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.16.1"
+  version: "1.16.2"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -174,7 +174,7 @@ Computer Use 只能执行计划内的界面操作：不得代替用户做资产/
 
 目录输入按递归文件 SHA 计算，目录内改图也会使审批失效。资产审批记录当前清单中的逐资产文件 SHA；首帧审批同时绑定分镜与全部首帧。只有全部校验通过后才写独立审批与阶段通过，不保留“文件已通过、阶段未通过”的半成品记录。纯本地前置阶段不启动画布 MCP；`--prepare` / `--deliver` 逐阶段推进，只校验当前阶段的真实前置。
 
-系列项目按 `E01/E02...` 分别校验时间线、成片、QC、七项内容验收和发布包；每集验收写入对应 `07_delivery/episodes/EXX/content-acceptance.json`，全部集通过后才允许发布。显式合集使用 `06_edit/timeline-master.json` 和主交付目录的验收记录。
+系列项目按 `E01/E02...` 分别校验时间线、成片、QC、七项内容验收和发布包；每集验收写入对应 `07_delivery/episodes/EXX/content-acceptance.json`，全部集通过后才允许发布。`--combine-series` 的正式合集仍使用 `06_edit/timeline.json`、`07_delivery/film.mp4` 和主交付目录的验收记录；`06_edit/timeline-master.json` 只用于逐集完成后的衍生母版，不能替代逐集 QC 与内容验收。
 
 同一画布的现有创作/生成节点由原技能的成熟脚本创建和维护；新增的 `canvas_hub.mjs --sync-delivery` 将配音与成片镜像到同一画布。它们共享连接，不是第二条独立工作流。
 
@@ -512,7 +512,7 @@ node $s/post_generation_review.mjs --project $p --shot S001 --accept `
 | `canvas_workflow.mjs --stage <阶段>` | 执行指定阶段，仍校验全部前置 | 重跑会使下游旧通过失效 |
 | `canvas_workflow.mjs --approve <阶段> --note <说明>` | 给已执行的人工阶段登记通过 | 空说明、未执行或对象已变化均拒绝 |
 | `canvas_workflow.mjs --prepare` | `canvas → assets → frames` 阶段别名 | 仅真实终端手动排障，不在 Codex 对话等待 |
-| `canvas_workflow.mjs --deliver` | `render → review → publish` 阶段别名 | 仅真实终端手动排障，待验收即停止 |
+| `canvas_workflow.mjs --deliver` | 从 `render → review → publish` 中第一个未通过阶段继续 | 仅真实终端手动排障；已通过的阶段不重跑，待验收即停止 |
 | `canvas_workflow.mjs --check` | 查看 13 阶段、当前下一歩与失效原因 | 只读，不启动画布会话 |
 | `canvas_workflow.mjs --stage <阶段> --detach` | 后台执行单个阶段并立即返回批次 | 写 `00_producer/jobs/` 台账与日志 |
 | `canvas_workflow.mjs --job-status [ID]` | 只读批次进度与异常摘要 | 无 |

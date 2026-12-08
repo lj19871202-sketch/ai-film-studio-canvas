@@ -149,6 +149,14 @@ function decisionScopeUnchanged(id, project, priorApproval) {
   return decisionScopeOf(id, normalizedDecisionConfig(configOf(project))) === decisionScopeOf(id, normalizedDecisionConfig(snapshot));
 }
 const clipFile = (project, shotId) => ["mp4", "mov", "webm", "mkv"].map((ext) => `06_video/clips/${shotId}.${ext}`).find((relative) => fs.existsSync(file(project, relative))) || null;
+const footageFile = (project, shot) => {
+  const declared = shot?.source || shot?.frame || shot?.video;
+  if (typeof declared === "string" && declared.trim()) {
+    const resolved = path.resolve(project, declared);
+    if (fs.existsSync(resolved)) return path.relative(project, resolved).replaceAll("\\", "/");
+  }
+  return clipFile(project, shot?.shot_id);
+};
 const assetEvidence = (project) => {
   const manifest = readJson(file(project, "05_assets/asset-manifest.json"), {});
   const evidence = [];
@@ -176,7 +184,6 @@ export function deliveryUnits(project) {
   const plan = deliveryPlanOf({ config, shots: shotsOf(project) });
   if (plan.error) return [];
   if (!plan.per_episode) return [{ id: "main", film: "07_delivery/film.mp4", timeline: "06_edit/timeline.json", qc: "07_delivery/qc-report.json", acceptance: "07_delivery/content-acceptance.json", kit: "07_delivery/publish-kit.md" }];
-  if (fs.existsSync(file(project, "06_edit/timeline-master.json"))) return [{ id: "master", film: "07_delivery/film.mp4", timeline: "06_edit/timeline-master.json", qc: "07_delivery/qc-report.json", acceptance: "07_delivery/content-acceptance.json", kit: "07_delivery/publish-kit.md" }];
   const episodes = [...new Set(shotsOf(project).map((shot) => Number(shot.episode_id ?? 1)))].sort((a, b) => a - b);
   return episodes.map((episode) => {
     const id = `E${String(episode).padStart(2, "0")}`;
@@ -245,6 +252,9 @@ export function stageInputs(project, id) {
   }[id] || [];
   if (id === "frames") return [...base, ...Object.values(frameEvidence(project)).filter(Boolean).map((item) => item.file)];
   if (id === "assets") return [...base, ...(config.channels?.route === "C" ? [] : ["05_assets/master", "05_assets/assets"])];
+  if (id === "videos" && config.channels?.route === "C") {
+    return [...base, ...shotsOf(project).map((shot) => footageFile(project, shot)).filter(Boolean)];
+  }
   if (["render", "review", "publish"].includes(id)) return [...base, ...deliveryUnits(project).flatMap((unit) => [unit.film, unit.timeline, unit.qc, ...(["review", "publish"].includes(id) ? [unit.acceptance] : []), ...(id === "publish" ? [unit.kit] : [])])];
   return base;
 }
@@ -403,7 +413,7 @@ export function stageProblems(project, id, { approval = false, approving = false
     return problems;
   }
   if (id === "videos") {
-    if (route === "C") return shots.filter((shot) => !clipFile(project, shot.shot_id)).map((shot) => `${shot.shot_id}：缺少用户实拍片段。`);
+    if (route === "C") return shots.filter((shot) => !footageFile(project, shot)).map((shot) => `${shot.shot_id}：缺少用户实拍片段。`);
     const journalProblems = generationProblems(project, { stage: "video" });
     if (route === "B") {
       return [...journalProblems, ...deliveryUnits(project).flatMap((unit) => {
