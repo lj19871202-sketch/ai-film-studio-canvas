@@ -238,14 +238,14 @@ export function stageInputs(project, id) {
     canvas: ["00_producer/canvas-selection.json", "01_story", "02_script/script.json", "03_direction", "04_storyboard/storyboard.json", "04_storyboard/.canvas-sync.json"],
     assets: ["04_storyboard/storyboard.json", "05_assets/asset-manifest.json", "05_assets/asset-tasks.json", "08_records/reference-audit.json"],
     frames: ["04_storyboard/storyboard.json", "04_storyboard/must-hit.json"],
-    videos: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video/video-tasks.json", "06_video/clips", "06_edit/timeline.json", "06_edit/b-route-sample.json"],
+    videos: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video/video-tasks.json", "06_video/clips", "06_edit/b-route-sample.json"],
     render: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json"],
     review: ["04_storyboard/storyboard.json", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json"],
     publish: ["00_producer/project.json", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json", "07_delivery/publish-kit.md"],
   }[id] || [];
   if (id === "frames") return [...base, ...Object.values(frameEvidence(project)).filter(Boolean).map((item) => item.file)];
   if (id === "assets") return [...base, ...(config.channels?.route === "C" ? [] : ["05_assets/master", "05_assets/assets"])];
-  if (["videos", "render", "review", "publish"].includes(id)) return [...base, ...deliveryUnits(project).flatMap((unit) => id === "videos" ? [unit.timeline] : [unit.film, unit.timeline, unit.qc, ...(["review", "publish"].includes(id) ? [unit.acceptance] : []), ...(id === "publish" ? [unit.kit] : [])])];
+  if (["render", "review", "publish"].includes(id)) return [...base, ...deliveryUnits(project).flatMap((unit) => [unit.film, unit.timeline, unit.qc, ...(["review", "publish"].includes(id) ? [unit.acceptance] : []), ...(id === "publish" ? [unit.kit] : [])])];
   return base;
 }
 
@@ -444,7 +444,9 @@ export function stageProblems(project, id, { approval = false, approving = false
           `${unit.id}：缺少发布封面 ${cover.replaceAll("\\", "/")}；发布前必须确认封面取帧，不能用“未生成”直接交付。`,
         );
       }
-      return problems;
+      // 旧发布包不能替代当前内容验收：发布包、成片、时间线或 QC 任一变化，
+      // 都必须重新完整看片确认后才能进入人工发布确认。
+      return [...problems, ...contentAcceptanceProblems(project, unit).map((problem) => `${unit.id}：${problem}`)];
     });
   }
   return [`未知阶段 ${id}。`];

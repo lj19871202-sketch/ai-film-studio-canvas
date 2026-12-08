@@ -156,7 +156,7 @@ function step(name, script, extra = []) {
   }
 }
 
-function stopForContentReview(extra = []) {
+function initContentReview(extra = []) {
   const bin = path.join(skillDir, "scripts", "review_content.mjs");
   console.log("\n=== 生成内容验收清单 ===");
   const result = spawnSync(process.execPath, [bin, "--project", project, "--init", ...extra], {
@@ -164,13 +164,16 @@ function stopForContentReview(extra = []) {
     windowsHide: true,
   });
   if (result.status !== 0 && result.status !== 2) process.exit(result.status || 1);
+  return result.status === 0;
+}
+
+function printContentReviewPending(pending) {
   console.log(
-    "\n成片与技术 QC 已保留。先按 `review/ai/index.md` 的联系表批次看片，" +
+    `\n=== 内容验收未完成 ===\n${pending.join("、")} 的成片与技术 QC 已保留。先按 \`review/ai/index.md\` 的联系表批次看片，` +
       "只对失败镜头打开高清原图；再用 review_content.mjs 逐项记录七项验收。" +
       "系列项目每集验收后开新会话，新会话先读 review-packet.json 与 content-acceptance.json。" +
       "未全过不会生成发布包或衍生交付。全部 pass 后，重跑本命令完成交付。",
   );
-  process.exit(0);
 }
 
 // 接缝审计是辅助证据：SSIM 低不等于一定穿帮（快速运动、调色都可能拉低），
@@ -506,6 +509,7 @@ if (args["no-voice"]) {
 // 不解除依赖：分镜仍引用配音时前面已经报错退出。
 const allowSilentRequested = Boolean(args["allow-silent"]);
 const allowSilent = lines.length === 0 || allowSilentRequested;
+const pendingContentReview = [];
 if (allowSilent) {
   console.warn(
     lines.length === 0
@@ -624,25 +628,30 @@ if (perEpisode) {
       "--out",
       `${episodeDir}/seams`,
     ]);
-    stopForContentReview([
+    const contentReady = initContentReview([
       "--film", `07_delivery/E${suffix}.mp4`,
       "--timeline", `06_edit/timeline-E${suffix}.json`,
       "--qc", `${episodeDir}/qc-report.json`,
     ]);
-    step("发布包", "build_publish_kit.mjs", [
-      "--film",
-      `07_delivery/E${suffix}.mp4`,
-      "--timeline",
-      `06_edit/timeline-E${suffix}.json`,
-      "--out",
-      episodeDir,
-      "--qc",
-      `${episodeDir}/qc-report.json`,
-      "--report",
-      `06_edit/render-report-E${suffix}.json`,
-      "--srt",
-      `${episodeDir}/subtitles.srt`,
-    ]);
+    if (contentReady) {
+      step("发布包", "build_publish_kit.mjs", [
+        "--film",
+        `07_delivery/E${suffix}.mp4`,
+        "--timeline",
+        `06_edit/timeline-E${suffix}.json`,
+        "--out",
+        episodeDir,
+        "--qc",
+        `${episodeDir}/qc-report.json`,
+        "--report",
+        `06_edit/render-report-E${suffix}.json`,
+        "--srt",
+        `${episodeDir}/subtitles.srt`,
+      ]);
+    } else {
+      pendingContentReview.push(`E${suffix}`);
+      console.log(`第 ${id} 集内容验收未完成：保留成片与 QC，继续处理后续集。`);
+    }
   }
 } else {
   // 打标必须在重建时间线之前：样张指纹是按当前时间线算的，先重建再
@@ -691,11 +700,16 @@ if (perEpisode) {
     ...(allowSilent ? ["--allow-silent"] : []),
   ]);
   auditStep("接缝审计", "audit_seams.mjs");
-  stopForContentReview();
-  step("发布包", "build_publish_kit.mjs");
+  if (initContentReview()) {
+    step("发布包", "build_publish_kit.mjs");
+  } else {
+    pendingContentReview.push("主片");
+  }
 }
 
-if (buildDerivatives) {
+if (pendingContentReview.length) printContentReviewPending(pendingContentReview);
+
+if (buildDerivatives && pendingContentReview.length === 0) {
   let derivativeTimeline = "06_edit/timeline.json";
   if (perEpisode) {
     step("构建衍生母版时间线", "build_timeline.mjs", [
@@ -746,7 +760,7 @@ if (perEpisode) {
     }
     const episodeDir = path.join(delivery, "episodes", `E${suffix}`);
     console.log(`  质检：${path.join(episodeDir, "qc-report.md")}`);
-    console.log(`  发布包：${path.join(episodeDir, "publish-kit.md")}`);
+    console.log(`  发布包：${pendingContentReview.includes(`E${suffix}`) ? "待内容验收通过后生成" : path.join(episodeDir, "publish-kit.md")}`);
   }
 } else {
   const report = readJson(path.join(project, "06_edit/render-report.json"), null);
@@ -756,7 +770,7 @@ if (perEpisode) {
     console.log(`镜头：${report.shots}，字幕：${report.subtitle_cues}`);
   }
   console.log(`质检：${path.join(delivery, "qc-report.md")}`);
-  console.log(`发布包：${path.join(delivery, "publish-kit.md")}`);
+  console.log(`发布包：${pendingContentReview.length ? "待内容验收通过后生成" : path.join(delivery, "publish-kit.md")}`);
 }
 if (perEpisode && fs.existsSync(path.join(delivery, "film.mp4"))) {
   console.warn(

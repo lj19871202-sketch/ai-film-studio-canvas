@@ -829,7 +829,21 @@ async function execute(id) {
     }
     if (id === "publish") {
       jobPhase("publish:kit");
-      await runtime.run("auto_film.mjs", ["--project", project, ...(args["allow-silent"] ? ["--allow-silent"] : [])]);
+      // 发布阶段只生成发布包与画布交付节点，不重跑剪辑/QC。重跑会重置内容验收，
+      // 还会让旧发布包在验收失效时继续通过。
+      for (const unit of deliveryUnits(project)) {
+        const out = path.posix.dirname(unit.kit);
+        const report = ["main", "master"].includes(unit.id) ? "06_edit/render-report.json" : `06_edit/render-report-${unit.id}.json`;
+        await runtime.run("build_publish_kit.mjs", [
+          "--project", project,
+          "--film", unit.film,
+          "--timeline", unit.timeline,
+          "--qc", unit.qc,
+          "--report", report,
+          "--srt", `${out}/subtitles.srt`,
+          "--out", out,
+        ]);
+      }
       await runtime.run("canvas_hub.mjs", ["--project", project, "--sync-delivery"]);
       const problems = stageProblems(project, id);
       // 发布包是最后一道人工闸门：标题候选、封面取帧与平台清单必须有人看过，

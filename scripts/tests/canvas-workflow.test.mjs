@@ -456,6 +456,37 @@ progressConfig.budget.max_assets_per_run = 40;
 fs.writeFileSync(path.join(directoryRoot, "00_producer/project.json"), JSON.stringify(progressConfig));
 assert.notEqual(stageFingerprint(directoryRoot, "assets"), directoryBefore, "下游资产阶段仍需感知批次上限");
 
+const timelineDependencyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-videos-"));
+fs.mkdirSync(path.join(timelineDependencyRoot, "00_producer"), { recursive: true });
+fs.mkdirSync(path.join(timelineDependencyRoot, "06_edit"), { recursive: true });
+fs.writeFileSync(path.join(timelineDependencyRoot, "00_producer/project.json"), JSON.stringify({ channels: { route: "A" } }));
+fs.writeFileSync(path.join(timelineDependencyRoot, "06_edit/timeline.json"), JSON.stringify({ shots: [] }));
+const videosBefore = stageFingerprint(timelineDependencyRoot, "videos");
+fs.writeFileSync(path.join(timelineDependencyRoot, "06_edit/timeline.json"), JSON.stringify({ shots: [{ shot_id: "S001" }] }));
+assert.equal(
+  stageFingerprint(timelineDependencyRoot, "videos"),
+  videosBefore,
+  "render 重写 timeline 不能把已通过的 videos 阶段判成过期",
+);
+
+const publishRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-publish-"));
+fs.mkdirSync(path.join(publishRoot, "00_producer"), { recursive: true });
+fs.mkdirSync(path.join(publishRoot, "04_storyboard"), { recursive: true });
+fs.mkdirSync(path.join(publishRoot, "06_edit"), { recursive: true });
+fs.mkdirSync(path.join(publishRoot, "07_delivery"), { recursive: true });
+fs.writeFileSync(path.join(publishRoot, "00_producer/project.json"), JSON.stringify({ channels: { route: "A" } }));
+fs.writeFileSync(path.join(publishRoot, "04_storyboard/storyboard.json"), JSON.stringify({ shots: [{ shot_id: "S001" }] }));
+fs.writeFileSync(path.join(publishRoot, "06_edit/timeline.json"), JSON.stringify({ output: "07_delivery/film.mp4", shots: [{ shot_id: "S001" }] }));
+fs.writeFileSync(path.join(publishRoot, "07_delivery/film.mp4"), "film");
+fs.writeFileSync(path.join(publishRoot, "07_delivery/qc-report.json"), JSON.stringify({ checks: [] }));
+fs.writeFileSync(path.join(publishRoot, "07_delivery/publish-kit.md"), "# 旧发布包");
+fs.writeFileSync(path.join(publishRoot, "07_delivery/cover.jpg"), "cover");
+assert.match(
+  stageProblems(publishRoot, "publish").join("\n"),
+  /缺少内容验收/,
+  "旧发布包不能替代当前成片的内容验收",
+);
+
 const seriesRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-series-"));
 fs.mkdirSync(path.join(seriesRoot, "00_producer"), { recursive: true });
 fs.mkdirSync(path.join(seriesRoot, "04_storyboard"), { recursive: true });

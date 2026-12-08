@@ -168,6 +168,61 @@ try {
   assert.equal(stale.status, 2, stale.stderr);
   assert.match(stale.stderr, /已过期/);
 
+  const seriesAuto = makeProject("A");
+  const seriesConfig = JSON.parse(fs.readFileSync(path.join(seriesAuto, "00_producer/project.json"), "utf8"));
+  seriesConfig.episodes = 2;
+  write(seriesAuto, "00_producer/project.json", seriesConfig);
+  const seriesBoard = {
+    shots: [
+      { shot_id: "S001", episode_id: 1, duration: 2, link: { mode: "open" } },
+      { shot_id: "S002", episode_id: 2, duration: 2, link: { mode: "open" } },
+    ],
+  };
+  seriesBoard.channel_contract = {
+    ...channelContractOf(seriesConfig, seriesAuto),
+    status: "sealed",
+    storyboard_digest: storyboardDigestOf(seriesBoard),
+  };
+  write(seriesAuto, "04_storyboard/storyboard.json", seriesBoard);
+  write(seriesAuto, "04_storyboard/shot-prompt-plan.json", {
+    errors: [],
+    summary: { shots_with_hard_issues: 0 },
+    storyboard_digest: storyboardDigestOf(seriesBoard),
+    script_digest: scriptDigestOf({ lines: [] }),
+  });
+  write(seriesAuto, "04_storyboard/continuity-plan.json", {
+    total_shots: 2,
+    storyboard_digest: storyboardDigestOf(seriesBoard),
+    channel_status: "confirmed",
+    errors: [],
+  });
+  write(seriesAuto, "toonflow/assets/BOARD-E01/content.md", "# BOARD · E01\n");
+  write(seriesAuto, "toonflow/assets/BOARD-E02/content.md", "# BOARD · E02\n");
+  const seriesSync = JSON.parse(fs.readFileSync(path.join(seriesAuto, "04_storyboard/.canvas-sync.json"), "utf8"));
+  seriesSync.pushed_at = new Date().toISOString();
+  seriesSync.storyboard_shots_hash = hashShots(seriesBoard);
+  seriesSync.nodes = [
+    { kind: "board", key: "E01", label: "BOARD · E01", node_id: "BOARD-E01", content_path: "assets/BOARD-E01/content.md", mtime_ms: fs.statSync(path.join(seriesAuto, "toonflow/assets/BOARD-E01/content.md")).mtimeMs },
+    { kind: "board", key: "E02", label: "BOARD · E02", node_id: "BOARD-E02", content_path: "assets/BOARD-E02/content.md", mtime_ms: fs.statSync(path.join(seriesAuto, "toonflow/assets/BOARD-E02/content.md")).mtimeMs },
+  ];
+  write(seriesAuto, "04_storyboard/.canvas-sync.json", seriesSync);
+  makeClip(path.join(seriesAuto, "06_video/clips/S001.mp4"));
+  makeClip(path.join(seriesAuto, "06_video/clips/S002.mp4"));
+  const seriesAutoResult = run("auto_film.mjs", seriesAuto, ["--no-derivatives", "--allow-silent"]);
+  assert.equal(seriesAutoResult.status, 0, `${seriesAutoResult.stdout}\n${seriesAutoResult.stderr}`);
+  assert.match(seriesAutoResult.stdout, /内容验收未完成/);
+  assert.match(seriesAutoResult.stdout, /E01/);
+  assert.match(seriesAutoResult.stdout, /E02/);
+  assert.equal(fs.existsSync(path.join(seriesAuto, "07_delivery/E01.mp4")), true, "E01 必须完成渲染");
+  assert.equal(fs.existsSync(path.join(seriesAuto, "07_delivery/E02.mp4")), true, "E02 不能因 E01 内容验收而跳过渲染");
+  assert.equal(fs.existsSync(path.join(seriesAuto, "07_delivery/episodes/E01/content-acceptance.json")), true);
+  assert.equal(fs.existsSync(path.join(seriesAuto, "07_delivery/episodes/E02/content-acceptance.json")), true);
+  assert.equal(
+    fs.existsSync(path.join(seriesAuto, "07_delivery/episodes/E01/publish-kit.md")),
+    false,
+    "内容验收未通过不能生成发布包",
+  );
+
   const episode = makeProject("B");
   const episodeFile = contentAcceptanceFileOf(episode, "07_delivery/episodes/E01/qc-report.json");
   assert.equal(episodeFile, path.join(episode, "07_delivery/episodes/E01/content-acceptance.json"));
