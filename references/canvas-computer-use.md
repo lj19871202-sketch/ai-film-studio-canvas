@@ -162,6 +162,9 @@ node scripts/ui_generation.mjs --project <项目> --begin --stage assets `
 
 用当前环境的 Computer Use 工具打开画布网页，或用 `app.id` / `window_title` 绑定独立应用窗口，只执行计划内动作：
 
+- 每个阶段只建立一次网页/应用目标；整批任务复用同一浏览器标签页或应用窗口。工具支持持久会话、tab ID 或 window handle 时，在长生命周期会话中保存并复用；不要每个任务重新打开链接、创建标签页、初始化控制会话或重新登录。
+- 批次内按顺序处理计划任务。只有登录过期、目标标签页/窗口确实关闭或控制会话失效时才重新连接；优先枚举并绑定已打开的目标，不要重复启动或新建同一网页。
+
 1. 按 `label` / `node_id` 定位节点，确认模型、比例、提示词。
 2. 点击该节点的生成按钮。一次只提交计划内的一批，不能顺手提交计划外节点。
 3. 每次提交后记录：
@@ -186,6 +189,18 @@ node scripts/ui_generation.mjs --project <项目> --mark C01 `
 `submitted` / `succeeded` 必须带截图，截图保存在 `08_records/ui-generation/evidence/`；截图只作为操作留痕，不能代替媒体文件。
 
 没有 Computer Use 工具时，停在 `awaiting_ui`，让用户手动点击，并按同样格式记录 `--mark` 与截图。
+
+### 断线续接
+
+Computer Use 断线不代表计划、画布任务或用户授权失效。恢复时先复用原网页标签页/应用窗口并运行：
+
+```powershell
+node scripts/ui_generation.mjs --project <项目> --status
+```
+
+`--status` 显示本轮授权是否仍对当前计划有效。只要计划内容未变且授权仍有效，就继续当前计划，不重跑 `--plan`、不重复 `--begin`、不重新选择模型，也不重新提交已显示为 `submitted` / `succeeded` / `reconciled` 的任务。只对仍为 `pending_ui_submit` 的任务，在界面确认其确实未提交后继续点击。
+
+如果断线发生在点击生成后、提交留痕前，先重连并检查网页任务队列/任务详情/生成记录。确认已经排队或运行后，截图留证并记为 `submitted`；确认已完成后记为 `succeeded`。状态无法确认时停止该任务并保留为待核实，不能盲目二次点击，以免重复计费。若计划摘要变化导致授权失效，先重新核对差异，再取得用户对新计划的授权。
 
 ## 6. 回填与继续
 

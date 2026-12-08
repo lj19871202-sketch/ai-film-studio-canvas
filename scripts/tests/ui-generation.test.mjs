@@ -12,6 +12,7 @@ import {
   readUiPlan,
   reconcileUiGeneration,
   uiApprovalFile,
+  uiApprovalProblems,
 } from "../lib/ui-generation.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -504,6 +505,11 @@ try {
   assert.ok(
     fs.existsSync(uiApprovalFile(refreshProject)),
     "计划语义未变化时重新规划不得清除本轮授权",
+  );
+  assert.deepEqual(
+    uiApprovalProblems(refreshProject, stablePlan),
+    [],
+    "Computer Use 断线后可沿用同一计划授权续做",
   );
 
   const refreshLedger = JSON.parse(fs.readFileSync(refreshLedgerFile, "utf8"));

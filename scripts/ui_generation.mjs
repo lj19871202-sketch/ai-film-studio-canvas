@@ -9,6 +9,7 @@ import {
   markUiTask,
   readUiPlan,
   reconcileUiGeneration,
+  uiApprovalProblems,
   uiPlanProblems,
 } from "./lib/ui-generation.mjs";
 
@@ -42,13 +43,21 @@ if (!args.project) {
   process.exit(1);
 }
 
-function printStatus(plan) {
+function printStatus(plan, project) {
   if (!plan) {
     console.log("还没有 Computer Use 生成计划。");
     return;
   }
   const count = (status) => (plan.tasks || []).filter((task) => task.status === status).length;
   console.log(`计划阶段：${plan.stage}  画布：${plan.canvas?.provider}/${plan.canvas?.board}`);
+  const needsWork = (plan.tasks || []).some((task) => !["succeeded", "reconciled"].includes(task.status));
+  const approvalProblems = needsWork ? uiApprovalProblems(project, plan) : [];
+  const approvalText = !needsWork
+    ? "任务已完成，不需要"
+    : approvalProblems.length
+      ? `无效/缺失（${approvalProblems.join("；")}）`
+      : "仍有效";
+  console.log(`本轮授权：${approvalText}`);
   if (plan.generation_source) {
     console.log(
       `生成源：${plan.generation_source.label}（${plan.generation_source.provider}）` +
@@ -152,7 +161,7 @@ try {
   } else {
     const plan = readUiPlan(project);
     if (args.json) console.log(JSON.stringify({ plan, problems: uiPlanProblems(plan) }, null, 2));
-    else printStatus(plan);
+    else printStatus(plan, project);
   }
 } catch (error) {
   console.error(error.message);
