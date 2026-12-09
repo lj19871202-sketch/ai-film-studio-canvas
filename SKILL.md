@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持内置浏览器或 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.16.5"
+  version: "1.16.6"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -77,7 +77,7 @@ node $s/canvas_registry.mjs --apply --project $p
 1. 先跑 `canvas_workflow.mjs --stage assets|frames|videos --detach`。脚本只配置节点，阶段停在 `awaiting_ui`，并写 `00_producer/ui-generation-plan.json`；不会调用生成接口，也不会计费。
 2. 读取计划，逐项核对节点标签、模型、比例和提示词。计划与画布不一致时停止，先修配置，不能边点边改提示词。
 3. 界面提交是付费动作。取得用户明确授权后运行 `ui_generation.mjs --begin --allow-paid --from-user --budget-note "<额度与范围>"`；没有这份授权，`--mark submitted/succeeded` 会被拒绝。
-4. 网页目标优先使用 Codex 内置浏览器的现有标签页和 DOM 控件；整阶段复用同一标签页与浏览器会话。仅在内置浏览器不可用、无法登录/操作该页面或不能保存项目内截图证据时，回退到外部浏览器 Computer Use；独立应用始终使用 Computer Use。按计划点击生成，每次提交/完成用 `ui_generation.mjs --mark <任务ID> --status submitted|succeeded|failed --evidence <项目内截图>` 留痕。掉线后先用 `--status` 核对授权与任务状态，再复用原标签页/窗口续接，不重复建计划或重提未知状态任务。没有可用界面工具时停在 `awaiting_ui`，让用户手动提交后记录同样的证据。
+4. 网页目标优先使用 Codex 内置浏览器的现有标签页和 DOM 控件；整阶段复用同一标签页与浏览器会话。网页上传若弹出 Windows/macOS 原生文件选择窗口，仅该窗口切换到 Computer Use，按计划中的工作区绝对路径选择文件；窗口关闭后核对网页已显示正确文件名/缩略图/数量，再回到原 Codex 内置浏览器标签页继续网页操作。不要因此整批切换到外部浏览器或新建标签页。仅在内置浏览器不可用、无法登录/操作网页或不能保存项目内截图证据时，才将网页阶段整体回退到外部浏览器 Computer Use；独立应用始终使用 Computer Use。按计划点击生成，每次提交/完成用 `ui_generation.mjs --mark <任务ID> --status submitted|succeeded|failed --evidence <项目内截图>` 留痕。掉线后先用 `--status` 核对授权与任务状态，再复用原标签页/窗口续接，不重复建计划或重提未知状态任务。没有可用界面工具时停在 `awaiting_ui`，让用户手动提交后记录同样的证据。
 5. 运行 `ui_generation.mjs --reconcile --stage <阶段>` 从画布节点回填媒体、更新台账和资产清单，再重跑 `canvas_workflow.mjs --stage <阶段>`。回填只接受本轮授权后、有 `submitted` 留痕的节点媒体；计划输出路径里的旧文件不算完成，媒体时间早于授权也会保持待完成。回填不通过时阶段仍是 `awaiting_ui`，不能进入联系表或人工验收。
 
 外部生成源复用同一套界面提交流程，但项目同时保留：

@@ -45,7 +45,7 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 画布结构完整但 MCP 不能提交生成时，把 `00_producer/project.json` 的 `canvas.generation_submit` 设为 `"computer-use"`（或登记画布时加 `--generation-submit computer-use`）。这是兼容的内部值，代表界面提交，不代表必须使用屏幕点击。外部生成源则写 `generation_source`，其中 `submit` 固定为 `"computer-use"`，主画布仍保持 Toonflow/完整画布。两种模式都会让 `assets/frames/videos` 只配置节点并停在 `awaiting_ui`；必须用 `ui_generation.mjs --begin --allow-paid --from-user` 取得本轮授权，界面工具提交后 `--reconcile` 回填，再重跑阶段。
 
-外部网页生成源优先使用 Codex 内置浏览器中的现有标签页，以 DOM/语义控件操作并复用当前登录会话；内置浏览器缺少登录态、页面不兼容或不能保存项目内操作截图时，回退到外部浏览器 Computer Use。独立应用始终使用 Computer Use。Codex 内置浏览器与系统浏览器的登录态相互独立，新环境需分别登录；两种浏览器都必须保留现有授权、提交留痕和回填闸门。
+外部网页生成源优先使用 Codex 内置浏览器中的现有标签页，以 DOM/语义控件操作并复用当前登录会话。网页上传若弹出原生文件选择窗口，只把该窗口临时切换给 Computer Use，按计划中的工作区绝对路径选择文件；窗口关闭后核对网页文件名、缩略图和数量，再返回原内置浏览器标签页继续。只有内置浏览器整体不可用、缺少登录态、网页不兼容或不能保存项目内操作截图时，才回退整个网页阶段到外部浏览器 Computer Use。独立应用始终使用 Computer Use。Codex 内置浏览器与系统浏览器的登录态相互独立，新环境需分别登录；两种浏览器都必须保留现有授权、提交留痕和回填闸门。
 
 生成源的结果先放 `08_records/generation-source/intake/<source_stem>.<ext>`；`--reconcile` 会复制到预期输出并回灌主画布节点。Toonflow 节点不会写入生成源专属的 provider/model ID。迁移到新环境时保留 `00_producer/ui-generation-plan.json` 与 `00_producer/ui-generation-approval.json` 可恢复进度，但换环境后必须重新核对计划、画布节点和生成源登录态是否一致。
 

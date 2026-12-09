@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.16.5-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.16.6-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-68%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -30,7 +30,7 @@
 - **13 阶段状态机**：未通过前一步不能执行下一步；人工选择、资产验收、首帧验收和内容验收分别留痕。
 - **变更自动失效**：上游文件、分镜、资产、首帧或审批对象变化，下游旧通过自动变为 `stale` 或 `blocked`。
 - **画布可选**：每次重新加载技能先选择画布，历史画布作为候选，也可以注册新画布。
-- **生成源可选**：其他画布或工具只提供部分能力时，用 `--add-source` 登记为生成源；生成源不要求 MCP，网页端或独立应用都可以；模型经渠道预检并入 `channels`，网页优先用 Codex 内置浏览器提交，独立应用或不兼容网页用 Computer Use，结果回灌 Toonflow 节点。
+- **生成源可选**：其他画布或工具只提供部分能力时，用 `--add-source` 登记为生成源；生成源不要求 MCP，网页端或独立应用都可以；模型经渠道预检并入 `channels`，网页优先用 Codex 内置浏览器提交，遇到原生文件选择窗口时仅该窗口临时交给 Computer Use，独立应用或不兼容网页才整体回退 Computer Use，结果回灌 Toonflow 节点。
 - **模型提示词规范**：按完整 `provider/modelId` 精确匹配提示词模板、参考标签、语言和长度上限；支持 `prompt_language=en|bilingual` 的中英对照，缺英文块在分镜阶段阻断。
 - **同品牌结构继承**：新型号没有精确条目时，先按同品牌、同媒体、同线路继承已登记的专用渲染器，并标记为 `family-inferred`/`provisional`；`verified` 严格策略仍阻断。
 - **缺渲染器不静默通用**：视频线路已登记但没有专用 renderer 时，渠道停在 `partial`，模型表显示“需确认（通用模板）”；用户显式接受后才可选，`verified` 策略直接阻断。
@@ -434,7 +434,7 @@ node $s/ui_generation.mjs --project $p --reconcile --stage assets
 node $s/canvas_workflow.mjs --project $p --stage assets --detach
 ```
 
-网页外部生成源优先用 Codex 内置浏览器复用现有标签页，通过语义/DOM 控件操作，不按截图坐标猜测；内置浏览器不可用、登录态缺失、页面控件不兼容或无法保存项目内截图证据时，才回退外部浏览器 Computer Use。独立应用始终用 Computer Use。内置浏览器与 Edge/Chrome 等系统浏览器的登录态相互独立，迁移到新环境后需在所选浏览器中分别登录。每阶段复用同一标签页/窗口与持久会话；掉线后先用 `ui_generation.mjs --status` 检查授权和任务状态，再续接原计划，不重建链接或重复提交未知状态任务。提示词、模型和比例不得在网页端或应用窗口临时改写。计划里的 `prompt` 是提交版，`prompt_reference` 是对照版；双语任务缺对照版会直接阻断，不能只带一版进界面。外部生成源确认到 MiniMax H3 时，探测记录用 `--prompt-profile minimax-h3-fl2va` 或 `minimax-h3-ref2va` 声明渲染器，且必须与用户确认的真实路线一致。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。外部生成源的结果先放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再复制到计划路径并调用 `node:setImage` / `node:setVideo` 回灌画布节点。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。
+网页外部生成源优先用 Codex 内置浏览器复用现有标签页，通过语义/DOM 控件操作，不按截图坐标猜测。上传若弹出 Windows/macOS 原生文件选择窗口，只把该窗口临时交给 Computer Use，按计划中的工作区绝对路径选择文件；选择完成后核对网页文件名、缩略图、数量与计划一致，再返回原内置浏览器标签页继续，不需要整批切换到外部浏览器。仅内置浏览器整体不可用、登录态缺失、网页控件不兼容或无法保存项目内截图证据时，才回退外部浏览器 Computer Use。独立应用始终用 Computer Use。内置浏览器与 Edge/Chrome 等系统浏览器的登录态相互独立，迁移到新环境后需在所选浏览器中分别登录。每阶段复用同一标签页/窗口与持久会话；掉线后先用 `ui_generation.mjs --status` 检查授权和任务状态，再续接原计划，不重建链接或重复提交未知状态任务。提示词、模型和比例不得在网页端或应用窗口临时改写。计划里的 `prompt` 是提交版，`prompt_reference` 是对照版；双语任务缺对照版会直接阻断，不能只带一版进界面。外部生成源确认到 MiniMax H3 时，探测记录用 `--prompt-profile minimax-h3-fl2va` 或 `minimax-h3-ref2va` 声明渲染器，且必须与用户确认的真实路线一致。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。外部生成源的结果先放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再复制到计划路径并调用 `node:setImage` / `node:setVideo` 回灌画布节点。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。
 
 `plan_channels.mjs` 只能列出画布 MCP 返回的模型。确认路线和模型之前，必须先问用户：**除画布内置模型外，是否还有网页端或独立应用里的可用模型？**
 
