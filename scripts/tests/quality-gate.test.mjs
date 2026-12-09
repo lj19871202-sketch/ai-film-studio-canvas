@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { qualityGateMode, qualityGateProblems } from "../lib/quality-gate.mjs";
+import { qualityGateProblems as integratedQualityGateProblems } from "../lib/quality-control-center.mjs";
 
 function tempProject(mode = "required") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-film-quality-gate-"));
@@ -77,4 +78,14 @@ test("quality gate can be disabled", () => {
   const root = tempProject("off");
   assert.equal(qualityGateMode(root), "off");
   assert.deepEqual(qualityGateProblems(root), []);
+});
+
+test("unresolved high-severity issue ledger entry blocks render regardless of take origin", () => {
+  const root = tempProject("repaired");
+  fs.mkdirSync(path.join(root, "07_delivery/reviews"), { recursive: true });
+  fs.writeFileSync(path.join(root, "07_delivery/reviews/issue-ledger.json"), JSON.stringify({
+    schema_version: 1,
+    issues: [{ shot_id: "S001", category: "action", status: "open", severities: ["high"] }],
+  }));
+  assert.match(integratedQualityGateProblems(root, "render").join("\n"), /未关闭的 High 质量问题/);
 });

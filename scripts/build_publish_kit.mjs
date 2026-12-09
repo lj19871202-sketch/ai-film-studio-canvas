@@ -4,6 +4,7 @@ import path from "node:path";
 import { ensureDir, findFfmpeg, findFfprobe, parseArgs, probe, run } from "./lib/ffmpeg.mjs";
 import { resolvePlatformProfile } from "./lib/platforms.mjs";
 import { contentAcceptanceProblems } from "./lib/content-acceptance.mjs";
+import { qualityGateProblems } from "./lib/quality-control-center.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -50,6 +51,11 @@ const board = readJson(path.join(project, "04_storyboard/storyboard.json"), {});
 const timeline = readJson(timelineFile, {});
 const render = readJson(renderFile, {});
 const qc = readJson(qcFile, {});
+const qualityProblems = qualityGateProblems(project, "publish");
+if (qualityProblems.length) {
+  console.error(`质量闸门未通过，不能生成发布包：\n${qualityProblems.map((item) => `- ${item}`).join("\n")}`);
+  process.exit(2);
+}
 const contentProblems = contentAcceptanceProblems(project, {
   film,
   timeline: timelineFile,

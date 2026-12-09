@@ -18,6 +18,7 @@ import { writeAutoProfile } from "./lib/auto-profile.mjs";
 import { missingRouteAClips, productionGateProblems } from "./lib/production-gate.mjs";
 import { postGenerationGateProblems } from "./lib/post-generation-review.mjs";
 import { qualityGateProblems } from "./lib/quality-gate.mjs";
+import { qualityGateProblems as integratedQualityGateProblems } from "./lib/quality-control-center.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -79,6 +80,7 @@ if (isFeatureTimeline) {
   gate.problems.push(...postGenerationGateProblems(project));
   // 所有镜头的语义复审闸门由 project.json 的 quality_engine.gate 控制。
   gate.problems.push(...qualityGateProblems(project, gate.shots));
+  gate.problems.push(...integratedQualityGateProblems(project, "render"));
   if (gate.problems.length) {
     console.error(`正式生产闸门未通过，不能渲染：\n${gate.problems.map((item) => `- ${item}`).join("\n")}`);
     process.exit(2);

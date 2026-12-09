@@ -11,6 +11,7 @@ import {
   rejectGenerationAuthorization,
   requestGenerationAuthorization,
 } from "./lib/generation-authorization.mjs";
+import { generationBlockersForShot } from "./lib/issue-tracker.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help || !args.project || args.project === true) {
@@ -47,6 +48,13 @@ try {
   if (args.request) {
     const prompt = promptFromArgs();
     if (prompt === null) throw new Error("--request 必须给 --prompt-file 或 --prompt，授权要绑定提示词。");
+    const shotId = String(args.shot || "").trim();
+    const issueLedgerFile = path.join(project, "07_delivery/reviews/issue-ledger.json");
+    if (fs.existsSync(issueLedgerFile)) {
+      const issueLedger = JSON.parse(fs.readFileSync(issueLedgerFile, "utf8").replace(/^\uFEFF/, ""));
+      const blockers = generationBlockersForShot(issueLedger, shotId);
+      if (blockers.length) throw Object.assign(new Error(blockers.join("\n")), { code: 2 });
+    }
     if (args.repair) {
       const queueFile = path.join(project, "07_delivery/reviews/repair-queue.json");
       const queue = fs.existsSync(queueFile)
@@ -60,7 +68,7 @@ try {
     }
     const item = requestGenerationAuthorization(project, {
       repairId: args.repair ? String(args.repair) : null,
-      shotId: String(args.shot || "").trim(),
+      shotId,
       prompt,
       by: String(args.by || "").trim(),
       reason: String(args.reason || ""),

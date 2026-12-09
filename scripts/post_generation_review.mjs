@@ -19,6 +19,7 @@ import {
 } from "./lib/post-generation-review.mjs";
 import { buildReviewContext } from "./lib/review-context.mjs";
 import { runCodexReview, writeReviewReport } from "./lib/codex-review-runner.mjs";
+import { recordQualityReview } from "./lib/review-quality-integration.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help || !args.project || args.project === true) {
@@ -241,6 +242,14 @@ const record = {
   accepted_at: null,
   accept_note: null,
 };
+if (report) {
+  recordQualityReview({
+    project,
+    reportFile: path.join(project, "07_delivery/reviews/reports", `${shotId}.json`),
+    report,
+    metadata: { shot_id: shotId, video_sha256: record.video_sha256, reviewer: "codex-cli", stage: "post_generation" },
+  });
+}
 fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, "utf8");
 writePostGenerationLedger(project, shotId, {
   status: record.status,

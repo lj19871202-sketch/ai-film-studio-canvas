@@ -112,7 +112,8 @@ try {
     output: "07_delivery/film.mp4",
     shots: [{ shot_id: "S001", source: "06_video/clips/S001.mp4", duration: 2 }],
   });
-  assert.equal(run("render_film.mjs", routeA, ["--dry-run"]).status, 0);
+  const rendered = run("render_film.mjs", routeA, ["--dry-run"]);
+  assert.equal(rendered.status, 0, rendered.stderr);
   const brokenSeal = JSON.parse(fs.readFileSync(path.join(routeA, "04_storyboard/storyboard.json"), "utf8"));
   delete brokenSeal.channel_contract;
   write(routeA, "04_storyboard/storyboard.json", brokenSeal);

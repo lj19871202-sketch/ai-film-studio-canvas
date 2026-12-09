@@ -12,6 +12,11 @@ import {
   readReviewContext,
   writeReviewContext,
 } from "./lib/review-context.mjs";
+import {
+  findQualityReviewCache,
+  recordQualityReview,
+  reviewCacheKeyForContext,
+} from "./lib/review-quality-integration.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help || !args.project || args.project === true || (!args.context && !args.shot)) {
@@ -25,6 +30,7 @@ if (args.help || !args.project || args.project === true || (!args.context && !ar
   --out <路径>         报告输出；默认 07_delivery/reviews/latest-review-report.json
   --timeout <秒>       Codex 超时，默认 600
   --model <模型>       可选，传给 codex exec -m
+  --no-cache           忽略审核缓存，强制调用 Codex
   --json               输出完整报告 JSON
 
 同时写入 07_delivery/reviews/reports/<shot>.json。`);
@@ -58,12 +64,17 @@ try {
   if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
     throw new Error("--timeout 必须是正数秒。");
   }
-  const { report, run, outputFile } = await runCodexReview({
+  const model = args.model && args.model !== true ? String(args.model) : null;
+  const codexBin = process.env.CODEX_BIN || "codex";
+  const cacheKey = reviewCacheKeyForContext(context, { codexBin, model });
+  const cached = args["no-cache"] ? null : findQualityReviewCache(project, cacheKey);
+  const { report, run, outputFile } = cached || await runCodexReview({
     project,
     context,
+    codexBin,
     timeoutMs: timeoutSeconds * 1000,
     outFile: null,
-    model: args.model && args.model !== true ? String(args.model) : null,
+    model,
   });
   const reportFile = args.out && args.out !== true
     ? path.resolve(project, String(args.out))
@@ -71,6 +82,13 @@ try {
   fs.mkdirSync(path.dirname(reportFile), { recursive: true });
   fs.writeFileSync(reportFile, `${JSON.stringify(report, null, 2)}\n`, "utf8");
   const shotReport = writeReviewReport(project, report);
+  const quality = recordQualityReview({
+    project,
+    reportFile: shotReport,
+    report,
+    cacheKey,
+    metadata: { shot_id: context.shot_id, video_sha256: report.video_sha256 || null, reviewer: "codex-cli" },
+  });
   if (args.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {
@@ -81,8 +99,11 @@ try {
         `low ${report.issues.filter((item) => item.severity === "low").length}）`,
     );
     console.log(`报告：${path.relative(project, reportFile).replaceAll("\\", "/")}`);
+    console.log(`缓存：${cached ? "命中" : "已更新"}；问题账本：${quality.ledger}${quality.duplicate ? "（重复报告未重复计数）" : ""}`);
     console.log(`分镜报告：${path.relative(project, shotReport).replaceAll("\\", "/")}`);
-    console.log(`Codex 输出：${path.relative(project, outputFile).replaceAll("\\", "/")}（${run.duration_ms}ms）`);
+    console.log(cached
+      ? "Codex 输出：使用已验证缓存，未启动 Codex。"
+      : `Codex 输出：${path.relative(project, outputFile).replaceAll("\\", "/")}（${run.duration_ms}ms）`);
     console.log("审核完成不等于验收通过；需要人工确认后才能进入修复队列。");
   }
 } catch (error) {

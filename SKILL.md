@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持内置浏览器或 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.16.6"
+  version: "1.17.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -164,11 +164,12 @@ node $s/canvas_registry.mjs --apply --project $p
 横向引擎不新增第 14 个阶段，而是挂在这条流水线上：
 
 - **Job Engine**：`generation-journal` + `retry-budget` + `job` 项目锁 + `reconcile_generations`；负责幂等、对账、断点恢复和费用边界。
-- **Quality Engine**：`review_batch` / `review_with_codex` / `post_generation_review`；只读 Codex 输出结构化 ReviewReport，不修改项目。
+- **Quality Engine**：`review_batch` / `review_with_codex` / `post_generation_review` 使用统一审核缓存，并按 `report_id` 幂等写入跨 Take 问题账本；审核始终只读。
 - **Repair Engine**：`repair_queue` / `repair_execute` / `generation_authorize`；失败分类、最小修复方案、人工批准、隔离暂存、二次生成授权。
-- **Continuity Engine**：`plan_continuity` + `audit_seams` 做确定性接缝检查；`review_batch` 把前后镜头写进上下文，由 Codex 做语义连续性审核。SSIM 只做证据，不替代动作、视线和因果判断。
+- **Continuity Engine**：`plan_continuity` + `audit_seams` 做确定性接缝检查；审核批次刷新 `shot-dependency-graph.json`，把相关镜头范围写入问题记录，供局部复审规划，不自动扩大重生成范围。SSIM 只做证据，不替代动作、视线和因果判断。
 - **Asset Engine**：`asset-manifest` + SHA-256 共享 + `review_media` + 审批指纹；只复用文件内容相同的素材。
 - **Model Engine**：`model-prompt-specs` + `model-prompt-adapter` + 专用 renderer；先定模型/线路，再选提示词规范。
+- **Quality Control Center**：`quality_control.mjs` 只读汇总 13 阶段、问题账本、修复队列、审核缓存、生成后验收与成本数据；未知成本保持 `Unknown`，不推算金额。
 
 **文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。待审批阶段在执行完成到人工确认之间若输入或验收对象变化，也会直接失效，不能继续用旧结果审批。人工阶段的审批只绑定本阶段真正决定的字段：后续写规格、渠道或风格不会反过来让上游审批失效，但本阶段决策字段一变（例如立项后改题材、规格后改分辨率）就立即失效。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；单集内容验收写入 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
 
@@ -474,6 +475,12 @@ Seedance 的 FL2VA 使用 `seedance2-fl2va` 渲染器：只接受首帧+尾帧�
 # 0. 批量建立审核上下文；--run 才会逐镜调用只读 Codex
 node $s/review_batch.mjs --project $p
 node $s/review_batch.mjs --project $p --run
+# 相同输入优先复用完整性校验通过的审核报告；要强制复审时加 --no-cache
+node $s/review_batch.mjs --project $p --run --no-cache
+
+# 查看 13 阶段与质量闸门摘要；--refresh --report 会写入项目质量快照
+node $s/quality_control.mjs --project $p
+node $s/quality_control.mjs --project $p --refresh --report
 
 # 1. 从结构化报告生成最小修复队列；先看证据再批准
 node $s/repair_queue.mjs --project $p --build
@@ -502,6 +509,12 @@ node $s/post_generation_review.mjs --project $p --shot S001 --accept `
   --by reviewer --note "已检查人物、动作和相邻镜头衔接"
 ```
 
+普通/批量/生成后审核均会写入 `07_delivery/reviews/issue-ledger.json`；相同 `report_id` 重复导入不会重复计数，同一镜头的问题按根因关联 Take。重复失败升级为人工深度诊断，不自动批准或生成。审核缓存位于 `07_delivery/reviews/review-cache.json`，按受限上下文、视频/提示词/证据哈希、审核协议和 Codex 配置指纹计算；报告被修改、输入变化或缓存过期后不会复用。缓存命中不代表人工验收。
+
+审核批次会生成 `07_delivery/reviews/shot-dependency-graph.json`，将顺序、共享人物、场景和道具关系作为影响范围证据。可用 `quality_control.mjs --plan-shots S001 --depth 1` 规划局部复审；该计划只输出相关镜头，不改视频、不授权生成。
+
+`quality_control.mjs` 为只读诊断入口；Render 闸门会阻止未关闭的 Critical/High 问题和未闭环修复，Publish 闸门还会检查已有生成后验收记录的视频哈希。普通问题账本本身不会强制创建仅供修复 Take 使用的生成后验收台账；现有 13 阶段 Review 人工验收仍是正式发布前置。成本数据缺失时只报告 `Unknown`。金额硬限制仍取决于各模型供应商的实际报价与扣费接口，不能据此宣称有硬性金额封顶。
+
 `post_generation_review.mjs` 默认自动调用只读 Codex；没有 Codex 时可用 `--no-codex` 并自行提供 `--issues`。修复生成的镜头若没有完成局部复审、人工验收，或视频在验收后发生变化，`render_film.mjs` 会拒绝正式渲染。项目可在 `00_producer/project.json` 设置 `quality_engine.gate`：`repaired`（默认，只拦修复后新 Take）、`required`（所有镜头必须有当前视频的复审报告）、`off`。任何超时或状态不明的提交都不能直接再次生成，必须先 `reconcile_generations.mjs`。
 
 ## 命令职责
@@ -519,7 +532,11 @@ node $s/post_generation_review.mjs --project $p --shot S001 --accept `
 | `canvas_workflow.mjs --job-resume [ID]` | 查原任务状态后恢复 `assets / frames / videos` 批次 | 已落盘且未过期的镜头跳过；`unknown` 任务先对账，不盲目重提 |
 | `reconcile_generations.mjs --project <项目>` | 只读核对生成台账与画布任务状态 | 不生成、不取消、不重试；`--recover` 才尝试找回已成功输出 |
 | `review_batch.mjs --project <项目>` | 批量建立每镜受限审核上下文与连续性接缝清单 | 只读；默认不调用模型；`--run` 才逐镜调用 Codex |
+| `review_batch.mjs --project <项目> --run --no-cache` | 强制重跑批量审核 | 更新审核报告、缓存和幂等问题账本 |
 | `review_with_codex.mjs --project <项目> --shot <镜头>` | 单镜只读 Codex 审核并写 ReviewReport | 报告永远 `generation_authorized=false` |
+| `quality_control.mjs --project <项目>` | 查看阶段、审核缓存、问题/修复状态和 Render/Publish 闸门 | 默认只读；`--refresh --report` 写入质量快照 |
+| `quality_control.mjs --project <项目> --plan-shots S001 --depth 1` | 根据镜头依赖图规划局部复审 | 只输出镜头范围，不执行审核或生成 |
+| `repair_outcome.mjs --project <项目> --issue <ID> --repair <ID> --by <人> --outcome verified_resolved` | 记录已复审解决的账本问题 | 必须附项目内生成后复审记录，视频哈希匹配且有人工验收；否则拒绝关闭 |
 | `repair_queue.mjs --project <项目> --build` | 从结构化审核报告生成最小修复队列 | 批准方案不授权执行或生成 |
 | `repair_queue.mjs --project <项目> --show <ID>` | 查看单个问题的证据、根因、方案与审批状态 | 只读；不修改队列 |
 | `repair_execute.mjs --project <项目> --stage <ID>` | 为已批准方案建立隔离暂存包 | 提示词只写候选文件；不改原文件、不授权生成 |

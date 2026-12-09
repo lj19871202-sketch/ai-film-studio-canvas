@@ -4,10 +4,10 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.16.6-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.17.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
-[![Tests](https://img.shields.io/badge/tests-68%20passed-brightgreen.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Tests](https://img.shields.io/badge/tests-89%20cases-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Codex Skill](https://img.shields.io/badge/Codex-Skill-6f42c1.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 
 [快速开始](#快速开始) · [13 阶段](#13-阶段工作流) · [画布接入](#画布接入) · [项目结构](#项目结构) · [测试](#测试) · [部署](DEPLOYMENT.md)
@@ -38,7 +38,10 @@
 - **减少往返**：共享 MCP 会话、差量同步、工作区路径引用，不通过 Base64 搬运媒体。
 - **生成任务可对账**：视频提交写入 `generation-journal.json`，保存幂等键、提示词哈希和供应商任务 ID；超时只进 `unknown`，先对账再决定是否重提。
 - **重试有硬上限**：每个镜头默认最多 3 次，按镜头统计，改提示词不能绕过；超过上限必须人工批准一次额外重试。
-- **修复两级审批**：审核报告 → 最小修复队列 → 二次生成授权；方案批准不等于生成授权，授权绑定提示词哈希且只能消费一次。
+- **修复两级审批**：审核报告 → 最小修复队列 → 二次生成授权；方案批准不等于生成授权，授权绑定提示词哈希且只能消费一次。问题升级为人工深度诊断后，会阻止该镜头再次申请付费生成，直到问题关闭。
+- **统一审核缓存与问题账本**：单镜、批量及生成后审核复用按输入/报告完整性校验的缓存；`report_id` 幂等导入，跨 Take 追踪同根因问题，避免重复审核和重复计数。
+- **局部复审依赖图**：按镜头顺序、人物、场景和道具建立依赖图，输出受影响镜头供复审决策；不会自动扩大重生成范围。
+- **项目质量中枢**：`quality_control.mjs` 只读汇总 13 阶段、问题与修复状态、缓存、人工验收和成本；缺少成本数据时显示 Unknown。
 - **批量质量审核**：`review_batch` 逐镜建立受限上下文，可选 `--run` 调用只读 Codex；相邻镜头写入 continuity 上下文，SSIM 只做确定性证据。
 - **修复隔离暂存**：`repair_execute` 只对已批准方案生成候选提示词包，不覆盖原文件、不授权生成；`repair_queue --show` 先看证据再批准。
 - **修复后复审闸门**：修复生成的新视频必须完成局部复审和人工验收，验收绑定视频 SHA-256，否则拒绝正式渲染。
@@ -100,6 +103,8 @@ flowchart TB
 |---|---|---|
 | Job Engine | `generation-journal` / `retry-budget` / 项目锁 / `reconcile_generations` | 幂等、对账、断点恢复、费用边界 |
 | Quality Engine | `review_batch` / `review_with_codex` / `post_generation_review` | 只读 Codex 输出结构化 ReviewReport |
+| Review Cache + Issue Ledger | `review-cache.json` / `issue-ledger.json` | 输入哈希与报告完整性校验；跨 Take 问题追踪、报告幂等 |
+| Quality Control Center | `quality_control.mjs` | 只读汇总 13 阶段、质量闸门、缓存状态与可用成本数据 |
 | Repair Engine | `repair_queue` / `repair_execute` / `generation_authorize` | 失败分类、最小方案、人工批准、隔离暂存、二次授权 |
 | Continuity Engine | `plan_continuity` / `audit_seams` + `review_batch` neighbors | 结构接缝 + 语义连续性 |
 | Asset Engine | `asset-manifest` / SHA-256 共享 / `review_media` | 版本、引用、审批指纹 |
@@ -207,6 +212,9 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `review_batch.mjs --project <项目>` | 批量建立每镜受限审核上下文与连续性接缝清单；默认不调用模型 |
 | `review_batch.mjs --project <项目> --run` | 逐镜调用只读 Codex，输出结构化 ReviewReport |
 | `review_with_codex.mjs --project <项目> --shot <镜头>` | 单镜只读 Codex 审核 |
+| `review_batch.mjs --project <项目> --run --no-cache` | 强制刷新批量审核并重建问题账本 |
+| `quality_control.mjs --project <项目> [--refresh --report]` | 查看或保存项目级质量报告 |
+| `quality_control.mjs --project <项目> --plan-shots S001 --depth 1` | 依赖镜头局部复审规划 |
 | `repair_queue.mjs --project <项目> --build` | 从结构化审核报告生成最小修复队列 |
 | `repair_queue.mjs --project <项目> --show <ID>` | 查看单个问题的证据、根因、方案和审批状态 |
 | `repair_execute.mjs --project <项目> --stage <ID> --by <执行人>` | 为已批准方案建立隔离暂存包，不改原文件 |
@@ -519,12 +527,15 @@ ai-film-studio-canvas/
 ## 测试
 
 ```powershell
-Get-ChildItem scripts\tests -Filter *.test.mjs | ForEach-Object {
-  node --test $_.FullName
-}
+$tests = Get-ChildItem scripts\tests -Filter *.test.mjs | ForEach-Object { $_.FullName }
+node --test --test-concurrency=1 $tests
 ```
 
-当前版本离线测试共 68 组，覆盖状态机、画布注册表、Codex MCP 配置、画布契约、模型绑定与重建、模型源、网页/应用界面提交与模型探测、生成源模型并入渠道、渠道与风格闸门、模型提示词规范、分镜审计、资产/首帧就绪、生成任务对账与重试预算、批量审核上下文、审核报告/修复队列/修复暂存/二次生成授权、质量闸门、视频与渲染、内容验收、部署与画布会话等。
+离线测试覆盖状态机、画布注册表与契约、模型绑定与提示词规范、渠道与风格闸门、首帧/资产就绪、任务对账与重试预算、审核缓存和问题账本、修复审批/授权、质量闸门、视频渲染、内容验收、部署与画布会话等。完整回归需要 Node.js 18+；涉及媒体抽帧、渲染与 Route B 的测试还需要可用的 FFmpeg/FFprobe。
+
+本次本机回归共 89 项，83 项通过；其余 6 项因本机未检测到 FFmpeg/FFprobe 而无法完成，包括预检、生产渲染、质量复审与 Route B 样张相关测试。安装并配置这两个媒体工具后，请重新运行完整回归。
+
+质量整合增补：审核缓存完整性、当前 ReviewReport 的 `report_id`/字段兼容、问题账本幂等、跨 Take 追踪、局部依赖图、质量中枢只读报告、未关闭高风险问题阻断与生成后验收哈希校验。
 
 ## 可迁移部署
 
