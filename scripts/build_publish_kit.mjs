@@ -5,6 +5,9 @@ import { ensureDir, findFfmpeg, findFfprobe, parseArgs, probe, run } from "./lib
 import { resolvePlatformProfile } from "./lib/platforms.mjs";
 import { contentAcceptanceProblems } from "./lib/content-acceptance.mjs";
 import { qualityGateProblems } from "./lib/quality-control-center.mjs";
+import { audioSourceProblems } from "./lib/audio-sources.mjs";
+import { audioQcProblems } from "./lib/audio-qc.mjs";
+import { voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
@@ -63,6 +66,15 @@ const contentProblems = contentAcceptanceProblems(project, {
 });
 if (contentProblems.length) {
   console.error(`内容验收未闭环，不能生成发布包：\n${contentProblems.map((item) => `- ${item}`).join("\n")}`);
+  process.exit(2);
+}
+const audioProblems = [...voiceAcceptanceProblems(project), ...audioSourceProblems(project), ...audioQcProblems(project, {
+  film: path.relative(project, film),
+  timeline: path.relative(project, timelineFile),
+  qc: path.relative(project, qcFile),
+})];
+if (audioProblems.length) {
+  console.error(`声音授权/听验未闭环，不能生成发布包：\n${audioProblems.map((item) => `- ${item}`).join("\n")}`);
   process.exit(2);
 }
 const timelineShotIds = new Set((timeline.shots || []).map((shot) => shot.shot_id).filter(Boolean));

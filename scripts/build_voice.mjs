@@ -3,12 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { ensureDir, findFfmpeg, findFfprobe, parseArgs, probeDuration } from "./lib/ffmpeg.mjs";
+import crypto from "node:crypto";
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
   console.log(`用法：node scripts/build_voice.mjs --project <项目目录> [选项]
 
-用本机 TTS 逐句配音，按 script.json 的台词生成 05_audio/voice/<line_id>.wav。
+用本机 TTS 逐句配音，按 script.json 的台词生成 05_audio/voice/<line_id>.mp3。
 不调用云 API、不产生接口费用。
 
   --script <路径>   剧本文件，默认 02_script/script.json
@@ -243,10 +244,16 @@ const mergedLines = only
 const manifest = {
   generated_at: new Date().toISOString(),
   engine: "Windows SAPI (System.Speech)",
+  script_sha256: crypto.createHash("sha256").update(fs.readFileSync(scriptFile)).digest("hex"),
   total_lines: lines.length,
   generated: mergedLines.length,
   problems,
-  lines: mergedLines,
+  lines: mergedLines.map((item) => ({
+    ...item,
+    sha256: item.file && fs.existsSync(path.resolve(project, item.file))
+      ? crypto.createHash("sha256").update(fs.readFileSync(path.resolve(project, item.file))).digest("hex")
+      : null,
+  })),
 };
 fs.writeFileSync(
   manifestFile,

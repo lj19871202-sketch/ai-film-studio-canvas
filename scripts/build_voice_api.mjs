@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import {
   ensureDir,
   findFfmpeg,
@@ -435,6 +436,7 @@ function saveManifest(problems = []) {
   );
   const manifest = {
     generated_at: new Date().toISOString(),
+    script_sha256: crypto.createHash("sha256").update(fs.readFileSync(scriptFile)).digest("hex"),
     engine: apiGenerated
       ? "OpenAI-compatible TTS API"
       : previousManifest?.engine || "Existing audio files",
@@ -446,9 +448,14 @@ function saveManifest(problems = []) {
     generated: merged.size,
     mixed_provenance: mixedProvenance,
     problems,
-    lines: [...merged.values()].sort((a, b) =>
-      String(a.line_id).localeCompare(String(b.line_id)),
-    ),
+    lines: [...merged.values()]
+      .sort((a, b) => String(a.line_id).localeCompare(String(b.line_id)))
+      .map((item) => ({
+        ...item,
+        sha256: item.file && fs.existsSync(path.resolve(project, item.file))
+          ? crypto.createHash("sha256").update(fs.readFileSync(path.resolve(project, item.file))).digest("hex")
+          : null,
+      })),
   };
   fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 }

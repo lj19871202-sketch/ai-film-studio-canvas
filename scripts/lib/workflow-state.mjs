@@ -18,6 +18,9 @@ import { canvasSelectionProblems } from "./canvas-registry.mjs";
 import { readMediaReviews } from "./media-review.mjs";
 import { activeJobConflict, isProcessAlive, listJobs } from "./job.mjs";
 import { generationProblems } from "./generation-journal.mjs";
+import { voiceAcceptanceProblems } from "./audio-readiness.mjs";
+import { audioSourceProblems } from "./audio-sources.mjs";
+import { audioQcProblems } from "./audio-qc.mjs";
 
 export const WORKFLOW_VERSION = 1;
 export const WORKFLOW_STAGES = [
@@ -183,11 +186,11 @@ export function deliveryUnits(project) {
   const config = configOf(project);
   const plan = deliveryPlanOf({ config, shots: shotsOf(project) });
   if (plan.error) return [];
-  if (!plan.per_episode) return [{ id: "main", film: "07_delivery/film.mp4", timeline: "06_edit/timeline.json", qc: "07_delivery/qc-report.json", acceptance: "07_delivery/content-acceptance.json", kit: "07_delivery/publish-kit.md" }];
+  if (!plan.per_episode) return [{ id: "main", film: "07_delivery/film.mp4", timeline: "06_edit/timeline.json", qc: "07_delivery/qc-report.json", acceptance: "07_delivery/content-acceptance.json", audio_qc: "07_delivery/audio-qc.json", kit: "07_delivery/publish-kit.md" }];
   const episodes = [...new Set(shotsOf(project).map((shot) => Number(shot.episode_id ?? 1)))].sort((a, b) => a - b);
   return episodes.map((episode) => {
     const id = `E${String(episode).padStart(2, "0")}`;
-    return { id, film: `07_delivery/${id}.mp4`, timeline: `06_edit/timeline-${id}.json`, qc: `07_delivery/episodes/${id}/qc-report.json`, acceptance: `07_delivery/episodes/${id}/content-acceptance.json`, kit: `07_delivery/episodes/${id}/publish-kit.md` };
+    return { id, film: `07_delivery/${id}.mp4`, timeline: `06_edit/timeline-${id}.json`, qc: `07_delivery/episodes/${id}/qc-report.json`, acceptance: `07_delivery/episodes/${id}/content-acceptance.json`, audio_qc: `07_delivery/episodes/${id}/audio-qc.json`, kit: `07_delivery/episodes/${id}/publish-kit.md` };
   });
 }
 const frameLocations = (project) => Object.fromEntries(shotsOf(project).map((shot, index) => {
@@ -246,20 +249,20 @@ export function stageInputs(project, id) {
     assets: ["04_storyboard/storyboard.json", "05_assets/asset-manifest.json", "05_assets/asset-tasks.json", "08_records/reference-audit.json"],
     frames: ["04_storyboard/storyboard.json", "04_storyboard/must-hit.json"],
     videos: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video/video-tasks.json", "06_video/clips", "06_edit/b-route-sample.json"],
-    render: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json"],
-    review: ["04_storyboard/storyboard.json", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json"],
-    publish: ["00_producer/project.json", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json", "07_delivery/publish-kit.md"],
+    render: ["00_producer/project.json", "04_storyboard/storyboard.json", "06_video", "05_audio", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json"],
+    review: ["04_storyboard/storyboard.json", "05_audio", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json"],
+    publish: ["00_producer/project.json", "05_audio", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json", "07_delivery/publish-kit.md"],
   }[id] || [];
   if (id === "frames") return [...base, ...Object.values(frameEvidence(project)).filter(Boolean).map((item) => item.file)];
   if (id === "assets") return [...base, ...(config.channels?.route === "C" ? [] : ["05_assets/master", "05_assets/assets"])];
   if (id === "videos" && config.channels?.route === "C") {
     return [...base, ...shotsOf(project).map((shot) => footageFile(project, shot)).filter(Boolean)];
   }
-  if (["render", "review", "publish"].includes(id)) return [...base, ...deliveryUnits(project).flatMap((unit) => [unit.film, unit.timeline, unit.qc, ...(["review", "publish"].includes(id) ? [unit.acceptance] : []), ...(id === "publish" ? [unit.kit] : [])])];
+  if (["render", "review", "publish"].includes(id)) return [...base, ...deliveryUnits(project).flatMap((unit) => [unit.film, unit.timeline, unit.qc, ...(id === "review" ? [unit.audio_qc] : []), ...(["review", "publish"].includes(id) ? [unit.acceptance] : []), ...(id === "publish" ? [unit.audio_qc, unit.kit] : [])])];
   return base;
 }
 
-const REVIEW_ACCEPTANCE = /(^|\/)content-acceptance\.json$/;
+const REVIEW_ACCEPTANCE = /(^|\/)(content-acceptance|audio-qc)\.json$/;
 
 export function stageFingerprint(project, id, { pendingReviewAcceptance = false } = {}) {
   // 内容验收文件在 review 待验收期间是输出，不能作为输入；通过后必须重新成为
@@ -413,17 +416,18 @@ export function stageProblems(project, id, { approval = false, approving = false
     return problems;
   }
   if (id === "videos") {
-    if (route === "C") return shots.filter((shot) => !footageFile(project, shot)).map((shot) => `${shot.shot_id}：缺少用户实拍片段。`);
+    if (route === "C") return [...voiceAcceptanceProblems(project), ...shots.filter((shot) => !footageFile(project, shot)).map((shot) => `${shot.shot_id}：缺少用户实拍片段。`)];
     const journalProblems = generationProblems(project, { stage: "video" });
+    const audioProblems = voiceAcceptanceProblems(project);
     if (route === "B") {
-      return [...journalProblems, ...deliveryUnits(project).flatMap((unit) => {
+      return [...journalProblems, ...audioProblems, ...deliveryUnits(project).flatMap((unit) => {
         const timeline = readJson(file(project, unit.timeline));
         return timeline ? sampleGateProblems(project, timeline, unit.timeline).map((problem) => `${unit.id}：${problem}`) : [`${unit.id}：路线 B 缺少时间线与样张验收，不能进入正式渲染。`];
       })];
     }
     const tasks = readJson(file(project, "06_video/video-tasks.json"))?.tasks || [];
     const rows = new Map(tasks.map((task) => [String(task.shot_id), task]));
-    return [...journalProblems, ...shots.flatMap((shot) => {
+    return [...journalProblems, ...audioProblems, ...shots.flatMap((shot) => {
       const task = rows.get(String(shot.shot_id));
       const output = task?.output_file || `06_video/clips/${shot.shot_id}.mp4`;
       if (!task) return [`${shot.shot_id}：未进入本阶段视频任务台账。`];
@@ -433,16 +437,20 @@ export function stageProblems(project, id, { approval = false, approving = false
     })];
   }
   if (id === "render") {
-    return deliveryUnits(project).flatMap((unit) => {
+    return [...voiceAcceptanceProblems(project), ...audioSourceProblems(project), ...deliveryUnits(project).flatMap((unit) => {
       const problems = [unit.timeline, unit.film, unit.qc].filter((relative) => !fs.existsSync(file(project, relative))).map((relative) => `${unit.id}：缺少本次渲染产物 ${relative}。`);
       const qc = readJson(file(project, unit.qc), {});
       if (!Array.isArray(qc.checks) || qc.checks.some((check) => check.ok !== true)) problems.push(`${unit.id}：技术 QC 未通过或没有逐项检查记录。`);
       return problems;
-    });
+    })];
   }
-  if (id === "review") return deliveryUnits(project).flatMap((unit) => contentAcceptanceProblems(project, unit).map((problem) => `${unit.id}：${problem}`));
+  if (id === "review") return deliveryUnits(project).flatMap((unit) => [
+    ...contentAcceptanceProblems(project, unit).map((problem) => `${unit.id}：${problem}`),
+    ...audioQcProblems(project, unit).map((problem) => `${unit.id}：${problem}`),
+  ]);
   if (id === "publish") {
-    return deliveryUnits(project).flatMap((unit) => {
+    const audioProblems = audioSourceProblems(project);
+    return [...audioProblems, ...deliveryUnits(project).flatMap((unit) => {
       const problems = [];
       if (!fs.existsSync(file(project, unit.kit))) {
         problems.push(`${unit.id}：缺少本阶段发布记录 ${unit.kit}。`);
@@ -457,7 +465,7 @@ export function stageProblems(project, id, { approval = false, approving = false
       // 旧发布包不能替代当前内容验收：发布包、成片、时间线或 QC 任一变化，
       // 都必须重新完整看片确认后才能进入人工发布确认。
       return [...problems, ...contentAcceptanceProblems(project, unit).map((problem) => `${unit.id}：${problem}`)];
-    });
+    })];
   }
   return [`未知阶段 ${id}。`];
 }

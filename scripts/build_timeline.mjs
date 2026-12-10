@@ -10,6 +10,8 @@ import {
   run,
 } from "./lib/ffmpeg.mjs";
 import { outputSpecOf, outputSpecProblems } from "./lib/output-spec.mjs";
+import { resolveVoiceFile } from "./lib/audio-readiness.mjs";
+import { readJson } from "./lib/canvas-runtime.mjs";
 import { findFrameFile, loadTimeline } from "./lib/timeline.mjs";
 import { missingRouteAClips, productionGateProblems } from "./lib/production-gate.mjs";
 import { writeAutoProfile } from "./lib/auto-profile.mjs";
@@ -182,6 +184,7 @@ const segmentLinkMode = String(projectConfig.segment_link_mode || "parallel")
   .trim()
   .toLowerCase();
 const scriptFile = path.join(project, "02_script/script.json");
+const voiceManifest = readJson(path.join(project, "05_audio/voice-manifest.json"), null);
 const scriptLines = fs.existsSync(scriptFile)
   ? (() => {
       const parsed = JSON.parse(fs.readFileSync(scriptFile, "utf8").replace(/^\uFEFF/, ""));
@@ -379,8 +382,8 @@ for (const [index, shot] of shots.entries()) {
   const voiceFiles = shot.voice_file
     ? [path.resolve(project, shot.voice_file)].filter((file) => fs.existsSync(file))
     : lineIds
-        .map((id) => path.join(project, "05_audio/voice", `${id}.mp3`))
-        .filter((file) => fs.existsSync(file));
+        .map((id) => resolveVoiceFile(project, id, voiceManifest)?.absolute)
+        .filter(Boolean);
   // 原生对白镜头的台词由视频模型直接生成，成片保留片段原声；
   // 这类镜头不能再要求后期 TTS 文件，否则会在时间线阶段假报“缺配音”。
   const nativeDialogue = shot.native_dialogue === true;
@@ -390,9 +393,7 @@ for (const [index, shot] of shots.entries()) {
     lineIds.length &&
     voiceFiles.length < lineIds.length
   ) {
-    const missing = lineIds.filter(
-      (id) => !fs.existsSync(path.join(project, "05_audio/voice", `${id}.mp3`)),
-    );
+    const missing = lineIds.filter((id) => !resolveVoiceFile(project, id, voiceManifest));
     problems.push(`${shotId}: 找不到配音 ${missing.join(", ")}；先运行 build_voice.mjs`);
   }
   if (shot.voice_file && !fs.existsSync(path.resolve(project, shot.voice_file))) {

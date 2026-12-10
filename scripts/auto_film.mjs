@@ -19,6 +19,8 @@ import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { enforceDirectingGates } from "./lib/directing-gates.mjs";
 import { writeAutoProfile } from "./lib/auto-profile.mjs";
 import { deliveryPlanOf } from "./lib/delivery-plan.mjs";
+import { audioReadiness, resolveVoiceFile, voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
+import { audioSourceProblems } from "./lib/audio-sources.mjs";
 import {
   isRouteB,
   readJsonFile as readRouteSampleFile,
@@ -436,7 +438,7 @@ function findMissingVoice() {
           ? [shot.dialogue_id]
           : [];
     for (const id of lineIds) {
-      if (!fs.existsSync(path.join(project, "05_audio/voice", `${id}.mp3`))) {
+      if (!resolveVoiceFile(project, id)) {
         missing.push(`${shot.shot_id || "(未命名)"}:${id}`);
       }
     }
@@ -510,6 +512,13 @@ if (args["no-voice"]) {
 const allowSilentRequested = Boolean(args["allow-silent"]);
 const allowSilent = lines.length === 0 || allowSilentRequested;
 const pendingContentReview = [];
+const audioGateProblems = args["b-sample"]
+  ? audioReadiness(project).problems
+  : [...voiceAcceptanceProblems(project), ...audioSourceProblems(project)];
+if (audioGateProblems.length) {
+  console.error(`${args["b-sample"] ? "样张声音就绪" : "声音就绪"}闸门未通过：\n${audioGateProblems.map((item) => `- ${item}`).join("\n")}`);
+  process.exit(2);
+}
 if (allowSilent) {
   console.warn(
     lines.length === 0

@@ -153,6 +153,23 @@ node .codex/skills/ai-film-studio-canvas/scripts/auto_film.mjs `
 
 配音清单生成后，`05_audio/voice-manifest.json` 的每句 `duration` 就是口型窗口的真实长度。`prepare_video_tasks.mjs` 和 `plan_continuity.mjs` 会用它反过来卡 `shot.duration`：音轨超长直接阻断，不再等视频生成完才发现。
 
+## 付费视频前的声音闸门
+
+有后期配音台词时，配音必须在进入 `videos` 前完成，不能等渲染阶段再补。`canvas_workflow.mjs --stage videos` 会检查：
+
+1. `voice-manifest.json` 对应当前 `script.json`（清单写入 `script_sha256`）；旧清单必须刷新。
+2. 分镜引用的每句台词都有音频文件。默认按清单的 `file` 找，兼容 `mp3/wav/m4a`；Ref2VA 的 `audio_reference: { "line_id": "L001" }` 使用同一规则。
+3. 清单里每句都有真实 `duration`，并已通过镜头时长校验。
+4. 有一次整批试听留痕：
+
+```powershell
+node .codex/skills/ai-film-studio-canvas/scripts/voice_acceptance.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/voice_acceptance.mjs --project "outputs/项目" `
+  --approve --note "已整批试听：读音、表演和镜头时长通过"
+```
+
+这是一次整批确认，不是逐句打断。任一句台词、分镜引用或音频文件变化，旧确认自动失效。只有原生对白（`native_dialogue: true`）的镜头不要求 TTS 文件，但必须在对应视频片段生成后检查原声台词。
+
 ## 静帧预演
 
 用 `render_film.mjs` 把首帧按分镜时长排成视频，带配音与字幕，不生成 AI 视频。检查：
@@ -175,6 +192,38 @@ node .codex/skills/ai-film-studio-canvas/scripts/auto_film.mjs `
 4. **音乐**：对白下压到 -18～-22 dB；转折/兑现处再抬起。
 
 用耳机和手机外放各听一遍。常见问题：音乐盖人声、爆音、底噪忽大忽小、静音突兀。
+
+## 声音来源、授权与成片质检
+
+`05_audio/music/` 和 `05_audio/sfx/` 中的每个文件，以及分镜 `music` / `sfx` 声明的每个文件，都要在 `05_audio/audio-sources.json` 中登记：
+
+```json
+{
+  "music": [
+    {
+      "file": "05_audio/music/bed.mp3",
+      "sha256": "<文件哈希>",
+      "license": "commercial",
+      "source": "<来源说明或链接>",
+      "evidence": "08_records/rights/music-license.md"
+    }
+  ],
+  "sfx": []
+}
+```
+
+先运行 `audit_audio_sources.mjs --project <项目> --init` 建台账，再由人补齐 `license` / `source` / `evidence`。`evidence` 填项目内凭证文件路径（文件必须存在），或公开 HTTPS 授权链接。`license` 只接受 `commercial`、`licensed`、`original`、`public-domain`、`cc0`。引用文件哈希变化或来源没写清，`render` 与 `publish` 阶段都会阻断；项目级 `rights.music` 也必须是 `true`。
+
+技术 QC 会记录中途静音区间，但自动响度与静音检查不能代替听验。成片出来后再逐项登记：
+
+```powershell
+node .codex/skills/ai-film-studio-canvas/scripts/review_audio.mjs --project "outputs/项目"
+node .codex/skills/ai-film-studio-canvas/scripts/review_audio.mjs --project "outputs/项目" `
+  --mark "voice_clarity=pass,music_duck=pass,silence_balance=pass,native_dialogue=pass,mix_loudness=pass" `
+  --note "耳机与手机外放各听一遍；对白清楚，音乐未盖人声"
+```
+
+记录写到 `07_delivery/audio-qc.json`（按集时写到该集目录），绑定当前成片、时间线与技术 QC；任一变化都要重新试听。
 
 ## 正式配音验收
 
@@ -199,6 +248,9 @@ node .codex/skills/ai-film-studio-canvas/scripts/auto_film.mjs `
 - [ ] 静帧预演能讲清故事
 - [ ] 对白、音乐、音效分轨可替换
 - [ ] 口型路线已确定并写进分镜
+- [ ] 配音整批试听记录绑定当前剧本、分镜与音频
+- [ ] 音乐/音效来源与授权台账完整
+- [ ] 成片声音专项验收已逐项留痕
 
 ## 常见错误
 

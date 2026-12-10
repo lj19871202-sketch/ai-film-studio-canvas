@@ -228,7 +228,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 { "shot_id": "S003", "audio_reference": { "line_id": "L001", "use": "timbre" } }
 ```
 
-只写 `line_id` 时按配音约定找 `05_audio/voice/<line_id>.wav`；文件不存在或越出项目目录会直接阻断该镜，不会静默跳过。需要多段参考时，`audio_reference` 可以写成数组，按声明顺序对应 `Audio 1..N`：
+只写 `line_id` 时先读取 `voice-manifest.json` 的实际文件，再按 `mp3/wav/m4a` 顺序兼容查找 `05_audio/voice/<line_id>.*`；文件不存在或越出项目目录会直接阻断该镜，不会静默跳过。需要多段参考时，`audio_reference` 可以写成数组，按声明顺序对应 `Audio 1..N`：
 
 ```json
 {

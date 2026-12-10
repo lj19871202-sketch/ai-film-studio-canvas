@@ -648,9 +648,27 @@ function check(name, ok, detail) {
   checks.push({ name, ok, detail });
 }
 
+const silenceResult = audio
+  ? run(ffmpeg, ["-hide_banner", "-i", file, "-af", "silencedetect=n=-45dB:d=2.5", "-f", "null", "-"], { allowFail: true })
+  : { stdout: "", stderr: "" };
+const silenceIntervals = [];
+const silenceText = `${silenceResult.stderr}\n${silenceResult.stdout}`;
+for (const match of silenceText.matchAll(/silence_start:\s*([\d.]+)[\s\S]*?silence_end:\s*([\d.]+)\s*\|\s*silence_duration:\s*([\d.]+)/g)) {
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  if (end - start > 0.5 && start > 0.1 && end < duration - 0.1) silenceIntervals.push({ start, end, duration: Number(match[3]) });
+}
+
 check("视频流", Boolean(video), video ? `${video.codec_name} ${video.width}x${video.height}` : "没有视频流");
 check("时长", duration > 0.5, `${duration.toFixed(2)} 秒`);
 check("音频流", Boolean(audio), audio ? `${audio.codec_name} ${audio.sample_rate}Hz ${audio.channels}ch` : "没有音频流");
+check(
+  "静音区间",
+  true,
+  silenceIntervals.length
+    ? `检测到需人工听辨的区间：${silenceIntervals.map((item) => `${item.start.toFixed(1)}–${item.end.toFixed(1)}s`).join("、")}`
+    : "未检测到 2.5 秒以上中途静音；自动检测不代替人工听验",
+);
 const expectedSpec = outputSpecOf(projectConfig, timelineData);
 const expectedDimensions = expectedSpec.resolution
   ? expectedSpec
@@ -793,6 +811,7 @@ const report = {
   audio_codec: audio?.codec_name,
   loudness,
   true_peak: truePeak,
+  silence_intervals: silenceIntervals,
   black_frames: blackFrames,
   freezes,
   unexpected_freezes: unexpectedFreezes,

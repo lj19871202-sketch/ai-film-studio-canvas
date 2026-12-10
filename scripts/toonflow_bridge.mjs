@@ -497,7 +497,7 @@ if (allowPaid && !args["skip-preflight"]) {
   );
   const preflight = spawnSync(
     process.execPath,
-    [preflightScript, "--project", project],
+    [preflightScript, "--project", project, "--stage", args["frames-only"] ? "frames" : "videos"],
     { encoding: "utf8", windowsHide: true },
   );
   if (preflight.stdout) process.stdout.write(preflight.stdout);

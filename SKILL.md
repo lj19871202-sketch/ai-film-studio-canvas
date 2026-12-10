@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持内置浏览器或 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.17.1"
+  version: "1.18.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -171,11 +171,11 @@ node $s/canvas_registry.mjs --apply --project $p
 - **Model Engine**：`model-prompt-specs` + `model-prompt-adapter` + 专用 renderer；先定模型/线路，再选提示词规范。
 - **Quality Control Center**：`quality_control.mjs` 只读汇总 13 阶段、问题账本、修复队列、审核缓存、生成后验收与成本数据；未知成本保持 `Unknown`，不推算金额。
 
-**文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。待审批阶段在执行完成到人工确认之间若输入或验收对象变化，也会直接失效，不能继续用旧结果审批。人工阶段的审批只绑定本阶段真正决定的字段：后续写规格、渠道或风格不会反过来让上游审批失效，但本阶段决策字段一变（例如立项后改题材、规格后改分辨率）就立即失效。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；单集内容验收写入 `07_delivery/content-acceptance.json`，七项逐项记录，不能一键全过。
+**文件存在不等于阶段完成**：每阶段必须有当前输入摘要、执行开始/结束和证据；人工阶段另存带说明、来源与确认时间的审批。上游输入或媒体变化、上游重新执行后，本阶段和下游旧通过自动失效。待审批阶段在执行完成到人工确认之间若输入或验收对象变化，也会直接失效，不能继续用旧结果审批。人工阶段的审批只绑定本阶段真正决定的字段：后续写规格、渠道或风格不会反过来让上游审批失效，但本阶段决策字段一变（例如立项后改题材、规格后改分辨率）就立即失效。资产审批写入 `00_producer/asset-approval.json`；首帧逐镜记录与全量审批分别为 `04_storyboard/must-hit.json`、`04_storyboard/frame-approval.json`；单集内容验收写入 `07_delivery/content-acceptance.json`，七项逐项记录；声音验收写入同目录 `audio-qc.json`。
 
 目录输入按递归文件 SHA 计算，目录内改图也会使审批失效。资产审批记录当前清单中的逐资产文件 SHA；首帧审批同时绑定分镜与全部首帧。只有全部校验通过后才写独立审批与阶段通过，不保留“文件已通过、阶段未通过”的半成品记录。纯本地前置阶段不启动画布 MCP；`--prepare` / `--deliver` 逐阶段推进，只校验当前阶段的真实前置。
 
-系列项目按 `E01/E02...` 分别校验时间线、成片、QC、七项内容验收和发布包；每集验收写入对应 `07_delivery/episodes/EXX/content-acceptance.json`，全部集通过后才允许发布。`--combine-series` 的正式合集仍使用 `06_edit/timeline.json`、`07_delivery/film.mp4` 和主交付目录的验收记录；`06_edit/timeline-master.json` 只用于逐集完成后的衍生母版，不能替代逐集 QC 与内容验收。
+系列项目按 `E01/E02...` 分别校验时间线、成片、技术 QC、七项内容验收、声音专项验收和发布包；每集验收分别写入 `07_delivery/episodes/EXX/content-acceptance.json` 与 `audio-qc.json`，全部集通过后才允许发布。`--combine-series` 的正式合集仍使用 `06_edit/timeline.json`、`07_delivery/film.mp4` 和主交付目录的验收记录；`06_edit/timeline-master.json` 只用于逐集完成后的衍生母版，不能替代逐集 QC 与内容验收。
 
 同一画布的现有创作/生成节点由原技能的成熟脚本创建和维护；新增的 `canvas_hub.mjs --sync-delivery` 将配音与成片镜像到同一画布。它们共享连接，不是第二条独立工作流。
 
@@ -409,7 +409,12 @@ node $s/review_media.mjs --project $p --session "<验收会话ID>" --task P02 `
 
 路线 A 先全量 `video-tasks.json`，再试点/批量；路线 B 先样张验收；路线 C 使用用户实拍素材。视频付费生成须由用户单独明确授权，不能因资产已授权而自动放行。
 
+有后期配音台词时，先生成/更新配音，再用真实时长校验分镜，并整批试听确认后才能进入 `videos`。更改配音、BGM 或音效会让渲染及后续验收失效。音乐和音效须先记录来源/授权，成片 `review` 还要逐项做声音听验。
+
 ```powershell
+# 有后期对白时，先生成配音并整批试听确认；API TTS 仍需单独的付费授权。
+node $s/build_voice.mjs --project $p
+node $s/voice_acceptance.mjs --project $p --approve --note "已整批试听：读音、表演和镜头时长通过"
 node $s/prepare_video_tasks.mjs --project $p --handle 1
 node $s/toonflow_bridge.mjs --project $p --handle 1 --dry-run-config
 # 实际视频生成仅在用户明确授权后：
@@ -418,12 +423,15 @@ node $s/canvas_workflow.mjs --project $p --prepare --generate-video --allow-paid
 # 视频、渲染、内容验收、发布逐阶段推进；长阶段在对话中必须后台执行。
 node $s/canvas_workflow.mjs --project $p --stage videos --detach --allow-paid --budget-note "视频生成批次与额度已确认"
 node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
+# 首次使用 BGM/SFX 时创建来源台账，补齐来源、授权和凭证后再渲染。
+node $s/audit_audio_sources.mjs --project $p --init
 node $s/canvas_workflow.mjs --project $p --stage render --detach
 node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
 node $s/canvas_workflow.mjs --project $p --stage review --detach
 node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
-# review_content.mjs 逐项标记后，登记本阶段人工验收。
-node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看片，七项验收与接缝证据已逐项复核"
+# review_content.mjs 与 review_audio.mjs 分别逐项通过后，登记本阶段人工验收。
+node $s/review_audio.mjs --project $p --mark "voice_clarity=pass,music_duck=pass,silence_balance=pass,native_dialogue=na,mix_loudness=pass" --note "耳机和手机外放均已听验"
+node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看片和听音，内容与声音验收均逐项复核"
 node $s/canvas_workflow.mjs --project $p --stage publish --detach
 node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
 # 发布包生成后停在 awaiting_approval；核对封面取帧、标题候选与平台清单后再确认。

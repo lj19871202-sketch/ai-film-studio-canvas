@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readJson } from "./canvas-runtime.mjs";
 
 /**
  * Ref2VA 音频参考：逐镜显式声明才启用。
@@ -36,22 +37,26 @@ export function resolveShotAudioReference(project, shot) {
 function resolveOne(project, raw) {
   const spec = typeof raw === "string" ? { file: raw } : raw;
   const declared = String(spec?.file || spec?.path || "").trim();
-  // 只写 line_id 时按配音清单约定落到 05_audio/voice/<line_id>.wav。
-  const file =
-    declared ||
-    (spec?.line_id
-      ? `05_audio/voice/${String(spec.line_id).trim()}.wav`
-      : "");
-  if (!file) {
+  const lineId = String(spec?.line_id || "").trim();
+  const candidates = declared ? [declared] : [];
+  if (!declared && lineId) {
+    // 配音输出已统一为 mp3，但真人替换或旧项目可能保留 wav/m4a。
+    const manifest = readJson(path.join(project, "05_audio/voice-manifest.json"), null);
+    const manifestFile = (manifest?.lines || []).find((line) => String(line?.line_id) === lineId)?.file;
+    if (manifestFile) candidates.push(String(manifestFile));
+    for (const extension of ["mp3", "wav", "m4a"]) candidates.push(`05_audio/voice/${lineId}.${extension}`);
+  }
+  if (!candidates.length) {
     return { error: "audio_reference 需要 file 或 line_id" };
   }
-  const abs = path.isAbsolute(file) ? file : path.resolve(project, file);
-  if (!fs.existsSync(abs)) {
-    return { error: `音频参考不存在：${file}` };
+  const file = candidates.find((candidate) => fs.existsSync(path.isAbsolute(candidate) ? candidate : path.resolve(project, candidate)));
+  if (!file) {
+    return { error: `音频参考不存在：${declared || lineId}` };
   }
+  const abs = path.isAbsolute(file) ? file : path.resolve(project, file);
   const rel = path.relative(project, abs).replaceAll("\\", "/");
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-    return { error: `音频参考必须放在项目目录内：${file}` };
+    return { error: `音频参考必须放在项目目录内：${declared || lineId}` };
   }
   const use = AUDIO_REFERENCE_USES[String(spec?.use || "").trim()]
     ? String(spec.use).trim()

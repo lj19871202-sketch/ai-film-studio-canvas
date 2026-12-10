@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./lib/workflow-state.mjs";
+import { voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
+import { audioSourceProblems } from "./lib/audio-sources.mjs";
 import { canvasCredentialProblems, canvasSelectionProblems } from "./lib/canvas-registry.mjs";
 import { canvasConfigOf, generationSourceOf, usesComputerUseGeneration } from "./lib/canvas-provider.mjs";
 import { probeCanvasContract } from "./lib/canvas-mcp.mjs";
@@ -551,6 +553,14 @@ async function execute(id) {
   const uiGenerationMode = uiGenerationModeFor(id);
   workflow.start(id);
   try {
+    if (id === "videos" && config.channels?.route !== "C") {
+      const problems = voiceAcceptanceProblems(project);
+      if (problems.length) throw Object.assign(new Error(`付费视频前声音闸门未通过：\n${problems.join("\n")}`), { code: 2 });
+    }
+    if (id === "render") {
+      const problems = [...voiceAcceptanceProblems(project), ...audioSourceProblems(project)];
+      if (problems.length) throw Object.assign(new Error(`渲染前声音闸门未通过：\n${problems.join("\n")}`), { code: 2 });
+    }
     await assertCanvasContract(id);
     if (["intake", "spec", "channels", "style", "script", "storyboard"].includes(id)) {
       jobPhase(`${id}:check`);
@@ -777,8 +787,10 @@ async function execute(id) {
       for (const unit of deliveryUnits(project)) {
         try { await runtime.run("review_content.mjs", ["--project", project, "--film", unit.film, "--timeline", unit.timeline, "--qc", unit.qc, "--init"]); }
         catch (error) { if (error.code !== 2) throw error; }
+        try { await runtime.run("review_audio.mjs", ["--project", project, "--film", unit.film, "--timeline", unit.timeline, "--qc", unit.qc]); }
+        catch (error) { if (error.code !== 2) throw error; }
       }
-      workflow.finish(id, "awaiting_approval", { evidence: deliveryUnits(project).map((unit) => `${unit.id}：${unit.acceptance}`) });
+      workflow.finish(id, "awaiting_approval", { evidence: deliveryUnits(project).map((unit) => `${unit.id}：${unit.acceptance} + ${unit.audio_qc}`) });
       return;
     }
     if (id === "videos") {

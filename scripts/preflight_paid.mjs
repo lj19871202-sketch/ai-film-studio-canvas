@@ -9,6 +9,7 @@ import {
   resolveLipSync,
 } from "./lib/lip-sync.mjs";
 import { resolveShotAudioReferences } from "./lib/audio-reference.mjs";
+import { voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
 import {
   audioReferenceLimit,
   imageReferenceLimit,
@@ -36,12 +37,13 @@ if (args.help) {
 
   --board <相对路径>   分镜文件，默认 04_storyboard/storyboard.json
   --shots <S001,S002>  只检查指定镜头；默认全量
+  --stage <frames|videos> 生成阶段；videos 才检查配音前置闸门
   --strict             把建议也当失败
 
 退出码：0 = 通过；2 = 有硬冲突；1 = 输入缺失。`);
   process.exit(0);
 }
-for (const flag of ["project", "board", "shots"]) {
+for (const flag of ["project", "board", "shots", "stage"]) {
   if (args[flag] === true) {
     console.error(`--${flag} 需要一个值。`);
     process.exit(1);
@@ -117,6 +119,7 @@ const wanted = args.shots
   : null;
 
 const errors = [];
+if (args.stage === "videos") errors.push(...voiceAcceptanceProblems(project));
 const warnings = [];
 let ref2vaNoVideoRefCount = 0;
 const creation = creationGateProblems(project, config);

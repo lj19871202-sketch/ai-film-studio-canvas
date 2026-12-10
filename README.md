@@ -4,10 +4,10 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.17.1-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-1.18.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
-[![Tests](https://img.shields.io/badge/tests-89%20cases-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Tests](https://img.shields.io/badge/tests-offline%20suite-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Codex Skill](https://img.shields.io/badge/Codex-Skill-6f42c1.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 
 [快速开始](#快速开始) · [13 阶段](#13-阶段工作流) · [画布接入](#画布接入) · [项目结构](#项目结构) · [测试](#测试) · [部署](DEPLOYMENT.md)
@@ -29,6 +29,8 @@
 - **单画布全链路**：故事、剧本、分镜、资产、首帧、视频、配音、成片、质检和交付都在同一张画布上完成。
 - **13 阶段状态机**：未通过前一步不能执行下一步；人工选择、资产验收、首帧验收和内容验收分别留痕。
 - **变更自动失效**：上游文件、分镜、资产、首帧或审批对象变化，下游旧通过自动变为 `stale` 或 `blocked`。
+- **声音前置闸门**：付费视频前核对配音清单、音频文件和整批试听留痕；配音/BGM/SFX 变化会使渲染及声音验收失效。
+- **声音授权与听验**：音乐、音效按文件哈希登记来源和授权；成片技术 QC 之外，声音听验逐项记录并绑定当前成片。
 - **画布可选**：每次重新加载技能先选择画布，历史画布作为候选，也可以注册新画布。
 - **生成源可选**：其他画布或工具只提供部分能力时，用 `--add-source` 登记为生成源；生成源不要求 MCP，网页端或独立应用都可以；模型经渠道预检并入 `channels`，网页优先用 Codex 内置浏览器提交，遇到原生文件选择窗口时仅该窗口临时交给 Computer Use，独立应用或不兼容网页才整体回退 Computer Use，结果回灌 Toonflow 节点。
 - **模型提示词规范**：按完整 `provider/modelId` 精确匹配提示词模板、参考标签、语言和长度上限；支持 `prompt_language=en|bilingual` 的中英对照，缺英文块在分镜阶段阻断。
@@ -88,16 +90,23 @@ flowchart TB
 | 7 | `canvas` | 单画布同步且本地与画布一致 | `.canvas-sync.json` |
 | 8 | `assets` | 资产任务、清单、参考审计、看图登记通过 | 资产清单、资产审批 |
 | 9 | `frames` | 每个镜头首帧与 MUST-HIT 绑定且人工确认 | 首帧、`frame-approval.json` |
-| 10 | `videos` | 路线 A/B/C 的逐镜任务成功且输入未过期 | `video-tasks.json`、逐镜片段 |
-| 11 | `render` | 时间线、成片、技术 QC 全部通过 | `film.mp4`、`qc-report.json` |
-| 12 | `review` | 七项内容验收逐项通过并带说明/时间 | `content-acceptance.json` |
-| 13 | `publish` | 发布包与画布交付节点完成 | `publish-kit.md`、交付节点 |
+| 10 | `videos` | 有后期对白时，配音清单与剧本一致、文件齐全、整批试听确认通过；再完成逐镜任务 | `voice-acceptance.json`、`video-tasks.json`、逐镜片段 |
+| 11 | `render` | 声音来源/授权台账通过；时间线、成片、技术 QC 全部通过 | `audio-sources.json`、`film.mp4`、`qc-report.json` |
+| 12 | `review` | 七项内容验收和声音专项听验逐项通过并带说明/时间 | `content-acceptance.json`、`audio-qc.json` |
+| 13 | `publish` | 发布包与画布交付节点完成，音乐/音效授权未过期 | `publish-kit.md`、交付节点 |
 
 > 人工阶段必须先执行到 `awaiting_approval`，再用 `--approve <阶段> --note "<依据>"` 登记通过。空说明、未执行或验收对象变化都会被拒绝。
 
+### 声音闸门
+
+- 有后期对白：`videos` 前生成配音、核对真实时长，并用 `voice_acceptance.mjs --approve --note ...` 做一次整批试听确认；改剧本、分镜或音频后需重验。
+- 使用 BGM/SFX：`audit_audio_sources.mjs --init` 生成模板，补齐每个实际引用文件的哈希、授权类型、来源和凭证；改文件后旧授权记录失效。
+- 成片 `review`：在七项内容验收之外，用 `review_audio.mjs` 逐项记录对白、混音、静音、原生对白和响度听验；记录绑定当前成片、时间线与技术 QC。
+- 变更配音、音乐或音效会让 `render` 及其后的验收/发布过期，不会重跑已通过的视频生成。
+
 ## 横向引擎
 
-13 阶段保持原样；质量控制不新增第 14 阶段，而是作为横切能力挂在 `videos` 与 `render` 之间：
+13 阶段保持原样；声音与质量闸门作为横切能力附着在既有阶段：配音在 `videos` 前确认，声音来源/授权在 `render` 与 `publish` 检查，成片声音听验在 `review` 留痕。
 
 | 引擎 | 实现 | 作用 |
 |---|---|---|
@@ -534,8 +543,6 @@ node --test --test-concurrency=1 $tests
 ```
 
 离线测试覆盖状态机、画布注册表与契约、模型绑定与提示词规范、渠道与风格闸门、首帧/资产就绪、任务对账与重试预算、审核缓存和问题账本、修复审批/授权、质量闸门、视频渲染、内容验收、部署与画布会话等。完整回归需要 Node.js 18+；涉及媒体抽帧、渲染与 Route B 的测试还需要可用的 FFmpeg/FFprobe。
-
-本次本机回归共 89 项，83 项通过；其余 6 项因本机未检测到 FFmpeg/FFprobe 而无法完成，包括预检、生产渲染、质量复审与 Route B 样张相关测试。安装并配置这两个媒体工具后，请重新运行完整回归。
 
 质量整合增补：审核缓存完整性、当前 ReviewReport 的 `report_id`/字段兼容、问题账本幂等、跨 Take 追踪、局部依赖图、质量中枢只读报告、未关闭高风险问题阻断与生成后验收哈希校验。
 
