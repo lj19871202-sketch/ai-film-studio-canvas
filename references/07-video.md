@@ -113,14 +113,14 @@ node scripts/reconcile_generations.mjs --project "<项目>" --json
 node scripts/reconcile_generations.mjs --project "<项目>" --recover
 ```
 
-同一镜头默认最多生成 3 次（`budget.max_generation_attempts`）。`unknown` 不消耗次数但会阻断重提；达到上限后必须人工批准：
+同一镜头跨所有渠道默认最多生成 3 次（`budget.max_generation_attempts`）：Toonflow MCP、网页、独立应用共用同一本逐镜台账，换渠道、换模型或改提示词都不能重置次数。界面渠道必须先执行 `ui_generation.mjs --mark <任务ID> --status submitting` 预留额度，再点击生成；`unknown` 不消耗次数但会阻断重提。达到上限后停止自动返工，转人工核对问题等级、根因和修复变量；只有人工确认后才批准一次：
 
 ```powershell
-node scripts/toonflow_bridge.mjs --project "<项目>" --shots S001 --allow-paid `
-  --approve-retry S001 --approve-retry-by producer --approve-retry-note "<根因与修改点>"
+node scripts/ui_generation.mjs --project "<项目>" --approve-retry S001 `
+  --by producer --note "<根因与修改点>"
 ```
 
-每次只改一个变量。同类失败连续出现时先停，不要继续换种子或改提示词绕过次数限制。
+Toonflow MCP 渠道仍使用 `toonflow_bridge.mjs --approve-retry`。一次人工批准只消费一次额外额度；再次超限仍转人工，不会自动连续批准。每次只改一个变量。同类失败连续出现时先停，不要继续换种子或改提示词绕过次数限制。
 
 ## 修复生成的两级审批
 

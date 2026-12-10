@@ -12,8 +12,16 @@ import { syncAssetManifest } from "./asset-manifest.mjs";
 import { cropSceneGrid } from "./scene-grid.mjs";
 import { GRID_PRESETS } from "./style-library.mjs";
 import { listAllCanvasNodes } from "./canvas-nodes.mjs";
+import {
+  approveExtraRetry,
+  beginGeneration,
+  maxAttemptsOf,
+  readGenerationJournal,
+  retryState,
+  updateGeneration,
+} from "./generation-journal.mjs";
 
-export const UI_TASK_STATUSES = ["pending_ui_submit", "submitted", "succeeded", "failed", "reconciled"];
+export const UI_TASK_STATUSES = ["pending_ui_submit", "submitting", "submitted", "succeeded", "failed", "unknown", "reconciled"];
 export const UI_STAGES = ["assets", "frames", "videos"];
 export const GENERATION_SOURCE_INTAKE = "08_records/generation-source/intake";
 
@@ -508,7 +516,7 @@ export function beginUiGeneration({ project, stage, budgetNote, fromUser = false
 
 export function markUiTask({ project, id, status, note = "", evidence = "" }) {
   if (!UI_TASK_STATUSES.includes(status) || ["pending_ui_submit", "reconciled"].includes(status)) {
-    throw new Error(`--status 只能是 submitted / succeeded / failed。`);
+    throw new Error(`--status 只能是 submitting / submitted / succeeded / failed / unknown。`);
   }
   if (status !== "failed" && !String(evidence || "").trim()) {
     throw new Error(`--status ${status} 必须提供 --evidence <项目内截图>，证明本轮界面操作。`);
@@ -517,7 +525,7 @@ export function markUiTask({ project, id, status, note = "", evidence = "" }) {
   if (!plan) throw new Error("还没有界面生成计划；先运行 ui_generation.mjs --plan。");
   const task = (plan.tasks || []).find((item) => item.id === id || item.task_id === id || item.shot_id === id);
   if (!task) throw new Error(`计划中找不到任务 "${id}"。`);
-  if (status !== "failed") {
+  if (!["failed", "unknown"].includes(status)) {
     const problems = uiApprovalProblems(project, plan);
     if (problems.length) throw new Error(problems.join("\n"));
   }
@@ -534,6 +542,55 @@ export function markUiTask({ project, id, status, note = "", evidence = "" }) {
     }
     evidenceRel = path.relative(project, absolute).replaceAll("\\", "/");
   }
+  const isVideo = plan.stage === "videos";
+  if (isVideo && status === "submitting") {
+    if (!["pending_ui_submit", "failed", "unknown"].includes(task.status)) {
+      throw new Error(`${task.id} 当前状态为 ${task.status}，不能重复预留提交。`);
+    }
+    const config = readJson(path.join(project, "00_producer/project.json"), {});
+    const shotId = task.shot_id || task.task_id;
+    const existing = readGenerationJournal(project).entries.find(
+      (item) => item.shot_id === shotId && item.stage === "video" &&
+        item.channel === "computer-use" && item.status === "submitting",
+    );
+    const entry = existing || beginGeneration(project, {
+      shotId,
+      stage: "video",
+      nodeId: task.node_id,
+      provider: task.provider || null,
+      modelId: task.model_id || null,
+      mode: "computer-use",
+      channel: "computer-use",
+      prompt: task.prompt || "",
+      request: {
+        prompt_sha256: task.prompt_sha256 || null,
+        model: `${task.provider || "?"}/${task.model_id || "?"}`,
+        expected_output: task.expected_output,
+      },
+      maxAttempts: maxAttemptsOf(config),
+    });
+    task.generation_journal_id = entry.journal_id;
+    task.attempt_no = entry.attempt_no;
+  } else if (isVideo && status === "submitted") {
+    if (!task.generation_journal_id) {
+      throw new Error(`${task.id} 尚未预留生成次数；点击生成前先执行 --mark <任务ID> --status submitting。`);
+    }
+    if (!["submitting", "pending_ui_submit"].includes(task.status)) {
+      throw new Error(`${task.id} 当前状态为 ${task.status}，不能重复记为 submitted。`);
+    }
+    updateGeneration(project, task.generation_journal_id, {
+      status: "accepted",
+      submitted_at: new Date().toISOString(),
+      note: "界面已确认提交",
+    });
+  } else if (isVideo && ["succeeded", "failed", "unknown"].includes(status) && task.generation_journal_id) {
+    updateGeneration(project, task.generation_journal_id, {
+      status: status === "unknown" ? "unknown" : status,
+      ...(status === "succeeded" ? { output_file: task.expected_output } : {}),
+      ...(status === "failed" ? { error: String(note || "界面生成失败") } : {}),
+      note: status === "unknown" ? "界面提交结果不确定，需人工核实后再继续" : `界面结果：${status}`,
+    });
+  }
   task.status = status;
   task.events = Array.isArray(task.events) ? task.events : [];
   task.events.push({
@@ -547,6 +604,22 @@ export function markUiTask({ project, id, status, note = "", evidence = "" }) {
   plan.plan_sha256 = planDigest(plan);
   writeJson(uiPlanFile(project), plan);
   return task;
+}
+
+export function approveUiVideoRetry({ project, shotId, by, note = "" }) {
+  const config = readJson(path.join(project, "00_producer/project.json"), {});
+  return approveExtraRetry(project, {
+    shotId,
+    stage: "video",
+    by,
+    note,
+    maxAttempts: maxAttemptsOf(config),
+  });
+}
+
+export function uiVideoRetryStatus(project, shotId) {
+  const config = readJson(path.join(project, "00_producer/project.json"), {});
+  return retryState(project, { shotId, stage: "video", maxAttempts: maxAttemptsOf(config) });
 }
 
 function collectPaths(value, output = []) {
@@ -630,7 +703,9 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
       if (entry.status === "failed") { failed += 1; continue; }
       const submitted = (entry.events || []).some((event) => ["submitted", "succeeded"].includes(event.status));
       if (!submitted) {
-        entry.reconcile_note = "缺少界面提交留痕；先运行 --mark submitted 并保存截图。";
+        entry.reconcile_note = plan.stage === "videos"
+          ? "缺少界面提交留痕；视频先运行 --mark submitting 预留预算，再提交并记录 submitted。"
+          : "缺少界面提交留痕；先运行 --mark submitted 并保存截图。";
         pending += 1;
         continue;
       }
@@ -675,6 +750,18 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
         }
       }
       entry.status = "reconciled";
+      if (entry.generation_journal_id) {
+        const existing = readGenerationJournal(project).entries.find(
+          (item) => item.journal_id === entry.generation_journal_id,
+        );
+        if (existing) {
+          updateGeneration(project, entry.generation_journal_id, {
+            status: "succeeded",
+            output_file: entry.expected_output,
+            note: "界面回填完成",
+          });
+        }
+      }
       delete entry.reconcile_note;
       entry.file = entry.expected_output;
       ready += 1;

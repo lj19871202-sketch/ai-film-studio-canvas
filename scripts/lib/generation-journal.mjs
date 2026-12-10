@@ -151,9 +151,17 @@ export function retryState(project, { shotId, stage = "video", maxAttempts = DEF
   };
 }
 
-export function approveExtraRetry(project, { shotId, stage = "video", by, note = "" }) {
+export function approveExtraRetry(project, { shotId, stage = "video", by, note = "", maxAttempts = null }) {
   if (!shotId) throw new Error("--approve-retry 必须指定镜头 ID");
   if (!by) throw new Error("--approve-retry 必须用 --by 记录批准人");
+  if (!String(note || "").trim()) throw new Error("--approve-retry 必须记录人工审核的根因与修改方案 --note");
+  let projectConfig = {};
+  try {
+    projectConfig = JSON.parse(fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8").replace(/^\uFEFF/, ""));
+  } catch {}
+  const retry = retryState(project, { shotId, stage, maxAttempts: maxAttempts || maxAttemptsOf(projectConfig) });
+  if (!retry.exhausted) throw new Error(`${shotId} 尚未达到生成上限，无需额外重试批准。`);
+  if (retry.approval) throw new Error(`${shotId} 已有尚未消费的一次性人工批准，不能重复批准。`);
   const journal = readGenerationJournal(project);
   const approval = {
     approval_id: crypto.randomUUID(),
@@ -161,7 +169,7 @@ export function approveExtraRetry(project, { shotId, stage = "video", by, note =
     stage,
     approved_by: by,
     approved_at: new Date().toISOString(),
-    note: String(note || ""),
+    note: String(note).trim(),
     consumed_at: null,
   };
   journal.retry_approvals.push(approval);
@@ -176,6 +184,7 @@ export function beginGeneration(project, {
   provider = null,
   modelId = null,
   mode = null,
+  channel = "mcp",
   prompt = "",
   request = null,
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
@@ -195,11 +204,12 @@ export function beginGeneration(project, {
 
   const retry = retryState(project, { shotId, stage, maxAttempts });
   if (retry.exhausted && !retry.approval) {
+    const approvalCommand = channel === "computer-use"
+      ? `node scripts/ui_generation.mjs --project "<项目>" --approve-retry ${shotId} --by <批准人> --note "<根因与改动>"`
+      : `node scripts/toonflow_bridge.mjs --project "<项目>" --shots ${shotId} --allow-paid --approve-retry ${shotId} --approve-retry-by <批准人> --approve-retry-note "<根因与改动>"`;
     const error = new Error(
       `${shotId} 已达到生成上限 ${maxAttempts} 次（retry_budget_exhausted）。` +
-        `先检查失败原因；确需额外生成时由人执行 ` +
-        `node scripts/toonflow_bridge.mjs --project "<项目>" --shots ${shotId} ` +
-        `--allow-paid --approve-retry ${shotId} --approve-retry-by <批准人>。`,
+        `已停止自动生成，转人工核对失败原因与修改方案；确需额外生成时由人执行 ${approvalCommand}。`,
     );
     error.code = 4;
     throw error;
@@ -218,6 +228,7 @@ export function beginGeneration(project, {
     provider,
     model_id: modelId,
     mode,
+    channel,
     status: "submitting",
     attempt_no: retry.consumed + 1,
     prompt_sha256: promptSha,

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  approveUiVideoRetry,
   beginUiGeneration,
   buildUiPlan,
   markUiTask,
@@ -14,6 +15,7 @@ import {
   uiApprovalFile,
   uiApprovalProblems,
 } from "../lib/ui-generation.mjs";
+import { beginGeneration, updateGeneration } from "../lib/generation-journal.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const skillDir = path.resolve(here, "..", "..");
@@ -439,6 +441,12 @@ try {
   markUiTask({
     project: sourceProject,
     id: regenVideoPlan.tasks[0].id,
+    status: "submitting",
+    evidence: "08_records/ui-generation/evidence/source-submit.png",
+  });
+  markUiTask({
+    project: sourceProject,
+    id: regenVideoPlan.tasks[0].id,
     status: "submitted",
     note: "已在生成源网页端提交视频",
     evidence: "08_records/ui-generation/evidence/source-submit.png",
@@ -558,6 +566,115 @@ try {
   }, null, 2));
   const currentVideoPlan = await buildUiPlan({ project: refreshProject, stage: "videos", skillDir });
   assert.equal(currentVideoPlan.tasks.length, 0, "已落盘且未过期的视频不应重复提交");
+
+  const retryProject = path.join(root, "retry-project");
+  fs.mkdirSync(path.join(retryProject, "00_producer"), { recursive: true });
+  fs.writeFileSync(path.join(retryProject, "00_producer/project.json"), JSON.stringify({
+    title: "视频重试预算测试",
+    budget: { paid_allowed: true, max_generation_attempts: 2 },
+    canvas: {
+      provider: "ui-canvas",
+      workspace: "canvas",
+      board: "board",
+      generation_submit: "computer-use",
+      mcp: { transport: "http", url: `http://127.0.0.1:${port}/mcp` },
+    },
+  }, null, 2));
+  const retryEvidence = path.join(retryProject, "08_records/ui-generation/evidence/submit.png");
+  fs.mkdirSync(path.dirname(retryEvidence), { recursive: true });
+  fs.writeFileSync(retryEvidence, "png");
+  const retryTask = {
+    id: "video:S001",
+    shot_id: "S001",
+    kind: "video",
+    label: "S001 · 视频",
+    node_id: "n2",
+    expected_output: "06_video/clips/S001.mp4",
+    prompt: "retry prompt",
+    provider: "external",
+    model_id: "video-model",
+    status: "pending_ui_submit",
+    events: [],
+  };
+  const unknownTask = {
+    ...retryTask,
+    id: "video:S002",
+    shot_id: "S002",
+    status: "pending_ui_submit",
+    events: [],
+  };
+  const retryPlan = {
+    version: 1,
+    stage: "videos",
+    canvas: { provider: "ui-canvas", workspace: "canvas", board: "board", ui_target: "web" },
+    generation_submit: "computer-use",
+    created_at: new Date().toISOString(),
+    tasks: [retryTask, unknownTask],
+  };
+  retryPlan.plan_sha256 = planDigest(retryPlan);
+  fs.writeFileSync(path.join(retryProject, "00_producer/ui-generation-plan.json"), JSON.stringify(retryPlan, null, 2));
+  beginUiGeneration({ project: retryProject, stage: "videos", budgetNote: "视频返工测试", fromUser: true });
+  const mcpAttempt = beginGeneration(retryProject, {
+    shotId: "S001",
+    nodeId: "toonflow-video-node",
+    prompt: "MCP channel attempt",
+    maxAttempts: 2,
+  });
+  updateGeneration(retryProject, mcpAttempt.journal_id, { status: "failed", error: "MCP generation failed" });
+
+  assert.throws(
+    () => markUiTask({ project: retryProject, id: retryTask.id, status: "submitted", evidence: "08_records/ui-generation/evidence/submit.png" }),
+    /尚未预留生成次数/,
+    "网页视频必须先预留次数，不能直接记 submitted",
+  );
+  const firstReserve = markUiTask({ project: retryProject, id: retryTask.id, status: "submitting", note: "第 1 次提交", evidence: "08_records/ui-generation/evidence/submit.png" });
+  assert.equal(firstReserve.attempt_no, 2, "MCP 生成已消费同一逐镜预算");
+  const firstSubmit = markUiTask({
+    project: retryProject,
+    id: retryTask.id,
+    status: "submitted",
+    evidence: "08_records/ui-generation/evidence/submit.png",
+  });
+  assert.equal(firstSubmit.attempt_no, 2);
+  assert.throws(
+    () => markUiTask({ project: retryProject, id: retryTask.id, status: "submitting", evidence: "08_records/ui-generation/evidence/submit.png" }),
+    /不能重复预留/,
+  );
+  markUiTask({ project: retryProject, id: retryTask.id, status: "failed", note: "质量不达标" });
+  assert.throws(
+    () => markUiTask({ project: retryProject, id: retryTask.id, status: "submitting", evidence: "08_records/ui-generation/evidence/submit.png" }),
+    (error) => error.code === 4 && /retry_budget_exhausted/.test(error.message),
+    "超过 max_generation_attempts 后必须停止自动生成",
+  );
+  approveUiVideoRetry({ project: retryProject, shotId: "S001", by: "producer", note: "已定位根因" });
+  const approvedReserve = markUiTask({ project: retryProject, id: retryTask.id, status: "submitting", evidence: "08_records/ui-generation/evidence/submit.png" });
+  assert.equal(approvedReserve.attempt_no, 3, "人工批准一次只放行一次");
+  markUiTask({
+    project: retryProject,
+    id: retryTask.id,
+    status: "submitted",
+    evidence: "08_records/ui-generation/evidence/submit.png",
+  });
+  markUiTask({ project: retryProject, id: retryTask.id, status: "failed", note: "额外生成仍未通过" });
+  assert.throws(
+    () => markUiTask({ project: retryProject, id: retryTask.id, status: "submitting", evidence: "08_records/ui-generation/evidence/submit.png" }),
+    (error) => error.code === 4 && /retry_budget_exhausted/.test(error.message),
+    "一次人工批准用尽后，不得自动获得下一次额外额度",
+  );
+
+  markUiTask({ project: retryProject, id: unknownTask.id, status: "submitting", evidence: "08_records/ui-generation/evidence/submit.png" });
+  markUiTask({
+    project: retryProject,
+    id: unknownTask.id,
+    status: "submitted",
+    evidence: "08_records/ui-generation/evidence/submit.png",
+  });
+  markUiTask({ project: retryProject, id: unknownTask.id, status: "unknown", note: "网页断线", evidence: "08_records/ui-generation/evidence/submit.png" });
+  assert.throws(
+    () => markUiTask({ project: retryProject, id: unknownTask.id, status: "submitting", evidence: "08_records/ui-generation/evidence/submit.png" }),
+    /对账|未对账/,
+    "unknown 必须阻断重提",
+  );
 
   console.log("ui-generation：计划、授权、证据、回填与资产清单均通过");
 } finally {

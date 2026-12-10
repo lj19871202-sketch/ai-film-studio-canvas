@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import {
   GENERATION_SOURCE_INTAKE,
+  approveUiVideoRetry,
   beginUiGeneration,
   buildUiPlan,
   markUiTask,
@@ -11,6 +12,7 @@ import {
   reconcileUiGeneration,
   uiApprovalProblems,
   uiPlanProblems,
+  uiVideoRetryStatus,
 } from "./lib/ui-generation.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -24,8 +26,10 @@ if (args.help) {
   --plan --stage assets|frames|videos   扫描已配置节点，生成界面提交计划
   --begin --stage <阶段> --allow-paid --from-user --budget-note "<说明>"
                                         登记本轮界面提交的用户付费授权
-  --mark <任务ID> --status submitted|succeeded|failed --evidence <截图> [--note <说明>]
+  --mark <任务ID> --status submitting|submitted|succeeded|failed|unknown --evidence <截图> [--note <说明>]
                                         记录界面提交/结果证据
+  --approve-retry <镜头ID> --by <批准人> --note <根因与修改方案>
+                                        视频达到生成上限后，人工批准一次额外生成
   --reconcile [--stage <阶段>]          从画布节点回填已完成的媒体并更新台账
   --status                              只读查看计划进度
 
@@ -33,6 +37,9 @@ if (args.help) {
 授权文件：00_producer/ui-generation-approval.json
 双语任务的 submit 版与 review 版分别写入 prompt / prompt_reference；
 界面工具只提交 prompt，prompt_reference 用于人工核对，不能只带单语版。
+视频任务点击前必须先 --mark <任务ID> --status submitting 预留一次生成次数；
+默认每镜最多 3 次（budget.max_generation_attempts），MCP 与界面提交共用该上限。
+达到上限后停止自动生成，由人核对原因后 --approve-retry 放行一次。
 没有授权时 --mark submitted/succeeded 会被拒绝；submitted/succeeded 必须带项目内截图，失败记录可以先写。`);
   process.exit(0);
 }
@@ -81,6 +88,15 @@ function printStatus(plan, project) {
             (Number.isFinite(task.duration) ? `；${task.duration}s` : "")
           : ""),
     );
+    if (plan.stage === "videos" && (task.shot_id || task.task_id)) {
+      const retry = uiVideoRetryStatus(project, task.shot_id || task.task_id);
+      const state = retry.approval
+        ? "；已获人工额外重试授权（仅一次）"
+        : retry.exhausted
+          ? "；已达上限，等待人工决定"
+          : `；剩余 ${retry.remaining}/${retry.max_attempts}`;
+      console.log(`  生成次数 ${retry.consumed}/${retry.max_attempts}${state}`);
+    }
   }
 }
 
@@ -149,6 +165,18 @@ try {
       evidence: args.evidence ? String(args.evidence) : "",
     });
     console.log(args.json ? JSON.stringify(task, null, 2) : `已记录 ${task.id} → ${task.status}`);
+  } else if (args["approve-retry"]) {
+    const approval = approveUiVideoRetry({
+      project,
+      shotId: String(args["approve-retry"]),
+      by: args.by ? String(args.by) : "",
+      note: args.note ? String(args.note) : "",
+    });
+    console.log(
+      args.json
+        ? JSON.stringify(approval, null, 2)
+        : `已批准 ${approval.shot_id} 额外生成一次；批准人 ${approval.approved_by}。`,
+    );
   } else if (args.reconcile) {
     const result = await reconcileUiGeneration({
       project,

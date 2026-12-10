@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持内置浏览器或 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "1.17.0"
+  version: "1.17.1"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -77,7 +77,7 @@ node $s/canvas_registry.mjs --apply --project $p
 1. 先跑 `canvas_workflow.mjs --stage assets|frames|videos --detach`。脚本只配置节点，阶段停在 `awaiting_ui`，并写 `00_producer/ui-generation-plan.json`；不会调用生成接口，也不会计费。
 2. 读取计划，逐项核对节点标签、模型、比例和提示词。计划与画布不一致时停止，先修配置，不能边点边改提示词。
 3. 界面提交是付费动作。取得用户明确授权后运行 `ui_generation.mjs --begin --allow-paid --from-user --budget-note "<额度与范围>"`；没有这份授权，`--mark submitted/succeeded` 会被拒绝。
-4. 网页目标优先使用 Codex 内置浏览器的现有标签页和 DOM 控件；整阶段复用同一标签页与浏览器会话。网页上传若弹出 Windows/macOS 原生文件选择窗口，仅该窗口切换到 Computer Use，按计划中的工作区绝对路径选择文件；窗口关闭后核对网页已显示正确文件名/缩略图/数量，再回到原 Codex 内置浏览器标签页继续网页操作。不要因此整批切换到外部浏览器或新建标签页。仅在内置浏览器不可用、无法登录/操作网页或不能保存项目内截图证据时，才将网页阶段整体回退到外部浏览器 Computer Use；独立应用始终使用 Computer Use。按计划点击生成，每次提交/完成用 `ui_generation.mjs --mark <任务ID> --status submitted|succeeded|failed --evidence <项目内截图>` 留痕。掉线后先用 `--status` 核对授权与任务状态，再复用原标签页/窗口续接，不重复建计划或重提未知状态任务。没有可用界面工具时停在 `awaiting_ui`，让用户手动提交后记录同样的证据。
+4. 网页目标优先使用 Codex 内置浏览器的现有标签页和 DOM 控件；整阶段复用同一标签页与浏览器会话。网页上传若弹出 Windows/macOS 原生文件选择窗口，仅该窗口切换到 Computer Use，按计划中的工作区绝对路径选择文件；窗口关闭后核对网页已显示正确文件名/缩略图/数量，再回到原 Codex 内置浏览器标签页继续网页操作。不要因此整批切换到外部浏览器或新建标签页。仅在内置浏览器不可用、无法登录/操作网页或不能保存项目内截图证据时，才将网页阶段整体回退到外部浏览器 Computer Use；独立应用始终使用 Computer Use。视频点击生成前必须先用 `ui_generation.mjs --mark <任务ID> --status submitting --evidence <项目内截图>` 预留逐镜次数；只有预留成功才可点击。点击后记 `submitted`，结果记 `succeeded|failed|unknown`。Toonflow MCP、网页和独立应用视频共用 `budget.max_generation_attempts` 与 `generation-journal.json`，默认每镜 3 次；超限立即停止自动生成并转人工核对，只有人工执行 `--approve-retry <镜头ID> --by <批准人> --note <根因与修改>` 才一次放行。掉线后先用 `--status` 核对授权与任务状态，再复用原标签页/窗口续接，不重复建计划或重提未知状态任务。没有可用界面工具时停在 `awaiting_ui`，让用户手动提交后记录同样的证据。
 5. 运行 `ui_generation.mjs --reconcile --stage <阶段>` 从画布节点回填媒体、更新台账和资产清单，再重跑 `canvas_workflow.mjs --stage <阶段>`。回填只接受本轮授权后、有 `submitted` 留痕的节点媒体；计划输出路径里的旧文件不算完成，媒体时间早于授权也会保持待完成。回填不通过时阶段仍是 `awaiting_ui`，不能进入联系表或人工验收。
 
 外部生成源复用同一套界面提交流程，但项目同时保留：
@@ -369,14 +369,14 @@ node $s/canvas_workflow.mjs --project $p --job-resume <批次ID>
 
 `--detach` 立即返回 `batch_id`，主 turn 可以结束；后台进程继续生成。`--job-status` 只读 `00_producer/jobs/*.summary.json`，不给模型返回完整任务清单。`--job-resume` 支持 `assets / frames / videos`：先查未完成任务的原节点状态，`timeout` 不等于失败。
 
-视频提交另有 `00_producer/generation-journal.json` 任务台账。提交前先写 `submitting` 和幂等键，拿到回执后记录 `accepted / provider_task_id`；超时或断开只记 `unknown`。`unknown / accepted / running / recovery_pending` 以及“远端成功但本地无视频”都会阻断重提，必须先运行：
+所有渠道的视频提交都写入 `00_producer/generation-journal.json`。MCP 在调用生成前写 `submitting` 和幂等键；网页/应用必须先用 `ui_generation.mjs --mark <任务ID> --status submitting` 预留预算，再点击；拿到回执后记录 `accepted / provider_task_id` 或界面 `submitted`。超时或断开只记 `unknown`。`unknown / accepted / running / recovery_pending` 以及“远端成功但本地无视频”都会阻断重提，必须先运行：
 
 ```powershell
 node $s/reconcile_generations.mjs --project $p --json
 node $s/reconcile_generations.mjs --project $p --recover
 ```
 
-对账只查状态，不调用生成、不取消任务、不重试。只有明确 `failed / cancelled / confirmed_absent` 才允许再次提交。每个镜头默认最多 3 次生成（`budget.max_generation_attempts`），达到上限后必须由人批准一次额外重试：
+对账只查状态，不调用生成、不取消任务、不重试。只有明确 `failed / cancelled / confirmed_absent` 才允许再次提交。各渠道按 `shot_id` 共用默认 3 次生成预算（`budget.max_generation_attempts`）；达到上限后停止自动返工并转人工审核，记录批准人、时间、根因和修改方案后，一次只放行一笔额外生成：
 
 ```powershell
 node $s/toonflow_bridge.mjs --project $p --shots S001 --allow-paid `
@@ -562,7 +562,8 @@ node $s/post_generation_review.mjs --project $p --shot S001 --accept `
 | `model_source.mjs --status <任务ID>` | 查询模型源任务状态 | 只读 |
 | `ui_generation.mjs --plan --stage <阶段>` | 生成界面提交计划 | 只配置，不提交、不计费 |
 | `ui_generation.mjs --begin --allow-paid --from-user --budget-note <说明>` | 登记本轮界面提交的用户付费授权 | 缺少授权时拒绝记录提交成功 |
-| `ui_generation.mjs --mark <任务ID> --status <状态> --evidence <截图>` | 记录界面提交/结果证据 | `submitted/succeeded` 必须带项目内截图 |
+| `ui_generation.mjs --mark <任务ID> --status <状态> --evidence <截图>` | 预留视频次数并记录界面提交/结果证据 | 视频先 `submitting` 再点击；`submitted/succeeded` 必须带项目内截图 |
+| `ui_generation.mjs --approve-retry <镜头ID> --by <批准人> --note <根因>` | 人工批准一笔超限视频生成 | 每次只放行一次，仍需本轮付费授权 |
 | `ui_generation.mjs --reconcile --stage <阶段>` | 从画布节点回填媒体并更新台账 | 未完成时退出码 3，阶段保持 awaiting_ui |
 | `cu_model_probe.mjs --plan --media <类型>` | 生成可选的网页端/应用端模型探测计划 | 生成源优先；只读，不提交、不计费 |
 | `cu_model_probe.mjs --record --media <类型> --label <显示名> --evidence <截图>` | 登记网页端或应用界面的模型观察结果 | 缺少截图或身份只能候选 |

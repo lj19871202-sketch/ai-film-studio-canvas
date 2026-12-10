@@ -91,7 +91,7 @@ test("retry budget is per shot and unknown does not consume it", () => {
     (error) => error.code === 4 && /retry_budget_exhausted/.test(error.message),
   );
 
-  approveExtraRetry(project, { shotId: "S003", by: "producer", note: "confirmed by human" });
+  approveExtraRetry(project, { shotId: "S003", by: "producer", note: "confirmed by human", maxAttempts: 2 });
   const third = beginGeneration(project, {
     shotId: "S003",
     nodeId: "node-3",

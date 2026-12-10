@@ -168,7 +168,15 @@ node scripts/ui_generation.mjs --project <项目> --begin --stage assets `
 - 批次内按顺序处理计划任务。只有登录过期、目标标签页/窗口确实关闭或控制会话失效时才重新连接；优先枚举并绑定已打开的目标，不要重复启动或新建同一网页。
 
 1. 按 `label` / `node_id` 定位节点，确认模型、比例、提示词。
-2. 点击该节点的生成按钮。一次只提交计划内的一批，不能顺手提交计划外节点。
+2. 视频节点点击前，先预留一次生成额度；如果次数上限已满，命令会阻断，必须交人工决定，禁止先点后补记：
+
+```powershell
+node scripts/ui_generation.mjs --project <项目> --mark S001 `
+  --status submitting --note "第 1 次提交前预留" `
+  --evidence 08_records/ui-generation/evidence/S001-before-submit.png
+```
+
+资产和首帧仍按原流程提交，不使用视频逐镜次数预算。点击视频节点前确认预留成功，再点击生成按钮；一次只提交计划内的一批，不能顺手提交计划外节点。
 3. 每次提交后记录：
 
 双语视频任务必须核对计划里的 `prompt` 与 `prompt_reference`：`prompt` 是实际提交版，
@@ -180,6 +188,15 @@ node scripts/ui_generation.mjs --project <项目> --mark C01 `
   --status submitted --note "已点击生成，节点 n1" `
   --evidence 08_records/ui-generation/evidence/assets-C01-submitted.png
 ```
+
+视频任务同样将状态记为 `submitted`；它必须对应前一步已写入的 `generation_journal_id`。MCP、网页和独立应用使用同一本 `generation-journal.json`，默认每镜最多 3 次。若提示 `retry_budget_exhausted`，停止自动操作，人工审查失败原因和拟修改项；只有确认继续时才执行：
+
+```powershell
+node scripts/ui_generation.mjs --project <项目> --approve-retry S001 `
+  --by <批准人> --note "已确认失败根因与本次修改"
+```
+
+该批准只释放一次额度，不能批量解除上限；后续仍须重新取得界面付费授权。提交状态无法核实时记为 `unknown` 并停止，不得重提，先由人工确认网页/应用任务是否已受理。
 
 4. 界面显示成功或失败后记录结果：
 
@@ -221,12 +238,12 @@ node scripts/canvas_workflow.mjs --project <项目> --stage assets --detach
 - 更新 `asset-tasks.json` / `frame-tasks.json` / `video-tasks.json`。
 - 资产阶段同步更新 `asset-manifest.json`。
 
-回填退出码 3 表示仍有待完成或失败项，阶段保持 `awaiting_ui`。先查界面和节点状态，不要重复点击已成功的节点。
+回填退出码 3 表示仍有待完成或失败项，阶段保持 `awaiting_ui`。先查界面和节点状态，不要重复点击已成功的节点。视频任务显示达到次数上限时，不再作为普通 `awaiting_ui` 操作继续点击；停止生成，由人工核对后明确记录一次性重试批准。
 
 ## 7. 禁止事项
 
 - 不得把 `awaiting_ui` 当成已通过，也不得手工改台账冒充回填。
 - 不得在界面操作中修改提示词、模型、比例或参考图来“碰运气”。
 - 不得用截图、空文件或旧媒体冒充本次生成。
-- 不得跳过用户付费授权；`--mark submitted/succeeded` 没有有效授权会被拒绝。
+- 不得跳过用户付费授权；`--mark submitted/succeeded` 没有有效授权会被拒绝。视频另须先 `--mark --status submitting` 预留逐镜预算。
 - 不得用界面提交代替资产、首帧或内容验收；这些仍是独立人工闸门。

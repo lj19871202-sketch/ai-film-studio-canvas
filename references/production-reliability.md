@@ -17,7 +17,7 @@
 
 任何会改变像素、声音、时长或费用的字段变化，都创建新候选，不覆盖旧请求。临时下载 URL 不参与指纹，真实素材摘要要参与。
 
-当前 Toonflow 视频提交已把这些字段落到 `00_producer/generation-journal.json`：每条记录保存 `journal_id`、`shot_id`、`node_id`、`prompt_sha256`、`request_fingerprint`、`idempotency_key`、`provider_task_id`、`attempt_no`、`output_file` 和 `output_sha256`。`toonflow_bridge.mjs` 在调用 `node:generateVideo` 之前先写 `submitting`；拿到回执才写 `accepted`；超时或断开只写 `unknown`。不能用“本地没有视频”推断任务不存在。
+所有视频渠道都把这些字段落到 `00_producer/generation-journal.json`：每条记录保存 `journal_id`、`shot_id`、`node_id`、`prompt_sha256`、`request_fingerprint`、`idempotency_key`、`provider_task_id`、`attempt_no`、`output_file` 和 `output_sha256`，并记录提交渠道。`toonflow_bridge.mjs` 在调用 `node:generateVideo` 之前先写 `submitting`；网页/应用必须在点击前由 `ui_generation.mjs` 预留；明确接收后记为已提交；超时或断开只写 `unknown`。不能用“本地没有视频”推断任务不存在。
 
 ## 状态机
 
@@ -98,14 +98,14 @@ Toonflow 路线已落地：`toonflow_bridge.mjs` 每次成功先归档 `06_video
 
 每次重试只改一个变量。达到一半预算仍无进展，就切换模式、拆分镜头、降低复杂度或换方案，不得无限重抽。同一候选连续 2–3 次同类失败，视为系统性问题，不再换种子。
 
-Toonflow 视频已执行硬限制：`00_producer/project.json` 的 `budget.max_generation_attempts` 默认 3，按 `shot_id` 统计，不按提示词指纹统计，改提示词不能绕过。`unknown / submitting / reconciling` 不消耗次数，但会阻断重提；明确 `failed / cancelled` 才计数。达到上限后只能由人批准一次额外重试：
+所有视频渠道（Toonflow MCP、网页和独立应用）统一执行硬限制：`00_producer/project.json` 的 `budget.max_generation_attempts` 默认 3，按 `shot_id` 统计，不按提示词指纹或渠道分别统计，换模型、换平台、改提示词都不能绕过。`unknown / submitting / reconciling` 不消耗次数，但会阻断重提；明确已提交或已失败的任务计数。界面渠道必须在点击生成前通过 `ui_generation.mjs --mark <任务ID> --status submitting` 预留额度。达到上限后自动流程停止并转人工核对；人工批准只放行一次：
 
 ```powershell
-node scripts/toonflow_bridge.mjs --project "<项目>" --shots S001 --allow-paid `
-  --approve-retry S001 --approve-retry-by producer --approve-retry-note "已定位根因，只改动作方向"
+node scripts/ui_generation.mjs --project "<项目>" --approve-retry S001 `
+  --by producer --note "已定位根因，只改动作方向"
 ```
 
-批准是一次性的，消费后自动失效；其他镜头不受影响。
+网页/应用界面渠道使用上面的命令；Toonflow MCP 使用 `toonflow_bridge.mjs --approve-retry` 参数。批准均记录批准人、时间和原因，一次性消费后失效；继续生成仍需单独的付费授权，其他镜头不受影响。
 
 ## 并发与断点
 
