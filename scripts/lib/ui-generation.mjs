@@ -501,10 +501,21 @@ export function beginUiGeneration({ project, stage, budgetNote, fromUser = false
   if (!isPaidAllowed(config.budget || {})) {
     throw new Error("当前项目未授权付费；先在立项 brief 中确认 budget.paid_allowed，再重新提交计划。");
   }
+  const existing = readJson(uiApprovalFile(project), null);
+  if (existing && uiApprovalProblems(project, plan).length === 0) {
+    if (String(existing.budget_note || "") !== note) {
+      const updated = { ...existing, budget_note: note, note_updated_at: new Date().toISOString() };
+      writeJson(uiApprovalFile(project), updated);
+      return updated;
+    }
+    return existing;
+  }
   const approval = {
     version: 1,
     stage: plan.stage,
     plan_sha256: planDigest(plan),
+    task_count: plan.tasks.length,
+    task_ids: plan.tasks.map((task) => task.id),
     approved: true,
     source: "user-confirmed",
     budget_note: note,

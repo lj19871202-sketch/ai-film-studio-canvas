@@ -149,14 +149,14 @@ node scripts/ui_generation.mjs --project <项目> --status
 
 ## 4. 用户授权
 
-界面提交前必须取得用户明确确认，然后：
+界面提交前必须向用户展示当前阶段的完整计划及费用范围，并取得一次覆盖整批计划的明确确认，然后：
 
 ```powershell
 node scripts/ui_generation.mjs --project <项目> --begin --stage assets `
   --allow-paid --from-user --budget-note "本批 4 张资产，仅限计划内节点"
 ```
 
-授权写入 `00_producer/ui-generation-approval.json`，并绑定当前计划摘要。重新生成计划或本轮全部回填完成后授权自动失效，不能跨轮复用。
+授权写入 `00_producer/ui-generation-approval.json`，并绑定当前计划摘要及任务清单。一次授权覆盖计划内全部任务；批内逐镜执行 `--mark submitting/submitted/succeeded/failed` 是提交和结果留痕，不是新的付费授权，不得因此逐镜再次询问。计划语义未变时，重复运行 `--begin` 会复用原授权，不重置授权时间。计划变化、扩大任务/费用范围或本轮全部回填完成后授权失效；此时才重新展示范围并询问。达到逐镜重试上限或状态为 `unknown` 时暂停相关镜头，转人工核实，不影响授权内其他未完成镜头继续。
 
 ## 5. 界面操作
 

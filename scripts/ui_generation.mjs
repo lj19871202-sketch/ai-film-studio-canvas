@@ -20,8 +20,8 @@ const args = parseArgs(process.argv.slice(2));
 if (args.help) {
   console.log(`用法：node scripts/ui_generation.mjs --project <项目> <命令>
 
-适用于画布 MCP 只能建节点/配提示词、不能在 MCP 内提交生成的画布。
-网页优先由 Codex 内置浏览器提交；独立应用或网页不兼容时由 Computer Use 提交。脚本只负责计划、授权留痕和结果回填。
+适用于画布 MCP 只能建节点/配提示词、不能在 MCP 内提交生成的画布，也适用于外部生成源。
+网页优先由 Codex 内置浏览器提交；第三方独立应用或网页不兼容时由 Computer Use 提交。脚本只负责计划、授权留痕和结果回填。
 
   --plan --stage assets|frames|videos   扫描已配置节点，生成界面提交计划
   --begin --stage <阶段> --allow-paid --from-user --budget-note "<说明>"
@@ -38,8 +38,8 @@ if (args.help) {
 双语任务的 submit 版与 review 版分别写入 prompt / prompt_reference；
 界面工具只提交 prompt，prompt_reference 用于人工核对，不能只带单语版。
 视频任务点击前必须先 --mark <任务ID> --status submitting 预留一次生成次数；
-默认每镜最多 3 次（budget.max_generation_attempts），MCP 与界面提交共用该上限。
-达到上限后停止自动生成，由人核对原因后 --approve-retry 放行一次。
+默认每镜最多 3 次（budget.max_generation_attempts），MCP、网页生成源和第三方应用生成源共用该上限。
+第 3 次明确失败后停止该镜自动生成；人工核对原因后，--approve-retry 才放行一次额外生成。
 没有授权时 --mark submitted/succeeded 会被拒绝；submitted/succeeded 必须带项目内截图，失败记录可以先写。`);
   process.exit(0);
 }
@@ -63,7 +63,7 @@ function printStatus(plan, project) {
     ? "任务已完成，不需要"
     : approvalProblems.length
       ? `无效/缺失（${approvalProblems.join("；")}）`
-      : "仍有效";
+      : `仍有效（整批覆盖 ${plan.tasks.length} 个任务；批内提交不需逐项重新确认）`;
   console.log(`本轮授权：${approvalText}`);
   if (plan.generation_source) {
     console.log(

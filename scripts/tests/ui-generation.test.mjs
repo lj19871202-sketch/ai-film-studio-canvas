@@ -138,6 +138,11 @@ try {
   );
   const approval = beginUiGeneration({ project, stage: "assets", budgetNote: "测试额度", fromUser: true });
   assert.equal(approval.approved, true);
+  assert.equal(approval.task_count, plan.tasks.length, "授权范围应明确覆盖当前整批计划");
+  assert.deepEqual(approval.task_ids, plan.tasks.map((task) => task.id));
+  const approvedAt = approval.approved_at;
+  const reusedApproval = beginUiGeneration({ project, stage: "assets", budgetNote: "恢复续跑", fromUser: true });
+  assert.equal(reusedApproval.approved_at, approvedAt, "同一计划重复 begin 应复用原授权，不重置授权时间");
   assert.ok(fs.existsSync(uiApprovalFile(project)));
 
   const evidence = path.join(project, "08_records/ui-generation/evidence/submit.png");
