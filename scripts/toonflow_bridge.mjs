@@ -19,6 +19,7 @@ import {
   preflightGenerationAuthorization,
 } from "./lib/generation-authorization.mjs";
 import { generationSubmissionDecision } from "./lib/generation-task.mjs";
+import { isConcurrencyRejection, videoUpstreamIds } from "./lib/video-concurrency.mjs";
 import {
   assertNoCanvasSplit,
   canvasBindingOf,
@@ -135,6 +136,8 @@ if (args.help) {
   --image-timeout <秒>   单张首帧等待上限，默认 300
   --frames-only          只处理首帧，不建视频节点，也不改写 video-tasks.json
   --concurrency <N>      首帧并发数（仅 --frames-only），默认 1
+  --video-concurrency <N> 视频提交并发上限，默认读 budget.video_concurrency 或 2
+  --video-concurrency <N> 视频等待并发上限（按渠道），默认 1
   --force-frames         已有首帧也重新配置/生成
   --no-frame-gen         不调用生图，只读已有首帧
   --keep-frame-nodes     保留“首帧生成”节点（默认生成后删除，保持画布干净）
@@ -187,6 +190,8 @@ if (!args.project || !fs.existsSync(project)) {
   --image-size <档位>    首帧尺寸档位，默认 2K
   --image-timeout <秒>   单张首帧等待上限，默认 300
   --concurrency <N>      首帧并发数（仅 --frames-only），默认 1
+  --video-concurrency <N> 视频提交并发上限，默认读 budget.video_concurrency 或 2
+  --video-concurrency <N> 视频等待并发上限（按渠道），默认 1
   --force-frames         已有首帧也重新配置/生成
   --no-frame-gen         不调用生图，只读已有首帧
   --keep-frame-nodes     保留“首帧生成”节点（默认生成后删除，保持画布干净）
@@ -531,15 +536,21 @@ const resolutionWanted = String(
 const imageSizeWanted = String(args["image-size"] || imageSizeFor(masterResolution));
 const imageTimeoutSec = Number(args["image-timeout"] || 300);
 const framesOnly = Boolean(args["frames-only"]);
-// 并发只开放给“各镜首帧互相独立”的 --frames-only。视频阶段有尾帧/尾段
-// 依赖，必须串行；这里传了也不生效，避免误以为能并行整条链路。
+// 首帧与视频提交使用独立并发参数；画布节点配置始终串行。
 const frameConcurrency = Number(args.concurrency ?? 1);
 if (!Number.isInteger(frameConcurrency) || frameConcurrency < 1 || frameConcurrency > 8) {
   console.error("--concurrency 必须是 1–8 的整数。");
   process.exit(1);
 }
+const configuredVideoConcurrency = Number(
+  args["video-concurrency"] ?? config.budget?.video_concurrency ?? 2,
+);
+if (!Number.isInteger(configuredVideoConcurrency) || configuredVideoConcurrency < 1 || configuredVideoConcurrency > 8) {
+  console.error("--video-concurrency 必须是 1–8 的整数。");
+  process.exit(1);
+}
 if (frameConcurrency > 1 && !framesOnly) {
-  console.warn("--concurrency 只在 --frames-only 生效；视频生成仍按镜头串行。");
+  console.warn("--concurrency 只在 --frames-only 生效；视频请使用 --video-concurrency。");
 }
 const forceFrames = Boolean(args["force-frames"]);
 const noFrameGen = Boolean(args["no-frame-gen"]);
@@ -621,6 +632,7 @@ const KNOWN_FLAGS = new Set([
   "image-timeout",
   "frames-only",
   "concurrency",
+  "video-concurrency",
   "force-frames",
   "no-frame-gen",
   "keep-frame-nodes",
@@ -2422,6 +2434,12 @@ if (framesOnly) {
   await runFramesOnly();
 }
 
+const videoJobs = new Map();
+let videoConcurrency = configuredVideoConcurrency;
+const waitVideoJobs = async () => {
+  if (videoJobs.size) await Promise.race(videoJobs.values());
+};
+
 for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   const globalIndex = shots.indexOf(shot);
   const previousShot = globalIndex > 0 ? shots[globalIndex - 1] : null;
@@ -2621,6 +2639,29 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     } else {
       const previousClipRel = `06_video/clips/${previousId}.mp4`;
       const previousClipAbs = path.resolve(project, previousClipRel);
+      const previousJob = videoJobs.get(previousId);
+      const declaredUpstreams = videoUpstreamIds({
+        shot_id: shotId,
+        tail_frame_from: tailRequested ? previousId : null,
+        reference_video_from: ref2vaRequested ? previousId : null,
+      });
+      if (previousJob && declaredUpstreams.includes(previousId)) {
+        console.log(`${shotId}: 等待依赖镜头 ${previousId} 成片…`);
+        await previousJob;
+        const upstreamSucceeded = results.some(
+          (item) => item.shot_id === previousId && item.status === "success",
+        );
+        if (!upstreamSucceeded) {
+          console.error(`${shotId}: 上游 ${previousId} 未成功生成，依赖镜头阻断。`);
+          results.push({
+            shot_id: shotId,
+            status: "blocked",
+            reason_code: "upstream_clip_missing",
+            error: `上游 ${previousId} 未成功，不能使用旧画布输出代替本轮依赖。`,
+          });
+          continue;
+        }
+      }
       const localReady = fs.existsSync(previousClipAbs);
       const previousOutput = localReady
         ? null
@@ -3593,6 +3634,8 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     );
   }
 
+  while (videoJobs.size >= videoConcurrency) await waitVideoJobs();
+
   let journalEntry = null;
   try {
     journalEntry = beginGeneration(project, {
@@ -3659,10 +3702,23 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       canvasTarget,
     );
   } catch (error) {
-    markSubmissionUnknown(project, journalEntry.journal_id, error);
-    record.status = "unknown";
-    record.reason_code = "submit_unknown";
-    record.error = `提交未得到明确回执：${error.message}；已记 unknown，先对账，不要重提。`;
+    if (isConcurrencyRejection(error)) {
+      videoConcurrency = 1;
+      updateGeneration(project, journalEntry.journal_id, {
+        status: "confirmed_absent",
+        reason_code: "channel_concurrency_rejected",
+        error: error.message,
+        note: "渠道明确拒绝并发提交；本次不自动重提，后续任务退回串行。",
+      });
+      record.status = "failed";
+      record.reason_code = "channel_concurrency_rejected";
+      record.error = `渠道拒绝并发提交；已将后续并发降为 1。本镜未自动重提：${error.message}`;
+    } else {
+      markSubmissionUnknown(project, journalEntry.journal_id, error);
+      record.status = "unknown";
+      record.reason_code = "submit_unknown";
+      record.error = `提交未得到明确回执：${error.message}；已记 unknown，先对账，不要重提。`;
+    }
     console.error(`${shotId}: ${record.error}`);
     results.push(record);
     taskMap.set(shotId, record);
@@ -3687,6 +3743,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   }
   record.status = "generating";
 
+  const videoJob = (async () => {
   const deadline = Date.now() + timeoutSec * 1000;
   let final = null;
   let lastJournalState = null;
@@ -3800,7 +3857,29 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   console.log(`${shotId}: ${record.status}${record.output_file ? ` → ${record.output_file}` : ""}`);
   results.push(record);
   taskMap.set(shotId, record);
+  })();
+  const settledVideoJob = videoJob
+    .catch((error) => {
+      updateGeneration(project, journalEntry.journal_id, {
+        status: "unknown",
+        reason_code: "video_job_error",
+        error: error.message,
+        note: "后台状态核对或归档异常；禁止自动重提，先对账",
+      });
+      record.status = "unknown";
+      record.reason_code = "video_job_error";
+      record.error = `后台任务处理异常：${error.message}；先运行 reconcile_generations.mjs。`;
+      console.error(`${shotId}: ${record.error}`);
+      results.push(record);
+      taskMap.set(shotId, record);
+    })
+    .finally(() => videoJobs.delete(shotId));
+  videoJobs.set(shotId, settledVideoJob);
 }
+
+while (videoJobs.size) await waitVideoJobs();
+const resultOrder = new Map(selected.map((shot, index) => [shot.shot_id, index]));
+results.sort((left, right) => (resultOrder.get(left.shot_id) ?? 0) - (resultOrder.get(right.shot_id) ?? 0));
 
 const ledgerTotalAfter = taskMap.size;
 const usedRouteModels = [...routeModels.entries()].map(([route, item]) => ({

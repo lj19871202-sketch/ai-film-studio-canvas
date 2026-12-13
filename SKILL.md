@@ -376,7 +376,7 @@ node $s/reconcile_generations.mjs --project $p --json
 node $s/reconcile_generations.mjs --project $p --recover
 ```
 
-对账只查状态，不调用生成、不取消任务、不重试。只有明确 `failed / cancelled / confirmed_absent` 才允许再次提交。各渠道按 `shot_id` 共用默认 3 次生成预算（`budget.max_generation_attempts`）；达到上限后停止自动返工并转人工审核，记录批准人、时间、根因和修改方案后，一次只放行一笔额外生成：
+对账只查状态，不调用生成、不取消任务、不重试。只有明确 `failed / cancelled / confirmed_absent` 才允许再次提交。各渠道按 `shot_id` 共用默认 3 次生成预算（`budget.max_generation_attempts`）；达到上限后停止自动返工并转人工审核，记录批准人、时间、根因和修改方案后，一次只放行一笔额外生成。MCP 视频以 `--video-concurrency N`（默认 2，范围 1–8）提交独立镜头；画布配置仍串行，首尾帧/上游视频依赖必须等待成片。明确并发拒绝时后续降为串行；状态不明一律 `unknown`，不可自动重提。Computer Use 视频计划按 `video_concurrency` 与 `depends_on` 分批，依赖镜头等上游回填成功：
 
 ```powershell
 node $s/toonflow_bridge.mjs --project $p --shots S001 --allow-paid `

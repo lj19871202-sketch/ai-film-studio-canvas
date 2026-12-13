@@ -453,6 +453,12 @@ node $s/canvas_workflow.mjs --project $p --stage assets --detach
 
 视频界面任务需在点击前先执行 `ui_generation.mjs --mark <任务ID> --status submitting --evidence <截图>` 预留逐镜生成次数；MCP、网页和独立应用共用默认 3 次上限。超限后停止自动提交，人工核对根因与修改方案，并通过 `--approve-retry <镜头ID> --by <批准人> --note <审核结论>` 一次放行一笔。
 
+### 视频并发
+
+MCP 视频生成通过 `toonflow_bridge.mjs --video-concurrency N` 限制在途任务数，默认 2（可在 `project.json` 的 `budget.video_concurrency` 设为 1–8）。节点、参考素材和连线仍逐镜串行配置；彼此独立的镜头可并行提交并轮询。FL2VA 首尾帧、Ref2VA 上一镜视频等依赖必须等上游片段成功归档后再配置和提交。渠道明确拒绝并发时，后续任务自动退回串行；超时、掉线或回执不明记为 `unknown` 并阻止重提，必须先对账。`--max-shots` 仍是本轮生成请求总数上限，每镜默认 3 次预算和整批付费授权不变。
+
+网页/独立应用界面计划在视频阶段带有 `video_concurrency` 和 `depends_on`；按依赖及并发上限分批点击提交，可在上一批后台生成时继续准备独立任务，但依赖镜头必须等上游回填成功。每次点击仍逐镜留截图与提交记录。
+
 `--begin` 的一次付费授权绑定当前完整计划，覆盖计划内整批任务；批内逐镜执行 `--mark submitting/submitted/succeeded/failed` 仅用于预留和记录，不需要每镜重新询问。计划或授权范围变化时才重新展示范围并确认。视频镜头第 3 次明确失败后停止该镜自动提交并等待人工复核；`unknown` 状态先对账，不可直接重提。运行 `ui_generation.mjs --status` 可查看本轮授权覆盖任务数和每镜剩余次数。
 
 网页外部生成源优先用 Codex 内置浏览器复用现有标签页，通过语义/DOM 控件操作，不按截图坐标猜测。上传若弹出 Windows/macOS 原生文件选择窗口，只把该窗口临时交给 Computer Use，按计划中的工作区绝对路径选择文件；选择完成后核对网页文件名、缩略图、数量与计划一致，再返回原内置浏览器标签页继续，不需要整批切换到外部浏览器。仅内置浏览器整体不可用、登录态缺失、网页控件不兼容或无法保存项目内截图证据时，才回退外部浏览器 Computer Use。独立应用始终用 Computer Use。内置浏览器与 Edge/Chrome 等系统浏览器的登录态相互独立，迁移到新环境后需在所选浏览器中分别登录。每阶段复用同一标签页/窗口与持久会话；掉线后先用 `ui_generation.mjs --status` 检查授权和任务状态，再续接原计划，不重建链接或重复提交未知状态任务。提示词、模型和比例不得在网页端或应用窗口临时改写。计划里的 `prompt` 是提交版，`prompt_reference` 是对照版；双语任务缺对照版会直接阻断，不能只带一版进界面。外部生成源确认到 MiniMax H3 时，探测记录用 `--prompt-profile minimax-h3-fl2va` 或 `minimax-h3-ref2va` 声明渲染器，且必须与用户确认的真实路线一致。每次提交/结果都要截图留痕；回填只接受本轮授权后、有 `submitted` 留痕的节点媒体，计划输出路径里的旧文件不算完成。回填后仍走原有资产、首帧和内容验收。外部生成源的结果先放到 `08_records/generation-source/intake/<source_stem>.<ext>`，`--reconcile` 再复制到计划路径并调用 `node:setImage` / `node:setVideo` 回灌画布节点。完整步骤见 [references/canvas-computer-use.md](references/canvas-computer-use.md)。

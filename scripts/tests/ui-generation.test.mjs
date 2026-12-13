@@ -200,7 +200,7 @@ try {
   fs.mkdirSync(path.join(sourceProject, "05_assets"), { recursive: true });
   fs.writeFileSync(path.join(sourceProject, "00_producer/project.json"), JSON.stringify({
     title: "生成源回灌测试",
-    budget: { paid_allowed: true },
+    budget: { paid_allowed: true, video_concurrency: 3 },
     canvas: {
       provider: "ui-canvas",
       workspace: "canvas",
@@ -381,6 +381,7 @@ try {
         submit: "en",
         reference: "zh",
       },
+      reference_video_from: "S000",
       output_file: null,
     }],
   };
@@ -393,6 +394,8 @@ try {
     stage: "videos",
     skillDir,
   });
+  assert.equal(videoPlan.video_concurrency, 3);
+  assert.deepEqual(videoPlan.tasks[0].depends_on, ["S000"]);
   assert.equal(videoPlan.tasks[0].prompt, "English submission prompt");
   assert.equal(videoPlan.tasks[0].prompt_reference, "中文对照提示词");
   assert.equal(videoPlan.tasks[0].prompt_language.mode, "bilingual");
@@ -404,6 +407,9 @@ try {
     videoPlan.plan_sha256,
     "双语对照变化必须使界面提交计划失效",
   );
+  const changedConcurrencyPlan = structuredClone(videoPlan);
+  changedConcurrencyPlan.video_concurrency = 1;
+  assert.notEqual(planDigest(changedConcurrencyPlan), videoPlan.plan_sha256);
 
   videoLedger.tasks[0].prompt_reference = undefined;
   fs.writeFileSync(

@@ -405,7 +405,11 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 
 - `gen_assets.mjs --concurrency N` 只并行“节点已配置好、正在等出图”的任务；参考图连接仍串行，默认 1。
 - `toonflow_bridge.mjs --frames-only --concurrency N` 把“提交生成 + 等待出图 + 落盘”整体限制在 N 个在途任务内；节点/参考配置串行，默认 1。达到窗口后先等一张完成再配置下一镜，不会一次提交全部首帧。
-- 视频生成（含 FL2VA 尾帧接力、Ref2VA 尾段参考、混排）**永远串行**；`--concurrency` 在非 `--frames-only` 模式会被忽略并警告。
+- `toonflow_bridge.mjs --video-concurrency N` 控制 MCP 视频在途上限，默认 2；也可在 `budget.video_concurrency` 配置 1–8。画布节点、参考素材和连线仍串行配置，已提交任务的状态轮询与归档并行。
+- 独立镜头可并发；FL2VA 尾帧接力、Ref2VA 上一镜视频参考及分镜显式声明的上游依赖必须等待上游成片成功归档。失败、阻断或 `unknown` 不视为依赖完成。
+- 渠道明确返回 429、并发限制或忙碌拒绝时，后续 MCP 提交降为串行；该次被拒绝任务不自动重提，留待下一轮串行恢复。超时、断线、无法确认是否接单一律记 `unknown`，先对账。
+- Computer Use 视频计划写入 `video_concurrency` 与逐镜 `depends_on`；按依赖和上限分批点击，独立任务可在上一任务运行期间继续提交，依赖镜头须等上游回填成功。每次提交仍需留逐镜证据。
+- 并发不改变 `--max-shots`、整批付费授权或每镜默认 3 次生成预算。
 
 ```json
 {

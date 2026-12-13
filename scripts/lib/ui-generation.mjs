@@ -10,6 +10,7 @@ import { CanvasRuntime } from "./canvas-runtime.mjs";
 import { isPaidAllowed } from "./budget.mjs";
 import { syncAssetManifest } from "./asset-manifest.mjs";
 import { cropSceneGrid } from "./scene-grid.mjs";
+import { videoUpstreamIds } from "./video-concurrency.mjs";
 import { GRID_PRESETS } from "./style-library.mjs";
 import { listAllCanvasNodes } from "./canvas-nodes.mjs";
 import {
@@ -100,6 +101,7 @@ export function planDigest(plan) {
   return digest({
     version: plan.version,
     stage: plan.stage,
+    video_concurrency: plan.video_concurrency || null,
     canvas: plan.canvas,
     generation_source: plan.generation_source
       ? {
@@ -131,6 +133,7 @@ export function planDigest(plan) {
       aspect: task.aspect || null,
       reference_manifest: task.reference_manifest || null,
       reference_video_from: task.reference_video_from || null,
+      depends_on: task.depends_on || [],
       audio_reference_files: task.audio_reference_files || [],
     })),
   });
@@ -367,6 +370,13 @@ export async function buildUiPlan({ project, stage, skillDir }) {
   const ledger = readLedger(project, stage);
   if (!ledger.data) throw new Error(`找不到 ${stage} 台账：${path.relative(project, ledger.file)}。先运行对应的配置步骤。`);
   const previous = readUiPlan(project);
+  const projectConfig = readJson(path.join(project, "00_producer/project.json"), {});
+  const videoConcurrency = stage === "videos"
+    ? Number(projectConfig.budget?.video_concurrency ?? 2)
+    : null;
+  if (stage === "videos" && (!Number.isInteger(videoConcurrency) || videoConcurrency < 1 || videoConcurrency > 8)) {
+    throw new Error("budget.video_concurrency 必须是 1–8 的整数。");
+  }
   const pending = ledger.tasks.filter((task) => pendingOf(project, stage, task));
   if (!pending.length) {
     const plan = {
@@ -381,6 +391,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
       },
       generation_source: sourceInfo,
       generation_submit: "computer-use",
+      video_concurrency: stage === "videos" ? videoConcurrency : null,
       created_at: new Date().toISOString(),
       tasks: [],
     };
@@ -461,6 +472,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
         aspect: task.aspect || null,
         reference_manifest: task.reference_manifest || null,
         reference_video_from: task.reference_video_from || null,
+        depends_on: stage === "videos" ? videoUpstreamIds(task) : [],
         audio_reference_files: task.audio_reference_files || [],
         status: prior?.status || "pending_ui_submit",
         events: prior?.events || [],
@@ -478,6 +490,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
       },
       generation_source: sourceInfo,
       generation_submit: "computer-use",
+      video_concurrency: stage === "videos" ? videoConcurrency : null,
       created_at: new Date().toISOString(),
       tasks,
     };
