@@ -94,12 +94,29 @@ export function findFfprobe(ffmpegPath = null) {
 }
 
 export function run(bin, args, options = {}) {
-  const result = spawnSync(bin, args, {
+  const spawnOptions = {
     cwd: options.cwd,
     encoding: "utf8",
     maxBuffer: 128 * 1024 * 1024,
     windowsHide: true,
-  });
+  };
+  let result = spawnSync(bin, args, spawnOptions);
+  if (
+    result.status !== 0 &&
+    args.includes("-filter_complex_script") &&
+    /Unrecognized option 'filter_complex_script'/.test(result.stderr || "")
+  ) {
+    const retryArgs = [];
+    for (let i = 0; i < args.length; i += 1) {
+      if (args[i] === "-filter_complex_script") {
+        retryArgs.push("-filter_complex", fs.readFileSync(args[i + 1], "utf8"));
+        i += 1;
+      } else {
+        retryArgs.push(args[i]);
+      }
+    }
+    result = spawnSync(bin, retryArgs, spawnOptions);
+  }
   if (result.status !== 0 && !options.allowFail) {
     const tail = `${result.stderr || ""}\n${result.stdout || ""}`.trim().slice(-4000);
     throw new Error(`命令失败：${bin}\n${args.join(" ")}\n\n${tail}`);
