@@ -151,6 +151,37 @@ try {
   assert.equal(okRun.status, 0, okRun.stderr);
   assert.match(okRun.stdout, /预检通过/);
 
+  for (const mode of ["image-relay", "video-continuation", "action-gap"]) {
+    const project = makeProject({ channels: { video_model: "test/reference" }, shots: [shot({ scene_id: "L01" }), shot({
+      shot_id: "S002", scene_id: "L01", link: { from: "S001", mode, anchor: "new-composition" },
+      references: [{ id: "C01", kind: "character", use: "identity" }, { id: "L01", kind: "location", use: "space" }],
+    })] });
+    const file = path.join(project, "00_producer/channel-plan.json");
+    const plan = JSON.parse(fs.readFileSync(file, "utf8"));
+    plan.video.models[0].spec = "test/reference";
+    plan.video.models[0].modes = ["imageReference:1"];
+    fs.writeFileSync(file, JSON.stringify(plan));
+    fs.mkdirSync(path.join(project, "05_assets/frames"), { recursive: true });
+    for (const id of ["S001", "S002"]) fs.writeFileSync(path.join(project, `05_assets/frames/${id}.png`), id);
+    const result = run(project, ["--shots", "S002"]);
+    assert.equal(result.status, mode === "video-continuation" ? 2 : 0, result.stderr);
+    if (mode !== "action-gap") assert.doesNotMatch(result.stderr, /重新锚定/);
+    if (mode === "video-continuation") {
+      assert.match(result.stderr, /videoReference/);
+      plan.video.models[0].modes.push("videoReference:1");
+      fs.writeFileSync(file, JSON.stringify(plan));
+    }
+    const prepared = spawnSync(process.execPath, [path.resolve(here, "../prepare_video_tasks.mjs"), "--project", project, "--handle", "0.5"], { encoding: "utf8", windowsHide: true });
+    assert.equal(prepared.status, 0, prepared.stderr);
+    const task = JSON.parse(fs.readFileSync(path.join(project, "06_video/video-tasks.json"))).tasks[1];
+    const expected = [mode === "image-relay" ? "05_assets/frames/S001_tail.png" : "05_assets/frames/S002.png"];
+    if (mode === "video-continuation") expected.push("05_assets/tail-clips/S001_tail.mp4");
+    assert.deepEqual(task.reference_manifest.entries.map((entry) => entry.file), expected);
+    assert.equal(task.handle_in, mode === "action-gap" ? 0.5 : 0);
+    assert.equal(task.tail_frame_from, mode === "image-relay" ? "S001" : null);
+    assert.equal(task.reference_video_from, mode === "video-continuation" ? "S001" : null);
+  }
+
   const lockedWithPush = makeProject({
     shots: [shot({ action: "人物向前推近镜头", camera_move: "固定机位" })],
   });

@@ -26,7 +26,7 @@ export const PROMPT_ADAPTER_VERSION = "model-aware-v2";
 
 const specOf = (model) =>
   model?.spec || [model?.providerId, model?.modelId].filter(Boolean).join("/") || "unknown";
-const modeModelOf = (model) => model?.mode ? model : { ...model, mode: model?.modes || [] };
+const modeModelOf = (model) => model?.mode ? model : { ...model, mode: model?.modes || model?.mode_groups || [] };
 
 function mergeDeclaredLimit(capability, specification) {
   const values = [capability, specification]
@@ -39,9 +39,24 @@ function mergeDeclaredLimit(capability, specification) {
 export function modelDeclarationForTasks(model) {
   return model ? {
     spec: model.spec,
-    mode: model.modes || model.mode || [],
+    mode: model.modes || model.mode || model.mode_groups || [],
+    reference_limits: model.reference_limits,
     ...(model.prompt_profile || model.promptProfile ? { prompt_profile: model.prompt_profile || model.promptProfile } : {}),
   } : null;
+}
+
+export function ref2vaDeclaration(config, plan, spec = null) {
+  const profile = config.production_profile || plan?.production_profile;
+  const selected = spec || config.channels?.video_model_ref2va || config.channels?.video_model ||
+    plan?.video?.selected_ref2va || plan?.video?.selected;
+  const fallback = profile?.video?.ref2va || profile?.video;
+  return plan?.video?.models?.find((item) => item.spec === selected) ||
+    (fallback && (!selected || fallback.spec === selected) ? fallback : null);
+}
+
+export function ref2vaLimits(config, plan, spec = null) {
+  const model = ref2vaDeclaration(config, plan, spec);
+  return model ? modelPromptProfile(modelDeclarationForTasks(model), { route: "ref2va" }).limits : null;
 }
 
 /**
@@ -113,8 +128,8 @@ export function modelPromptProfile(
     instructions: entry?.instructions || [],
     reference_labels: entry?.reference_labels || (inferredRoute === "fl2va" ? { image: "参考图" } : media === "image" ? { image: "参考图" } : { image: "Picture", video: "Video", audio: "Audio" }),
     limits: {
-      image: mergeDeclaredLimit(capabilityLimits.image, specLimits.image),
-      video: mergeDeclaredLimit(capabilityLimits.video, specLimits.video),
+      image: mergeDeclaredLimit(mergeDeclaredLimit(capabilityLimits.image, inferredRoute === "ref2va" ? model?.reference_limits?.image : null), specLimits.image),
+      video: mergeDeclaredLimit(mergeDeclaredLimit(capabilityLimits.video, model?.reference_limits?.video), specLimits.video),
       audio: mergeDeclaredLimit(capabilityLimits.audio, specLimits.audio),
     },
   };
@@ -379,6 +394,7 @@ export function adaptShotPrompt({
       ...promptSpecLines(profile),
       "参考定义：每个槽位只承担所列职责，不因上传顺序自动成为首帧。",
       ...slotReferenceLines(manifest, referenceLabels || profile.reference_labels),
+      ...(shot.link?.mode === "image-relay" ? ["唯一图片为上一镜可用段末帧。延续姿态、视线、持物手和运动方向，从该动作阶段继续，不重演已完成动作。"] : []),
       "镜头时间线：",
       `起始：${shot.start_state || "按计划首帧"}`,
       `动作：${shot.action || "轻微呼吸与自然微动"}`,

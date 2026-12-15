@@ -144,14 +144,15 @@ node scripts/plan_channels.mjs --project <项目>
 | 路线 | 首帧 | 上一镜 | 模型要求 | 生成顺序 |
 | --- | --- | --- | --- | --- |
 | FL2VA `tail-frame` | 首帧 = 上一镜可用段末帧，强绑定 | 只提供尾帧 PNG | `endFrameOptional / singleImage / startEndRequired` | 必须顺序 |
-| Ref2VA `ref2va` | 首帧 = 本镜计划首帧，弱参考 | 模型声明 videoReference 时才提供上一镜末尾 3 秒 MP4；否则不提供 | 至少 `imageReference:N`；`videoReference` 可选 | 可顺序，也可按段并行 |
+| Ref2VA `ref2va` | 本镜计划首帧或单图接力的上一镜末帧，均为弱参考 | 只在声明视频能力并有视频依赖时截尾段 | 至少 `imageReference:N`，`videoReference` 可选 | 独立镜头可并发，接力镜头等待上游 |
 | 混排 `mixed` | 逐镜在 FL2VA 强首帧与 Ref2VA 计划首帧之间选一个 | FL2VA 只接尾帧；Ref2VA 仅在模型支持时接尾段视频 | 两个槽位分别满足对应能力 | 按镜头顺序；Ref2VA 可按段并行 |
 | `parallel` | 本镜计划首帧 | 不提供 | 任意可用视频模型 | 完全独立 |
 
 Ref2VA 的参考视频是“动作、运镜、光线和姿态的续接依据”，不是 FL2VA 的强首帧。因此：
 
 - 不能用 `assertTailBinding` 检查 Ref2VA，否则真实 Ref2VA 模型会被误判。
-- 先看模型是否声明 `videoReference`：声明了才截上一镜尾段；只声明 `imageReference` 的模型（如 minimax-h3-ref2va）不接任何参考视频，用本镜计划首帧重新锚定，绝不截尾段。
+- 按已确认的模型和线路读取 `channel-plan.json`，缺失时查同模型的 `production_profile`。没有 `videoReference` 的模型不截视频，默认用本镜计划首帧重锚。若有 `imageReference>0`，可明确选择 `image-relay`，等待上一镜后只抽一张末帧作为图片参考。
+- 支持 `videoReference>0` 时，普通运动参考只借节奏与方向。仅 `video-continuation` 要求从上一镜动作终点继续。两种显式接力都不允许静默降级。硬切和母版重锚不补入历史视频。
 - 首镜没有上一镜片段是合法的，走首帧 + 文本参考即可，不阻断。
 - 模型支持且本镜需要参考视频、但上一镜未成片时，付费生成会阻断并记 `ref2va-needs-previous-clip`。
 - 参考视频只截上一镜可用段末尾，默认 3 秒；不拿整段上一镜当参考，也不拿计划首帧冒充视频。
@@ -170,7 +171,7 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 规则：
 
 - `video_route: "fl2va"`：强首帧路线。`action-continuous` / `anchor=tail-frame` 时必须用上一镜可用段末帧；`new-composition` 时用本镜已验收计划首帧。
-- `video_route: "ref2va"`：本镜计划首帧；模型声明 videoReference 时再接上一镜尾段视频。不能把 `anchor=tail-frame` 当强首帧。
+- `video_route: "ref2va"` 使用本镜图、单图接力或视频参考。两种显式接力都用 `anchor=new-composition`，不使用强首帧槽。
 - `action-continuous` 只能走 `fl2va + tail-frame`；Ref2VA 只借运动结构，不承担无缝动作续接。
 - 一个模型若确实同时具备两种能力，可以把两个槽位写成同一个 spec，但仍按镜头只选一种控制目标。
 - 跨场景、`hard-cut`、`match-cut` 默认让 Ref2VA 从本镜计划首帧重新锚定；确需沿用上一镜视频时写 `link.reference_source: "previous-output"`。

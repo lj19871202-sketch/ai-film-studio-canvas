@@ -5,7 +5,7 @@ import { scriptDigestOf } from "./lib/creation-gates.mjs";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import {
   keyframeRequirement,
-  previousOutputUsage,
+  videoLink,
   resolveShotVideoRoute,
 } from "./lib/video-modes.mjs";
 import { directingCoverage, validateDirecting } from "./lib/directing-fields.mjs";
@@ -20,7 +20,7 @@ import {
   storyboardDigestOf,
 } from "./lib/channel-gate.mjs";
 import { styleGateProblems } from "./lib/style-gate.mjs";
-import { modelPromptProfile, storyboardReferenceProblems } from "./lib/model-prompt-adapter.mjs";
+import { modelPromptProfile, ref2vaLimits, storyboardReferenceProblems } from "./lib/model-prompt-adapter.mjs";
 import { promptSpecProblemsForConfig } from "./lib/model-prompt-specs.mjs";
 import { outputSpecOf, outputSpecProblems, platformPrompt } from "./lib/output-spec.mjs";
 import {
@@ -112,7 +112,7 @@ if (!channelConfirmed(config) && !args.draft) {
   process.exit(2);
 }
 const channelPlan = readJson(
-  path.join(project, "00_producer/channel-plan.json"),
+  path.join(project, config.plan_file || "00_producer/channel-plan.json"),
   null,
 );
 const profile = config.production_profile || channelPlan?.production_profile || null;
@@ -306,9 +306,10 @@ function routeModelDeclaration(route) {
   const declared = (channelPlan?.video?.models || []).find((model) => model.spec === spec);
   if (declared) return declared;
   const source = route === "ref2va" ? profile.video?.ref2va || profile.video : profile.video?.fl2va || profile.video;
-  return source ? { ...source, spec, mode: source.modes || [] } : null;
+  return source ? { ...source, spec, mode: source.modes || source.mode || source.mode_groups || [] } : null;
 }
 
+const linkLimits = ref2vaLimits(config, channelPlan);
 const reportShots = shots.map((shot, index) => {
   const shotId = shot.shot_id || `S${String(index + 1).padStart(3, "0")}`;
   const routeInfo = resolveShotVideoRoute(shot, segmentLinkMode);
@@ -328,7 +329,7 @@ const reportShots = shots.map((shot, index) => {
   const previousShot = index > 0 ? shots[index - 1] : null;
   const outputUsage = isStaticRoute
     ? { use: false, reason: "static-route" }
-    : previousOutputUsage(shot, route, previousShot);
+    : videoLink(shot, route, previousShot, linkLimits);
   const duration = Number(shot.duration || 0);
   const maxSeconds = isStaticRoute ? null : routeLimit(route);
   const maxBeats = isStaticRoute ? 0 : routeBeats(route);
@@ -338,6 +339,7 @@ const reportShots = shots.map((shot, index) => {
       : null;
   const estBeats = explicitBeats ?? estimateActionBeats(shot.action);
   const issues = [];
+  if (outputUsage.error) issues.push(record("invalid-video-link", outputUsage.error));
   const suggestions = [];
   if (promptProfile?.route_supported === false && promptProfile.spec_source !== "missing") {
     issues.push(
@@ -435,7 +437,7 @@ const reportShots = shots.map((shot, index) => {
         ),
       );
     }
-    if (shot.link?.mode === "action-continuous") {
+    if (["action-continuous", "image-relay", "video-continuation"].includes(shot.link?.mode)) {
       issues.push(
         record(
           "static-route-action-continuous",
@@ -514,8 +516,8 @@ const reportShots = shots.map((shot, index) => {
       ),
     );
   }
-  const referenceVideoSupported = !modelDeclaration || modelPromptProfile(modelDeclaration, { route }).limits.video > 0;
-  if (!isStaticRoute && route === "ref2va" && referenceVideoSupported && outputUsage.use && !shot.link?.gap) {
+  const referenceVideoSupported = promptProfile?.limits.video > 0;
+  if (outputUsage.videoUse === "motion_structure" && !shot.link?.gap) {
     suggestions.push(
       record(
         "missing-gap-description",
@@ -561,7 +563,7 @@ const reportShots = shots.map((shot, index) => {
       ),
     );
   }
-  if (!isStaticRoute && route === "ref2va" && referenceVideoSupported && estBeats > 2 && Number.isFinite(maxBeats)) {
+  if (outputUsage.videoUse && estBeats > 2 && Number.isFinite(maxBeats)) {
     suggestions.push(
       record(
         "ref2va-beat-compression",
@@ -571,7 +573,7 @@ const reportShots = shots.map((shot, index) => {
   }
   // 尾段参考是从上一镜“可用段末尾”截出来的：上一镜本身太短，
   // 能借到的运动窗口就不完整，分镜里的“借这一段”会落空。
-  if (!isStaticRoute && route === "ref2va" && referenceVideoSupported && outputUsage.use && previousShot) {
+  if (outputUsage.videoUse === "motion_structure" && previousShot) {
     const window = Number(budget.reference_video_max_seconds) || 3;
     const previousDuration = Number(previousShot.duration || 0);
     if (previousDuration > 0 && previousDuration < window) {
@@ -627,7 +629,7 @@ const reportShots = shots.map((shot, index) => {
     previous_output_reason: outputUsage.reason,
     reference_video_supported: referenceVideoSupported,
     next_output_use: index + 1 < shots.length
-      ? previousOutputUsage(shots[index + 1], isStaticRoute ? "static" : resolveShotVideoRoute(shots[index + 1], segmentLinkMode).route, shot).use
+      ? videoLink(shots[index + 1], isStaticRoute ? "static" : resolveShotVideoRoute(shots[index + 1], segmentLinkMode).route, shot, linkLimits).use
       : false,
     directing_fields: directingCoverage(shot),
     must_hit: normalizeMustHit(shot),

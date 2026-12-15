@@ -67,23 +67,18 @@ export function refineStoryboard(board, audit) {
       for (const item of referenceProblems) unresolved.push({ shot_id: report.shot_id, code: item.code, severity: "error", message: item.message });
     }
 
+    const firstInEpisode = index === 0 || String(shot.episode_id ?? 1) !== String(originalShots[index - 1].episode_id ?? 1);
+    const explicitRelay = ["image-relay", "video-continuation"].includes(shot.link?.mode);
     const needsReanchor = ["static-route-tail-frame", "static-route-action-continuous", "tail-frame-on-non-fl2va", "continuation-prefers-fl2va"].some((code) => codes.has(code))
       || report.video_route === "static"
-      || (report.video_route === "ref2va" && report.reference_video_supported === false && report.previous_output_use);
+      || (report.video_route === "ref2va" && report.reference_video_supported === false && report.previous_output_use && !explicitRelay);
     if (codes.has("route-outside-mixed")) apply(shot, "video_route", undefined, "route-consistency", "非 mixed 项目由统一衔接策略决定模型路线。");
     if (codes.has("static-route-video-route")) apply(shot, "video_route", undefined, "static-route", "路线 B 没有视频模型路线。");
     if (needsReanchor) {
-      if (index === 0) {
+      if (firstInEpisode) {
         apply(shot, "link", { mode: "open", anchor: "new-composition", reference_source: "master", reason: "首镜独立起幅，明确首帧构图。" }, "first-shot-anchor", "首镜不能承接不存在的上一镜。");
       } else {
         apply(shot, "link", { ...(shot.link || {}), from: originalShots[index - 1]?.shot_id, mode: report.video_route === "static" ? "hard-cut" : "action-gap", anchor: "new-composition", reference_source: "master", reason: "当前模型不承担无缝逐帧接力，本镜从计划首帧重新锚定，接缝由剪辑明确处理。" }, "explicit-reanchor", "不用提示词承诺模型不支持的逐帧连续。");
-      }
-    }
-    if (report.video_route === "ref2va" && report.previous_output_use) {
-      const reference = report.reference_video_supported === false ? "master" : (shot.link?.reference_source || "previous-output");
-      if (codes.has("missing-gap-description") && reference !== "master") {
-        const previous = originalShots[index - 1];
-        apply(shot, "link", { ...(shot.link || {}), gap: `只借 ${previous?.shot_id || "上一镜"} 尾段可辨认的动作阶段、运动方向与节奏，不继承其人物身份和场景。`, reference_source: "previous-output" }, "reference-intent", "把上一镜视频的参考职责写清楚，避免把它当作逐帧接力。");
       }
     }
     if (codes.has("ref2va-cut-reanchor")) {
@@ -106,23 +101,16 @@ export function refineStoryboard(board, audit) {
       apply(shot, "camera_move", "缓慢稳定推近，不变焦，不甩镜", "camera-energy", "模型未声明快速运镜能力时采用保守稳定运镜。");
     }
     if (report.video_route !== "ref2va" && shot.audio_reference) apply(shot, "audio_reference", undefined, "route-audio-reference", "FL2VA 或首帧运镜路线不接受 Ref2VA 音频参考；配音仍由后期声音策略处理。");
-    if (report.video_route === "ref2va" && report.previous_output_use && !text(shot.link?.gap)) {
-      if (report.reference_video_supported) {
-        apply(shot, "link", { ...(shot.link || {}), gap: `只借 ${originalShots[index - 1]?.shot_id || "上一镜"} 尾段可辨认的动作阶段、运动方向与节奏，不继承人物身份和场景。`, reference_source: "previous-output" }, "reference-intent", "参考视频只提供运动结构，不承诺逐帧一致。");
-      } else {
-        apply(shot, "link", { ...(shot.link || {}), reference_source: "master", gap: "模型不支持参考视频，本镜从资产母版与计划首帧重新锚定，不截上一镜尾段。" }, "image-only-reanchor", "纯参考图模型不虚构上一镜视频参考。");
-      }
+    if (report.video_route === "ref2va" && report.previous_output_use && report.reference_video_supported && !explicitRelay && shot.link?.reference_source !== "master" && !text(shot.link?.gap)) {
+      apply(shot, "link", { ...(shot.link || {}), gap: `只借 ${originalShots[index - 1]?.shot_id || "上一镜"} 尾段可辨认的动作阶段、运动方向与节奏，不继承人物身份和场景。`, reference_source: "previous-output" }, "reference-intent", "参考视频只提供运动结构，不承诺逐帧一致。");
     }
-    if (!shot.link) apply(shot, "link", index === 0
+    if (!shot.link) apply(shot, "link", firstInEpisode
       ? { mode: "open", anchor: "new-composition", reason: "首镜独立起幅，先建立人物与空间。" }
       : { mode: "hard-cut", anchor: "new-composition", from: originalShots[index - 1]?.shot_id, reference_source: "master", reason: "原分镜没有连续动作依据，采用明确硬切并从本镜首帧起幅。" }, "missing-link", "缺少衔接声明时选择不依赖上一镜输出的保守方案。");
     if (shot.link?.mode === "action-gap" && !text(shot.link.gap)) apply(shot, "link", { ...shot.link, gap: "上一镜动作结束与本镜独立起幅之间不展示中间过程，由剪辑省略过渡。" }, "action-gap-description", "action-gap 必须明确省略的动作，不能冒充无缝连续。");
-    if (shot.link && !text(shot.link.reason)) apply(shot, "link", { ...shot.link, reason: index === 0 ? "首镜独立起幅，先建立人物与空间。" : "按相邻镜头的动作与构图关系剪辑，避免无依据的连续动作承诺。" }, "link-reason", "衔接方式必须留下可审阅的理由。");
-    if (index === 0 && shot.link?.mode === "open" && shot.link.from) apply(shot, "link", { ...shot.link, from: undefined }, "first-shot-link", "首镜没有上一镜来源。");
-    if (index > 0 && shot.link && !shot.link.from) apply(shot, "link", { ...shot.link, from: originalShots[index - 1]?.shot_id }, "adjacent-link", "镜头承接必须与实际顺序一致。");
-  }
-  for (const [index, shot] of proposedShots.entries()) {
-    if (shot.link && index > 0 && shot.link.from !== originalShots[index - 1]?.shot_id) apply(shot, "link", { ...shot.link, from: originalShots[index - 1]?.shot_id }, "adjacent-link", "镜头承接必须与实际顺序一致。");
+    if (shot.link && !text(shot.link.reason)) apply(shot, "link", { ...shot.link, reason: firstInEpisode ? "首镜独立起幅，先建立人物与空间。" : "按相邻镜头的动作与构图关系剪辑，避免无依据的连续动作承诺。" }, "link-reason", "衔接方式必须留下可审阅的理由。");
+    if (firstInEpisode && shot.link?.mode === "open" && shot.link.from) apply(shot, "link", { ...shot.link, from: undefined }, "first-shot-link", "首镜没有上一镜来源。");
+    if (!firstInEpisode && shot.link && shot.link.from !== originalShots[index - 1]?.shot_id) apply(shot, "link", { ...shot.link, from: originalShots[index - 1]?.shot_id }, "adjacent-link", "镜头承接必须与实际顺序一致。");
   }
   for (const [index, before] of originalShots.entries()) {
     if (!proposedShots[index] || before.shot_id !== proposedShots[index].shot_id) throw new Error("优化器禁止新增、删除或重排镜头。");

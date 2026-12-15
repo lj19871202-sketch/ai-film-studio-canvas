@@ -10,6 +10,7 @@ import { clipFingerprint } from "../lib/clip-fingerprint.mjs";
 import { productionGateProblems } from "../lib/production-gate.mjs";
 import { seamGateProblems, seamScope } from "../lib/seam-quality.mjs";
 import { findFfmpeg } from "../lib/ffmpeg.mjs";
+import { contentAcceptanceProblems, CONTENT_REVIEW_ITEMS } from "../lib/content-acceptance.mjs";
 import { confirmStyle } from "../lib/style-gate.mjs";
 import { searchStyles } from "../lib/style-library.mjs";
 import { hashShots } from "../lib/canvas-board.mjs";
@@ -122,6 +123,36 @@ try {
   const replaced = spawnSync(ffmpeg, ["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=green:s=320x240:r=30", "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", path.join(seamRoot, "06_video/clips/S002.mp4")], { encoding: "utf8", windowsHide: true });
   assert.equal(replaced.status, 0, replaced.stderr);
   assert.match(seamGateProblems(seamRoot, "06_edit/timeline.json", seamBoard.shots).join("\n"), /片段在接缝审计后已变化/);
+  const refRoot = makeProject();
+  const timeline = "06_edit/timeline.json";
+  const config = read(refRoot, "00_producer/project.json");
+  write(refRoot, "00_producer/project.json", { ...config, segment_link_mode: "ref2va" });
+  const refShots = read(refRoot, "04_storyboard/storyboard.json").shots;
+  const task = { shot_id: "S002", image_reference_files: ["05_assets/frames/S002.png"] };
+  const gate = () => seamGateProblems(refRoot, timeline, refShots);
+  const mark = ["--mark", "S001->S002=pass", "--note", "测试切点复核"];
+  for (const [mode, status, video] of [["action-gap", "image-only", 0], ["image-relay", "image-relay", 0], ["video-continuation", "reference", 1], ["action-gap", "reference", 1]]) {
+    refShots[1].link = { mode, anchor: "new-composition", from: "S001" };
+    write(refRoot, "04_storyboard/storyboard.json", { shots: refShots });
+    write(refRoot, "00_producer/channel-plan.json", { video: { models: [{ spec: "video/test", modes: ["imageReference:1", `videoReference:${video}`] }] } });
+    const bound = video ? { reference_video_from: "S001", reference_video_file: "tail.mp4", reference_video_use: mode === "action-gap" ? "motion_structure" : "continuation" }
+      : mode === "image-relay" ? { tail_frame_from: "S001", tail_frame_file: "S001_tail.png", image_reference_files: ["S001_tail.png"] } : {};
+    write(refRoot, "06_video/video-tasks.json", { tasks: [{ ...task, ...bound }] });
+    assert.equal(run("audit_seams.mjs", refRoot).status, 0);
+    assert.match(gate().join(), /人工复核/);
+    assert.equal(run("audit_seams.mjs", refRoot, mark).status, 0);
+    assert.equal(read(refRoot, "07_delivery/seams/seam-report.json").results[0].status, status);
+    assert.deepEqual(gate(), []);
+    write(refRoot, "07_delivery/film.mp4", "fixture");
+    write(refRoot, "07_delivery/qc-report.json", {});
+    const content = run("review_content.mjs", refRoot, ["--mark", CONTENT_REVIEW_ITEMS.map(([id]) => `${id}=pass`).join(","), "--note", "测试复核"]);
+    assert.equal(content.status, 0, content.stderr);
+    assert.deepEqual(contentAcceptanceProblems(refRoot, { film: "07_delivery/film.mp4", timeline: path.join(refRoot, timeline), qc: "07_delivery/qc-report.json" }), []);
+    write(refRoot, "06_video/clips/S002.mp4", `${mode}-${video}`);
+    assert.match(gate().join(), /S002 的片段/);
+  }
+  write(refRoot, "06_video/video-tasks.json", { tasks: [task] });
+  assert.match(gate().join(), /未按 motion_structure/);
   console.log("production-p1.test：全部通过");
 } finally {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });

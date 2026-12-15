@@ -13,9 +13,10 @@ import {
 import { findFrameFile } from "./lib/timeline.mjs";
 import { usableTailTime } from "./lib/tail-frame.mjs";
 import {
-  previousOutputUsage,
   resolveShotVideoRoute,
 } from "./lib/video-modes.mjs";
+import { seamLink } from "./lib/seam-quality.mjs";
+import { ref2vaLimits } from "./lib/model-prompt-adapter.mjs";
 import { fileEvidence, readJson as readEvidenceJson, clipEvidenceOf } from "./lib/evidence.mjs";
 
 /**
@@ -92,6 +93,7 @@ const shots = episodeMatch
   ? allShots.filter((shot) => Number(shot.episode_id ?? 1) === Number(episodeMatch[1].slice(1)))
   : allShots;
 const projectConfig = readJson(path.join(project, "00_producer/project.json"), {});
+const linkLimits = ref2vaLimits(projectConfig, readJson(path.join(project, projectConfig.plan_file || "00_producer/channel-plan.json")));
 const tasks = readJson(path.join(project, "06_video/video-tasks.json"), { tasks: [] });
 const taskMap = new Map((tasks.tasks || []).map((task) => [task.shot_id, task]));
 const timeline = readJson(timelineFile, { shots: [] });
@@ -193,7 +195,7 @@ const segmentLinkMode = projectConfig.segment_link_mode || "parallel";
 for (const [index, shot] of shots.entries()) {
   const routeInfo = resolveShotVideoRoute(shot, segmentLinkMode);
   const videoRoute = routeInfo.route;
-  const previousShot = index > 0 ? shots[index - 1] : null;
+  const previousShot = index > 0 && String(shot.episode_id ?? 1) === String(shots[index - 1].episode_id ?? 1) ? shots[index - 1] : null;
   if (!videoRoute) {
     results.push({
       shot_id: shot.shot_id || null,
@@ -210,31 +212,34 @@ for (const [index, shot] of shots.entries()) {
     });
     continue;
   }
-  const outputUsage = previousOutputUsage(shot, videoRoute, previousShot);
-  // Ref2VA 没有“两镜画面必须重合”的强首帧契约，不能套 FL2VA 的 SSIM 尾帧审计。
-  // 这里只记参考视频是否按期接入，画面连续性留给人看片。
+  const task = taskMap.get(shot.shot_id);
+  const outputUsage = seamLink(shot, videoRoute, previousShot, linkLimits, task);
   if (videoRoute === "ref2va") {
-    const previousId = shot.link?.from || shots[index - 1]?.shot_id;
+    const previousId = previousShot?.shot_id;
     if (!shot.shot_id || !previousId) continue;
-    if (!outputUsage.use) {
+    if (!outputUsage.status) {
       results.push({
         shot_id: shot.shot_id,
         from: previousId,
         status: "skipped",
-        reason: `Ref2VA 重新锚定（${outputUsage.reason}）；本镜不接上一镜参考视频`,
+        reason: outputUsage.error || `Ref2VA 重新锚定（${outputUsage.reason}）；本镜不接上一镜参考视频`,
       });
       continue;
     }
-    const task = taskMap.get(shot.shot_id);
     results.push({
       shot_id: shot.shot_id,
       from: previousId,
-      status: task?.reference_video_file ? "reference" : "skipped",
+      status: outputUsage.status,
       reference_video_file: task?.reference_video_file || null,
       reference_video_use: task?.reference_video_use || null,
-      reason: task?.reference_video_file
-        ? "Ref2VA 参考视频已接入；不做强首帧 SSIM 比较"
-        : "Ref2VA 未接入参考视频（模型仅参考图、首镜或上一镜未成片）",
+      images: outputUsage.images || [],
+      previous_end: previousShot.end_state || null,
+      current_start: shot.start_state || null,
+      reason: outputUsage.imageRelay
+        ? "Ref2VA 单图接力：上一镜实际尾帧已作为唯一图片参考，人工复核连续性"
+        : outputUsage.imageOnly
+          ? "Ref2VA 仅图片参考：模型没有视频参考能力，人工复核画面连续性"
+          : `Ref2VA 已接入 ${outputUsage.videoUse}；人工复核动作阶段和方向`,
     });
     continue;
   }
@@ -337,13 +342,19 @@ for (const row of results) {
     from: clipEvidenceOf(project, row.from),
     to: clipEvidenceOf(project, row.shot_id),
   };
+  const rowTask = taskMap.get(row.shot_id);
+  if (rowTask?.upstream_sha256) row.upstream_sha256 = rowTask.upstream_sha256;
   const previous = previousResults.get(key);
   const sameEvidence = previous &&
+    previous.status === row.status && previous.upstream_sha256 === row.upstream_sha256 &&
+    previous.reference_video_file === row.reference_video_file && previous.reference_video_use === row.reference_video_use &&
+    JSON.stringify(previous.images) === JSON.stringify(row.images) &&
     JSON.stringify(previous.clips) === JSON.stringify(row.clips) &&
     previousReport.board?.sha256 === fileEvidence(project, boardFile)?.sha256 &&
     previousReport.timeline?.sha256 === fileEvidence(project, timelineFile)?.sha256;
   row.review_status = sameEvidence ? previous.review_status || "pending" : "pending";
   row.review_note = sameEvidence ? previous.review_note || "" : "";
+  if (sameEvidence && previous.reviewed_at) row.reviewed_at = previous.reviewed_at;
   if (marks.has(key)) {
     row.review_status = marks.get(key);
     row.review_note = typeof args.note === "string" ? args.note : "";
@@ -360,7 +371,7 @@ const summary = {
   pass: results.filter((item) => item.status === "pass").length,
   review: results.filter((item) => item.status === "review").length,
   fail: results.filter((item) => item.status === "fail").length,
-  reference: results.filter((item) => item.status === "reference").length,
+  reference: results.filter((item) => ["reference", "image-only", "image-relay"].includes(item.status)).length,
   video_routes: {
     fl2va: shots.filter(
       (shot) => resolveShotVideoRoute(shot, segmentLinkMode).route === "fl2va",

@@ -466,7 +466,8 @@ for (const [index, shot] of shots.entries()) {
           `${shotId}: 视频片段只有 ${clipDuration.toFixed(2)}s，短于镜头 ${duration}s；将克隆尾帧补齐，建议重新生成或缩短镜头`,
         );
       }
-      const wantedHandle = taskHandles.get(shotId) ?? handleSec;
+      const preserveStart = (routeInfo.route === "fl2va" && outputUsage.use) || ["image-relay", "video-continuation"].includes(shot.link?.mode);
+      const wantedHandle = preserveStart ? 0 : taskHandles.get(shotId) ?? handleSec;
       const room = Math.max(0, clipDuration - duration);
       if (wantedHandle > 0) {
         const usable = Math.min(wantedHandle, room);

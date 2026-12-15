@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { channelContractOf, storyboardDigestOf } from "../lib/channel-gate.mjs";
 import { CONTENT_REVIEW_ITEMS, contentAcceptanceFileOf, contentAcceptanceProblems, masterContentAcceptanceProblems } from "../lib/content-acceptance.mjs";
 import { findFfmpeg } from "../lib/ffmpeg.mjs";
+import { AUDIO_REVIEW_ITEMS } from "../lib/audio-qc.mjs";
 import { searchStyles } from "../lib/style-library.mjs";
 import { confirmStyle } from "../lib/style-gate.mjs";
 import { hashShots } from "../lib/canvas-board.mjs";
@@ -153,13 +154,22 @@ try {
   assert.equal(pending.status, 2, pending.stderr);
   assert.match(pending.stderr, /冷观众能说出核心阻碍：pending/);
   const marks = CONTENT_REVIEW_ITEMS.map(([id]) => `${id}=pass`).join(",");
-  const passed = run("review_content.mjs", acceptance, ["--mark", marks, "--note", "完整看片复核"]);
+  const firstTime = JSON.parse(fs.readFileSync(path.join(acceptance, "07_delivery/content-acceptance.json"))).checks.cold_goal.checked_at;
+  for (const [id] of CONTENT_REVIEW_ITEMS.slice(1)) {
+    const result = run("review_content.mjs", acceptance, ["--mark", `${id}=pass`, "--note", "分项看片复核"]);
+    assert.equal(result.status, id === CONTENT_REVIEW_ITEMS.at(-1)[0] ? 0 : 2, result.stderr);
+  }
+  const passed = run("review_content.mjs", acceptance, ["--init"]);
   assert.equal(passed.status, 0, `${passed.stdout}\n${passed.stderr}`);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(acceptance, "07_delivery/content-acceptance.json"))).checks.cold_goal.checked_at, firstTime);
   assert.deepEqual(contentAcceptanceProblems(acceptance, {
     film: "07_delivery/film.mp4",
     timeline: "06_edit/timeline.json",
     qc: "07_delivery/qc-report.json",
   }), []);
+  assert.match(run("build_publish_kit.mjs", acceptance).stderr, /声音专项质检/);
+  const audio = run("review_audio.mjs", acceptance, ["--mark", AUDIO_REVIEW_ITEMS.map(([id]) => `${id}=na`).join(","), "--note", "静音测试片"]);
+  assert.equal(audio.status, 0, audio.stderr);
   const delivered = run("build_publish_kit.mjs", acceptance);
   assert.equal(delivered.status, 0, `${delivered.stdout}\n${delivered.stderr}`);
   assert.equal(fs.existsSync(path.join(acceptance, "07_delivery/publish-kit.md")), true);

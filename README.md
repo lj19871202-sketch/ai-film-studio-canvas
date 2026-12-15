@@ -453,11 +453,24 @@ node $s/canvas_workflow.mjs --project $p --stage assets --detach
 
 视频界面任务需在点击前先执行 `ui_generation.mjs --mark <任务ID> --status submitting --evidence <截图>` 预留逐镜生成次数；MCP、网页和独立应用共用默认 3 次上限。超限后停止自动提交，人工核对根因与修改方案，并通过 `--approve-retry <镜头ID> --by <批准人> --note <审核结论>` 一次放行一笔。
 
-### 视频并发
+### 镜头衔接与并发
+
+先按 `channels` 确认的能力选路线，再按每镜的 `link.mode` 确定输入。只有实际依赖上一镜输出时才需要等待。
+
+| 目标 | 分镜写法 | 实际输入 | 调度 |
+| --- | --- | --- | --- |
+| 独立起幅 | `hard-cut`、`match-cut` 或 `reference_source=master` | 本镜计划首帧和资产母版 | 可并发 |
+| Ref2VA 纯图重锚 | 无视频参考能力时的普通 `action-gap` | 本镜图片，不截视频，记为 `image-only` | 可并发 |
+| Ref2VA 单图接力 | `image-relay` | 上一镜可用段末帧作为唯一图片参考 | 等上一镜 |
+| Ref2VA 借用运动 | 支持视频参考的 `action-gap`，写清 `gap` | 参考尾段的运动方向和节奏，记为 `motion_structure` | 等上一镜 |
+| Ref2VA 视频延续 | `video-continuation` | 从上一镜参考尾段的动作终点继续，要求 `videoReference>0` | 等上一镜 |
+| FL2VA 强首帧 | `action-continuous` 配 `tail-frame` | 将上一镜可用段末帧绑定到起始帧槽 | 等上一镜 |
+
+单图接力适合同集同场景的相邻动作。把上一镜的落幅写进本镜 `start_state`，明确人物朝向、持物手、视线和运动方向。Ref2VA 无法保证逐帧重合。详见 [分镜示例](references/04-storyboard.md) 和 [视频接缝验收](references/07-video.md)。
 
 MCP 视频生成通过 `toonflow_bridge.mjs --video-concurrency N` 限制在途任务数，默认 2（可在 `project.json` 的 `budget.video_concurrency` 设为 1–8）。节点、参考素材和连线仍逐镜串行配置；彼此独立的镜头可并行提交并轮询。FL2VA 首尾帧、Ref2VA 上一镜视频等依赖必须等上游片段成功归档后再配置和提交。渠道明确拒绝并发时，后续任务自动退回串行；超时、掉线或回执不明记为 `unknown` 并阻止重提，必须先对账。`--max-shots` 仍是本轮生成请求总数上限，每镜默认 3 次预算和整批付费授权不变。
 
-网页/独立应用界面计划在视频阶段带有 `video_concurrency` 和 `depends_on`；按依赖及并发上限分批点击提交，可在上一批后台生成时继续准备独立任务，但依赖镜头必须等上游回填成功。每次点击仍逐镜留截图与提交记录。
+网页和独立应用的视频计划记录 `video_concurrency` 和 `depends_on`。外部源回填上游片段后，按计划提取接力图片或视频。下游提交前检查回填状态、片段 SHA-256 和参考清单。独立镜头仍可并发，每次点击逐镜留截图与提交记录。
 
 `--begin` 的一次付费授权绑定当前完整计划，覆盖计划内整批任务；批内逐镜执行 `--mark submitting/submitted/succeeded/failed` 仅用于预留和记录，不需要每镜重新询问。计划或授权范围变化时才重新展示范围并确认。视频镜头第 3 次明确失败后停止该镜自动提交并等待人工复核；`unknown` 状态先对账，不可直接重提。运行 `ui_generation.mjs --status` 可查看本轮授权覆盖任务数和每镜剩余次数。
 

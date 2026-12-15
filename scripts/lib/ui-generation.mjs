@@ -11,6 +11,9 @@ import { isPaidAllowed } from "./budget.mjs";
 import { syncAssetManifest } from "./asset-manifest.mjs";
 import { cropSceneGrid } from "./scene-grid.mjs";
 import { videoUpstreamIds } from "./video-concurrency.mjs";
+import { hashFile } from "./evidence.mjs";
+import { findFfprobe, probeDuration } from "./ffmpeg.mjs";
+import { extractTailClip, extractTailFrame, tailClipPath, tailFramePath, usableTailTime } from "./tail-frame.mjs";
 import { GRID_PRESETS } from "./style-library.mjs";
 import { listAllCanvasNodes } from "./canvas-nodes.mjs";
 import {
@@ -134,6 +137,7 @@ export function planDigest(plan) {
       reference_manifest: task.reference_manifest || null,
       reference_video_from: task.reference_video_from || null,
       depends_on: task.depends_on || [],
+      ...(task.pending_tail ? { pending_tail: task.pending_tail } : {}),
       audio_reference_files: task.audio_reference_files || [],
     })),
   });
@@ -303,6 +307,70 @@ function pendingOf(project, stage, task) {
   return false;
 }
 
+function unmetVideoDependencies(project, plan, task) {
+  if (plan.stage !== "videos" || !Array.isArray(task.depends_on) || !task.depends_on.length) return [];
+  const ledger = readLedger(project, "videos");
+  const current = ledger.tasks.find((item) => item.shot_id === task.shot_id);
+  const problems = [];
+  for (const shotId of task.depends_on) {
+    const upstream = ledger.tasks.find((item) => item.shot_id === shotId);
+    if (!upstream) {
+      problems.push(`依赖 ${shotId} 不在视频台账，不能提交 ${task.shot_id || task.id}。`);
+      continue;
+    }
+    const output = expectedOutputOf("videos", upstream);
+    if (upstream.clip_stale === true || upstream.status !== "success" || !mediaExists(project, output)) {
+      problems.push(`依赖 ${shotId} 尚未成功回填，不能提交 ${task.shot_id || task.id}。`);
+      continue;
+    }
+    const entry = (plan.tasks || []).find((item) => item.shot_id === shotId);
+    if (entry && entry.status !== "reconciled") {
+      problems.push(`依赖 ${shotId} 尚未回填完成（${entry.status}），不能提交 ${task.shot_id || task.id}。`);
+      continue;
+    }
+    const sha = hashFile(path.resolve(project, output));
+    if (upstream.clip_sha256 && upstream.clip_sha256 !== sha) {
+      problems.push(`依赖 ${shotId} 的片段与回填记录不一致。`);
+      continue;
+    }
+    const reference = current?.reference_video_file || current?.tail_frame_file;
+    if (current?.upstream_sha256 !== sha || !reference || !mediaExists(project, reference) ||
+        !task.reference_manifest?.entries?.some((item) => item.file === reference)) {
+      problems.push(`${task.shot_id} 的接力素材尚未绑定当前 ${shotId}，先回填，再按 --shots ${task.shot_id} 重新配置并刷新计划。`);
+    }
+  }
+  return problems;
+}
+
+function bindPendingTail(project, task, tasks) {
+  if (!task.pending_tail || task.upstream_sha256 || task.status !== "configured") return;
+  const source = task.reference_video_from || task.tail_frame_from;
+  const upstream = tasks.find((item) => item.shot_id === source);
+  if (upstream?.status !== "success" || upstream.clip_stale) return;
+  const clip = path.resolve(project, expectedOutputOf("videos", upstream));
+  const sha = hashFile(clip);
+  if (upstream.clip_sha256 !== sha) throw new Error(`${source} 的片段与回填记录不一致。`);
+  const time = usableTailTime({ clipDuration: probeDuration(clip, findFfprobe()), shotDuration: upstream.duration, handleIn: upstream.handle_in });
+  const video = Boolean(task.reference_video_from);
+  const out = video ? tailClipPath(project, source) : tailFramePath(project, source);
+  const file = path.relative(project, out).replaceAll("\\", "/");
+  if (!task.reference_manifest?.entries?.some((item) => item.file === file)) throw new Error(`${task.shot_id} 接力槽位与计划不符。`);
+  if (video) {
+    extractTailClip({ clip, out, endTime: time, seconds: task.pending_tail.seconds });
+    task.reference_video_file = file;
+    task.reference_video_files = [file];
+    task.reference_video_time = time;
+  } else {
+    extractTailFrame({ clip, out, time });
+    task.tail_frame_file = file;
+    task.frame_file = file;
+    task.tail_frame_time = time;
+    task.start_frame_source = "previous-tail";
+  }
+  task.upstream_sha256 = sha;
+  task.tail_status = video ? "ref2va-ready" : "ready";
+}
+
 function canvasNodeOptions(runtime) {
   const canvas = canvasConfigOf(runtime.project);
   return {
@@ -377,7 +445,9 @@ export async function buildUiPlan({ project, stage, skillDir }) {
   if (stage === "videos" && (!Number.isInteger(videoConcurrency) || videoConcurrency < 1 || videoConcurrency > 8)) {
     throw new Error("budget.video_concurrency 必须是 1–8 的整数。");
   }
-  const pending = ledger.tasks.filter((task) => pendingOf(project, stage, task));
+  const activeBatch = stage === "videos" && previous?.stage === stage && previous.tasks?.some((item) => item.status !== "reconciled");
+  const pending = ledger.tasks.filter((task) => pendingOf(project, stage, task) ||
+    (activeBatch && previous.tasks.some((item) => item.shot_id === task.shot_id && item.status === "reconciled")));
   if (!pending.length) {
     const plan = {
       version: 1,
@@ -473,8 +543,10 @@ export async function buildUiPlan({ project, stage, skillDir }) {
         reference_manifest: task.reference_manifest || null,
         reference_video_from: task.reference_video_from || null,
         depends_on: stage === "videos" ? videoUpstreamIds(task) : [],
+        ...(task.pending_tail ? { pending_tail: task.pending_tail } : {}),
+        ...(prior?.generation_journal_id ? { generation_journal_id: prior.generation_journal_id, attempt_no: prior.attempt_no } : {}),
         audio_reference_files: task.audio_reference_files || [],
-        status: prior?.status || "pending_ui_submit",
+        status: prior?.status === "reconciled" && pendingOf(project, stage, task) ? "pending_ui_submit" : prior?.status || "pending_ui_submit",
         events: prior?.events || [],
       };
     });
@@ -567,10 +639,16 @@ export function markUiTask({ project, id, status, note = "", evidence = "" }) {
     evidenceRel = path.relative(project, absolute).replaceAll("\\", "/");
   }
   const isVideo = plan.stage === "videos";
+  if (isVideo && ["submitting", "submitted", "succeeded"].includes(status)) {
+    const blockers = unmetVideoDependencies(project, plan, task);
+    if (blockers.length) throw new Error(blockers.join("\n"));
+  }
   if (isVideo && status === "submitting") {
     if (!["pending_ui_submit", "failed", "unknown"].includes(task.status)) {
       throw new Error(`${task.id} 当前状态为 ${task.status}，不能重复预留提交。`);
     }
+    const running = plan.tasks.filter((item) => item.id !== task.id && ["submitting", "submitted", "unknown"].includes(item.status));
+    if (running.length >= (plan.video_concurrency || 2)) throw new Error("已达到本批视频并发上限，请先对账或回填。");
     const config = readJson(path.join(project, "00_producer/project.json"), {});
     const shotId = task.shot_id || task.task_id;
     const existing = readGenerationJournal(project).entries.find(
@@ -718,6 +796,7 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
   const canvas = canvasConfigOf(project);
   const workspace = path.resolve(project, canvas.workspace);
   let ready = 0;
+  const newlyReconciled = new Set();
   let failed = 0;
   let pending = 0;
   try {
@@ -734,6 +813,10 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
         continue;
       }
       const expected = path.resolve(project, entry.expected_output);
+      if (plan.stage === "videos") {
+        const blockers = unmetVideoDependencies(project, plan, entry);
+        if (blockers.length) throw new Error(blockers.join("\n"));
+      }
       if (!expected.startsWith(`${path.resolve(project)}${path.sep}`)) {
         entry.status = "failed";
         entry.error = "计划输出路径越出项目目录";
@@ -774,6 +857,7 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
         }
       }
       entry.status = "reconciled";
+      newlyReconciled.add(entry.id);
       if (entry.generation_journal_id) {
         const existing = readGenerationJournal(project).entries.find(
           (item) => item.journal_id === entry.generation_journal_id,
@@ -797,7 +881,7 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
     const entry = (plan.tasks || []).find(
       (item) => (item.task_id && item.task_id === task.id) || (item.shot_id && item.shot_id === task.shot_id),
     );
-    if (!entry || entry.status !== "reconciled") return task;
+    if (!entry || !newlyReconciled.has(entry.id)) return task;
     const now = new Date().toISOString();
     if (plan.stage === "assets") {
       const next = { ...task, status: "generated", file: entry.expected_output, generated_at: now, last_checked_at: now };
@@ -831,6 +915,7 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
       ...task,
       status: "success",
       output_file: entry.expected_output,
+      clip_sha256: hashFile(path.resolve(project, entry.expected_output)),
       generated_at: now,
       usable_in: task.usable_in ?? 0,
       usable_out: task.usable_out ?? Number(task.duration || 0),
@@ -843,6 +928,9 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
     delete next.error;
     return next;
   });
+  if (plan.stage === "videos" && plan.generation_source) {
+    for (const task of tasks) bindPendingTail(project, task, tasks);
+  }
   writeLedger(project, plan.stage, ledger, tasks);
   if (plan.stage === "assets") syncAssetManifest({ project, tasks, quiet: true });
   plan.updated_at = new Date().toISOString();

@@ -60,7 +60,7 @@ export function contentAcceptanceProblems(project, options) {
   }
   const board = readJson(path.resolve(project, options.board || "04_storyboard/storyboard.json"));
   const shots = (Array.isArray(board) ? board : board?.shots) || [];
-  const timelineRel = path.relative(project, options.timeline).replaceAll("\\", "/");
+  const timelineRel = path.relative(project, context.files.timeline).replaceAll("\\", "/");
   problems.push(...seamGateProblems(project, timelineRel, shots));
   for (const key of ["film", "timeline", "qc", "board"]) {
     const expected = path.relative(project, context.files[key]).replaceAll("\\", "/");
@@ -85,7 +85,7 @@ export function contentAcceptanceProblems(project, options) {
 }
 
 export function masterContentAcceptanceProblems(project, timelineFile) {
-  const timelineRel = path.relative(project, timelineFile).replaceAll("\\", "/");
+  const timelineRel = path.relative(project, path.resolve(project, timelineFile)).replaceAll("\\", "/");
   const check = (rel, qc) => contentAcceptanceProblems(project, {
     film: readJson(path.resolve(project, rel), {})?.output || defaultFilmOf(rel),
     timeline: rel,

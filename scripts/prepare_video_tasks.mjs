@@ -40,11 +40,11 @@ import { directingPromptLines } from "./lib/directing-fields.mjs";
 import { continuousShotPromptLine, mustHitPromptLine } from "./lib/shot-contract.mjs";
 import {
   planFl2vaFrames,
-  previousOutputUsage,
+  videoLink,
   resolveShotVideoRoute,
 } from "./lib/video-modes.mjs";
 import { aspectFromDimensions, outputSpecProblems, platformPrompt } from "./lib/output-spec.mjs";
-import { adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelDeclarationForTasks, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
+import { adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelDeclarationForTasks, modelPromptProfile, ref2vaDeclaration, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
 import {
   promptLanguagePolicy,
   promptLanguageRecord,
@@ -299,7 +299,7 @@ function routeModelOf(route) {
 // 否则台账写“结束帧已接”、画布却只连了首帧。找不到就返回 null（未知），
 // 由调用方保留旧行为并在台账标记未核验。
 const channelPlan = readJson(
-  path.join(project, "00_producer/channel-plan.json"),
+  path.join(project, config.plan_file || "00_producer/channel-plan.json"),
   null,
 );
 function modelDeclarationOf(spec) {
@@ -619,13 +619,14 @@ const tasks = shots.map((shot, index) => {
     );
     process.exit(2);
   }
-  const handleIn = Math.min(handleSec, Math.max(0, genDuration - duration) / 2);
   const previousShot = index > 0 ? shots[index - 1] : null;
   const previousId = previousShot?.shot_id || null;
-  const outputUsage = previousOutputUsage(shot, route, previousShot);
-  const declaration = modelDeclarationOf(routeModel.spec);
+  const declaration = route === "ref2va" ? ref2vaDeclaration(config, channelPlan, routeModel.spec) : modelDeclarationOf(routeModel.spec);
   const declaredModel = modelDeclarationForTasks(declaration);
   const promptProfile = modelPromptProfile(declaredModel || routeModel, { route });
+  const outputUsage = videoLink(shot, route, previousShot, promptProfile.limits);
+  if (outputUsage.error) throw new Error(`${shotId}: ${outputUsage.error}`);
+  const handleIn = outputUsage.use && outputUsage.videoUse !== "motion_structure" ? 0 : Math.min(handleSec, Math.max(0, genDuration - duration) / 2);
   const languageState = resolvePromptLanguage({
     policy: promptLanguagePolicy(config),
     profile: promptProfile,
@@ -645,12 +646,13 @@ const tasks = shots.map((shot, index) => {
   const videoLimit = promptProfile.limits.video ?? 0;
   const audioLimit = promptProfile.limits.audio ?? 0;
   const tailFrameFrom =
-    route === "fl2va" && outputUsage.use ? previousId : null;
+    (route === "fl2va" && outputUsage.use) || outputUsage.imageRelay ? previousId : null;
   // 模型不接受参考视频时，台账不能写 reference_video_from，否则桥接会去截尾段。
   const referenceVideoFrom =
-    route === "ref2va" && outputUsage.use && videoLimit > 0 ? previousId : null;
+    outputUsage.videoUse ? previousId : null;
   const ratio = config.aspect || aspectFromDimensions(board.width || config.width, board.height || config.height);
-  const frameReady = fs.existsSync(path.resolve(project, frameFile));
+  const inputFrame = outputUsage.imageRelay ? `05_assets/frames/${previousId}_tail.png` : frameFile;
+  const frameReady = fs.existsSync(path.resolve(project, inputFrame));
   const endFrameFile = frameReady ? findEndFrame(shotId) : null;
   const frameSlots =
     route === "fl2va" && declaredModel
@@ -661,7 +663,7 @@ const tasks = shots.map((shot, index) => {
       : null;
   const useEndFrame =
     route === "ref2va"
-      ? Boolean(endFrameFile)
+      ? !outputUsage.imageRelay && Boolean(endFrameFile)
       : frameSlots
         ? Boolean(frameSlots.useEnd)
         : Boolean(endFrameFile);
@@ -693,36 +695,33 @@ const tasks = shots.map((shot, index) => {
     );
   }
   const referenceVideos =
-    route === "ref2va"
+    referenceVideoFrom
       ? collectVideoReferenceCandidates({
           project,
           shots,
           shotIndex: index,
           currentShotId: shotId,
           currentSceneId: shot.scene_id,
-          tailSource: referenceVideoFrom
-            ? {
-                fromShotId: referenceVideoFrom,
-                tailRel: `05_assets/tail-clips/${referenceVideoFrom}_tail.mp4`,
-                use:
-                  shot.link?.mode === "action-continuous"
-                    ? "continuation"
-                    : "motion_structure",
-              }
-            : null,
+          tailSource: {
+            fromShotId: referenceVideoFrom,
+            tailRel: `05_assets/tail-clips/${referenceVideoFrom}_tail.mp4`,
+            use: outputUsage.videoUse,
+          },
+          planned: true,
         }).slice(0, videoLimit || 0)
       : [];
-  const imageLimit = declaredModel ? promptProfile.limits.image ?? 0 : 0;
+  const imageLimit = outputUsage.imageRelay ? 1 : declaredModel ? promptProfile.limits.image ?? 0 : 0;
   // 没有渠道声明时保留旧行为（最多预览 8 张主参考）；有声明就必须严格按声明，
   // 包括声明为 0——0 不能被 `|| 8` 偷偷变回默认预算。
   const frameRefLimit = declaredModel ? imageLimit : 8;
   const frameSeed = [
-    frameReady
+    frameReady || outputUsage.imageRelay
       ? {
           kind: "frame",
           id: shotId,
-          name: "计划首帧",
-          rel: frameFile.replaceAll("\\", "/"),
+          name: outputUsage.imageRelay ? "上一镜可用段末帧" : "计划首帧",
+          fromShotId: outputUsage.imageRelay ? previousId : null,
+          rel: inputFrame.replaceAll("\\", "/"),
           use: "composition",
           instruction: "只作构图与状态锚点，不自动等于强首帧。",
         }
@@ -903,6 +902,7 @@ const tasks = shots.map((shot, index) => {
     reference_video_from: referenceVideoFrom,
     audio_reference_files: plannedAudioReferences.map((audio) => audio.rel),
     lip_mode: lipSync.lip_mode,
+    prompt_adapter: promptProfile.token,
     prompt_language: languageState.mode,
     generation_resolution: videoGenerationResolution,
   });
@@ -911,7 +911,7 @@ const tasks = shots.map((shot, index) => {
     video_route: route,
     route_reason: routeInfo.reason,
     segment_id: shotSegments.get(String(shotId))?.segment_id || null,
-    frame_file: frameFile,
+    frame_file: inputFrame,
     frame_ready: frameReady,
     prompt_version: "v03",
     prompt_route: route,
@@ -934,6 +934,7 @@ const tasks = shots.map((shot, index) => {
     segment_link_mode: segmentLinkMode,
     tail_frame_from: tailFrameFrom,
     reference_video_from: referenceVideoFrom,
+    reference_video_use: outputUsage.videoUse || null,
     audio_reference_file: audioRef?.rel || null,
     audio_reference_use: audioRef?.use || null,
     audio_reference_files: plannedAudioReferences.map((audio) => audio.rel),
@@ -1005,7 +1006,15 @@ for (const task of tasks) {
     task.status = "success";
     delete task.error;
     task.output_file = old.output_file;
-    task.clip_sha256 = crypto.createHash("sha256").update(fs.readFileSync(path.resolve(project, old.output_file))).digest("hex");
+    for (const key of ["reference_video_file", "reference_video_use", "reference_video_from", "tail_frame_from", "tail_frame_file", "image_reference_files", "reference_manifest", "handle_in", "upstream_sha256"]) {
+      if (Object.hasOwn(old, key)) task[key] = old[key];
+    }
+    const actualSha = crypto.createHash("sha256").update(fs.readFileSync(path.resolve(project, old.output_file))).digest("hex");
+    task.clip_sha256 = old.clip_sha256 || actualSha;
+    if (task.clip_sha256 !== actualSha) {
+      task.clip_stale = true;
+      task.clip_stale_reason = "片段内容与生成台账不一致，请核对来源并重新回填。";
+    }
     task.usable_in = old.usable_in ?? 0;
     task.usable_out = old.usable_out ?? task.duration;
     // `clip_fingerprint` 记的是磁盘上这条片段生成时的输入；`planned_fingerprint`

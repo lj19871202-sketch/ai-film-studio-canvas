@@ -433,6 +433,13 @@ export function stageProblems(project, id, { approval = false, approving = false
       if (!task) return [`${shot.shot_id}：未进入本阶段视频任务台账。`];
       if (task.status !== "success" || task.clip_stale || !fs.existsSync(file(project, output))) return [`${shot.shot_id}：视频任务未成功或输入已过期。`];
       if (task.clip_sha256 && hashFile(project, output) !== task.clip_sha256) return [`${shot.shot_id}：视频片段内容与任务台账不一致。`];
+      const source = task.tail_frame_from || task.reference_video_from;
+      if (source && task.upstream_sha256) {
+        const upstream = rows.get(String(source));
+        if (!upstream || (upstream.clip_sha256 || hashFile(project, upstream.output_file || `06_video/clips/${source}.mp4`)) !== task.upstream_sha256) {
+          return [`${shot.shot_id}：接力引用的 ${source} 已换片或缺失，请先复核下游片段。`];
+        }
+      }
       return [];
     })];
   }

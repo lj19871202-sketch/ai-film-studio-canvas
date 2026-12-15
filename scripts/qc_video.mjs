@@ -413,12 +413,15 @@ if (wantReview) {
   cleanJpgs(reviewShotsDir);
   // 上一轮额外抽帧不能留在目录里冒充本轮证据，每次重跑都清空。
   cleanJpgs(reviewExtraDir);
+  const videoEnd = Math.min(duration, Number(video?.duration) || duration);
+  const tailTime = Math.max(0, videoEnd - Math.max(0.05, 1.5 / parseFps(video?.avg_frame_rate)));
 
   for (const edge of [
     { kind: "head", label: "成片首帧", time: 0, name: "film_head.jpg" },
-    { kind: "tail", label: "成片尾帧", time: Math.max(0, duration - 0.05), name: "film_tail.jpg" },
+    { kind: "tail", label: "成片尾帧", time: tailTime, name: "film_tail.jpg" },
   ]) {
     const target = path.join(reviewDir, edge.name);
+    if (fs.existsSync(target)) fs.unlinkSync(target);
     const result = grabFrame(edge.time, target, 540);
     reviewPlan.edges.push({
       kind: edge.kind,

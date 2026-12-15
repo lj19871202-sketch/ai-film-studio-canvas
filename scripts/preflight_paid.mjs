@@ -14,8 +14,10 @@ import {
   audioReferenceLimit,
   imageReferenceLimit,
   resolveShotVideoRoute,
-  videoReferenceLimit,
+  videoLink,
 } from "./lib/video-modes.mjs";
+import { ref2vaLimits } from "./lib/model-prompt-adapter.mjs";
+import { findFrameFile } from "./lib/timeline.mjs";
 import { textStrategyOf } from "./lib/text-strategy.mjs";
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { assertCanvasBoardFresh } from "./lib/canvas-board.mjs";
@@ -90,14 +92,14 @@ const voiceManifest = readJson(
   null,
 );
 const channelPlan = readJson(
-  path.join(project, "00_producer/channel-plan.json"),
+  path.join(project, config.plan_file || "00_producer/channel-plan.json"),
   null,
 );
 // channel-plan.json 用 `modes` 保存扁平能力，Toonflow 原始模型用 `mode`。
 // 预检按前者读，必须转换成后者，否则所有参考上限都会被误判成 0。
 const planModels = (channelPlan?.video?.models || []).map((item) => ({
   ...item,
-  mode: Array.isArray(item.mode) ? item.mode : item.modes || [],
+  mode: Array.isArray(item.mode) ? item.mode : item.modes || item.mode_groups || [],
 }));
 const textStrategy = textStrategyOf(config, board);
 const segmentLinkMode = String(
@@ -193,7 +195,8 @@ function spokenLinesOf(shot) {
     .filter(Boolean);
 }
 
-for (const shot of shots) {
+const linkLimits = ref2vaLimits(config, channelPlan);
+for (const [index, shot] of shots.entries()) {
   const id = String(shot.shot_id || shot.id || "(未命名)");
   if (wanted && !wanted.has(id)) continue;
   const routeInfo = resolveShotVideoRoute(shot, segmentLinkMode);
@@ -310,20 +313,17 @@ for (const shot of shots) {
   }
 
   // 参考预算：只算已存在的文件，避免把尚未生成的首帧算成超限。
-  const imageRefs = Array.isArray(shot.references) ? shot.references : [];
-  const imageLimit = model ? imageReferenceLimit(model) : null;
-  if (imageLimit !== null && imageRefs.length > imageLimit) {
+  const usage = videoLink(shot, route, shots[index - 1], linkLimits);
+  if (usage.error) errors.push(`${id}：${usage.error}`);
+  const imageLimit = route === "ref2va" ? linkLimits?.image ?? null : model ? imageReferenceLimit(model) : null;
+  const singleFrame = usage.imageRelay || (route === "ref2va" && imageLimit === 1 && findFrameFile(project, id));
+  const imageCount = singleFrame ? 1 : Array.isArray(shot.references) ? shot.references.length : 0;
+  if (imageLimit !== null && imageCount > imageLimit) {
     errors.push(
-      `${id}：references 有 ${imageRefs.length} 张，超过 ${spec} 的 imageReference:${imageLimit}；按角色→道具→场景截断。`,
+      `${id}：references 有 ${imageCount} 张，超过 ${spec} 的 imageReference:${imageLimit}；按角色→道具→场景截断。`,
     );
   }
-  if (route === "ref2va" && model && videoReferenceLimit(model) === 0) {
-    const wantsPrevious =
-      String(shot.link?.reference_source || "").trim() !== "master";
-    if (wantsPrevious) {
-      ref2vaNoVideoRefCount += 1;
-    }
-  }
+  if (usage.imageOnly && linkLimits) ref2vaNoVideoRefCount += 1;
 
   const lip = resolveLipSync({
     shot,

@@ -161,6 +161,10 @@ function buildSeedance2ZhPrompt({
   for (const entry of images) {
     const label = labelOf(entry, manifest);
     const purpose = text(entry.purpose);
+    if (entry.kind === "frame" && shot.link?.mode === "image-relay") {
+      anchors.push(`${label} 是上一镜可用段末帧。延续人物姿态、视线、持物手、运动方向与光线，从该动作阶段继续，不重演已完成动作。`);
+      continue;
+    }
     if (entry.kind === "frame") {
       anchors.push(
         `${label} 是本镜第 0 秒首帧：只锁定构图、人物站位、道具位置、光线方向和空间内外侧；后续动作和段末状态按镜头轨继续，不把首帧当整段。`,

@@ -34,6 +34,13 @@ const shot = {
   end_state: "林深停在门边，视线锁定门口",
   printed_text: "旧档案",
 };
+const relay = buildSeedance2Prompt({
+  shot: { ...shot, link: { mode: "image-relay" } },
+  manifest: buildReferenceManifest({ images: [{ kind: "frame", fromShotId: "S000", rel: "S000_tail.png" }] }),
+});
+assert.match(relay, /上一镜可用段末帧/);
+assert.doesNotMatch(relay, /本镜第 0 秒首帧|@视频1/);
+
 const manifest = buildReferenceManifest({
   images: [
     {

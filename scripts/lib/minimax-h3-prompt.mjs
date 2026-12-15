@@ -425,6 +425,13 @@ function renderRef2va(input, language, contentLanguage) {
 
   for (const entry of images) {
     const picture = pictureLabel(entries, entry);
+    if (entry.kind === "frame" && input.shot?.link?.mode === "image-relay") {
+      definitions.push(zh ? `${picture} 是上一镜可用段末帧，用于承接动作。` : `${picture} is the last usable frame of the previous shot, used as a visual reference.`);
+      retention.push(zh
+        ? `${picture}：fully_preserved - 延续姿态、视线、持物手和运动方向，不重演已完成动作。`
+        : `${picture}: fully_preserved - Keep pose, gaze, the hand holding each prop and motion direction. Continue without replaying the previous action.`);
+      continue;
+    }
     if (entry.kind === "frame") {
       definitions.push(
         zh
@@ -596,7 +603,7 @@ function renderRef2va(input, language, contentLanguage) {
 
   const taskTypes = [];
   if (videos.some((entry) => entry.purpose === "continuation")) taskTypes.push("video continuation");
-  if (images.some((entry) => entry.kind === "frame" || entry.kind === "end-frame")) taskTypes.push("keyframe completion");
+  if (input.shot?.link?.mode !== "image-relay" && images.some((entry) => entry.kind === "frame" || entry.kind === "end-frame")) taskTypes.push("keyframe completion");
   if (images.some((entry) => !["frame", "end-frame"].includes(entry.kind))) taskTypes.push("reference generation");
   if (audios.length) taskTypes.push("audio reference");
   if (!taskTypes.length) taskTypes.push("reference generation");

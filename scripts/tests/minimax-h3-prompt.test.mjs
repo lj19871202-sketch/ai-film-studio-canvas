@@ -142,6 +142,15 @@ const bilingualShot = {
   },
 };
 
+const relay = buildDedicatedPrompt(ref, {
+  language: "bilingual",
+  shot: { ...bilingualShot, link: { mode: "image-relay" } },
+  manifest: { entries: [manifest.entries[0]] },
+});
+assert.match(relay, /last usable frame of the previous shot/);
+assert.match(relay, /上一镜可用段末帧/);
+assert.doesNotMatch(relay, /keyframe completion|video continuation|<Video 1>/);
+
 const enPrompt = buildDedicatedPrompt(fl, {
   language: "en",
   shot: bilingualShot,

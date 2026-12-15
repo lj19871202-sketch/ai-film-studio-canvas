@@ -107,6 +107,7 @@ function previousOutputMaybeUsed(shot, route, previousShot) {
  */
 export function previousOutputUsage(shot, route, previousShot) {
   if (!previousShot) return { use: false, reason: "no-previous" };
+  if (String(shot.episode_id ?? 1) !== String(previousShot.episode_id ?? 1)) return { use: false, reason: "episode-reanchor" };
   const source = String(shot?.link?.reference_source ?? "").trim().toLowerCase();
   if (["master", "reanchor", "none"].includes(source)) {
     return { use: false, reason: "master-reanchor" };
@@ -137,6 +138,25 @@ export function previousOutputUsage(shot, route, previousShot) {
   }
 
   return { use: false, reason: "no-route" };
+}
+
+export function videoLink(shot, route, previous, limits) {
+  const usage = previousOutputUsage(shot, route, previous);
+  const mode = shot.link?.mode;
+  const relay = mode === "image-relay";
+  const extend = mode === "video-continuation";
+  if (relay || extend) {
+    if (route !== "ref2va" || !usage.use || !previous || !String(shot.scene_id ?? "").trim() ||
+        previous.scene_id !== shot.scene_id || !shot.link.from || shot.link.from !== previous.shot_id) {
+      return { use: false, error: `${mode} 必须由 Ref2VA 承接本集同场景的紧邻上一镜，不能重新锚定。` };
+    }
+    if (relay && !(limits?.image > 0)) return { use: false, error: "单图接力需要已确认的图片参考能力。" };
+    if (extend && !(limits?.video > 0)) return { use: false, error: "视频延续需要已确认的 videoReference 能力。" };
+  }
+  if (!usage.use || route !== "ref2va") return usage;
+  if (relay) return { use: true, reason: "image-relay", imageRelay: true };
+  if (!(limits?.video > 0)) return { use: false, reason: "image-only", imageOnly: true };
+  return { ...usage, videoUse: extend ? "continuation" : "motion_structure" };
 }
 
 export function modelModes(model) {

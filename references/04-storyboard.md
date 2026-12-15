@@ -569,7 +569,7 @@ node scripts/seal_storyboard.mjs --project "outputs/项目" --force
 | 谁知道什么（`fact_id`） |  |  |
 | 未兑现的承诺/卡点 |  |  |
 
-跨集镜头默认用 `hard-cut` 或 `match-cut`，不要为了“看起来连贯”硬套 `action-continuous`。上一集尾帧与本集首帧只在同一动作真的延续时接力；跨时间、跨地点一律硬切。
+每集首镜使用 `open`，不写 `link.from`。跨集呼应通过资产母版、人物状态与构图设计实现，生成任务不绑定上一集片段。
 
 每集第一镜必须回答两件事：
 
@@ -593,7 +593,7 @@ node scripts/seal_storyboard.mjs --project "outputs/项目" --force
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `mode` | 是 | `open` / `action-continuous` / `action-gap` / `match-cut` / `hard-cut` |
+| `mode` | 是 | `open` / `action-continuous` / `image-relay` / `video-continuation` / `action-gap` / `match-cut` / `hard-cut` |
 | `from` | 除首镜外 | 上一镜 `shot_id`，必须与分镜顺序一致 |
 | `anchor` | 否 | `tail-frame` / `new-composition` / `none`，默认非首镜为 `new-composition` |
 | `reason` | 是 | 为什么这样接 |
@@ -606,23 +606,38 @@ node scripts/seal_storyboard.mjs --project "outputs/项目" --force
 | `video_route` | 本镜控制目标 | 允许的衔接 |
 | --- | --- | --- |
 | `fl2va` | 强首帧：上一镜可用段末帧或本镜计划首帧 | `action-continuous` 只能配 `anchor=tail-frame`；其余可用 `new-composition` |
-| `ref2va` | 参考图生成：本镜计划首帧；模型支持时再加上一镜尾段视频 | 不能配 `anchor=tail-frame`，也不能承担 `action-continuous` |
+| `ref2va` | 本镜计划首帧、单图接力或视频参考 | 两种显式接力配 `new-composition`，不能配 `tail-frame` 或 `action-continuous` |
 
 同一镜头只能有一种控制目标。跨场景、硬切或匹配剪辑默认不沿上一镜视频；连续沿用上一镜输出默认不超过 2 镜，硬上限 3 镜，超限前要在分镜写 `link.reference_source: "master"` 重新开链。
 
-五种模式的分工：
+七种衔接模式按下表选用。
 
 | mode | 用在什么时候 | 允许的 anchor | 生成策略 |
 | --- | --- | --- | --- |
-| `open` | 全片第一镜 | `new-composition` / `none` | 独立生成 |
+| `open` | 每集第一镜 | `new-composition` / `none` | 独立生成 |
 | `action-continuous` | 同场景、同角色、动作真的延续 | 只能 `tail-frame` | 上一镜尾帧作为本镜首帧 |
+| `image-relay` | Ref2VA 只用一张图承接动作 | `new-composition` | 同集同场景紧邻上一镜的可用段末帧作为唯一图片参考，不截视频 |
+| `video-continuation` | Ref2VA 从视频结尾延续动作 | `new-composition` | 同集同场景紧邻上一镜的尾段作为 `continuation`，必须支持 `videoReference` |
 | `action-gap` | 动作缺了中间一段 | `tail-frame` / `new-composition` | 先补缺口动作，再决定是否插过渡镜 |
 | `match-cut` | 换景但靠构图/运动/颜色/形状咬合 | 只能 `new-composition` | 独立生成，靠剪辑点对齐 |
 | `hard-cut` | 时间、地点、视角跳跃 | `none` / `new-composition` | 独立生成，不做首尾帧接力 |
 
-写成哪一类，取决于故事，不取决于模型能力。`action-continuous` 是最强的约束，也是最容易僵硬的一类；只在动作确实延续、且机位变化不大时用。全景切特写、换场景、时间省略，一律走 `hard-cut` 或 `match-cut`，不要为了“看起来连贯”硬套尾帧。
+根据剪辑意图和已确认的模型能力选择衔接。全景切特写、换场景、时间省略优先考虑 `hard-cut` 或 `match-cut`。单图接力时把上一镜的 `end_state` 转成下一镜可核对的起始状态。例如 S001 结束时右手刚触到门把，S002 可这样写。
 
-`tail-frame` 是真正执行的生成策略，不是备注：项目 `segment_link_mode` 为 `tail-frame`（新项目默认）时，`toonflow_bridge.mjs` 从上一镜**成片可用段**末帧抽 `05_assets/frames/<上一镜ID>_tail.png` 作为本镜首帧，因此必须按分镜顺序生成。`segment_link_mode: "mixed"` 时由每镜 `video_route` 决定：FL2VA 抽尾帧；Ref2VA 只在模型声明 `videoReference` 时接尾段视频，否则用本镜计划首帧重锚。`segment_link_mode: "parallel"` 时所有镜头独立生成，`anchor` 只能写 `new-composition` / `none`。`plan_continuity.mjs` 对 `parallel` 项目声明 `anchor=tail-frame` 或 `action-continuous` 直接判失败（退出码 2），不会只给提示。临时改并行用 `--no-tail-frame`，但混排项目不能临时降级为并行。
+```json
+{
+  "shot_id": "S002",
+  "scene_id": "L01",
+  "link": { "mode": "image-relay", "from": "S001", "anchor": "new-composition", "reason": "沿用右手接触门把的姿态" },
+  "start_state": "人物面朝画面右侧，右手刚触到门把，视线落在锁孔，左侧窗光不变。",
+  "action": "右手顺势下压门把，身体前倾，不重复伸手。",
+  "end_state": "门开一条缝，右手仍握住门把。"
+}
+```
+
+示例用于 `segment_link_mode=ref2va`。混排时另加 `video_route: "ref2va"`。若需要重新锚定，改为普通剪辑模式并写 `reference_source=master`，不要在显式接力上同时要求重锚。
+
+FL2VA 的 `tail-frame` 和 Ref2VA 的 `image-relay` 都从上一镜可用段抽取 `05_assets/frames/<上一镜ID>_tail.png`。前者绑定强首帧，后者作为构图及状态参考。`mixed` 逐镜按 `video_route` 选择模型。`parallel` 所有镜头独立生成，只允许 `new-composition` / `none`，禁止跨镜接力。混排项目不能用 `--no-tail-frame` 临时降级为并行。
 
 尾帧接力要求模型能强绑首帧（`endFrameOptional` / `singleImage`，或配第二张结束帧时的 `startEndRequired`）。`startFrameOptional` 只有一张图时，Toonflow 会把它当**尾帧**，不能用于单首帧；这类模型只在“首帧 + 结束帧”两张图时可用。模型只有混合参考时，`toonflow_bridge.mjs` 会阻断尾帧接力，不拿参考图冒充首帧。
 

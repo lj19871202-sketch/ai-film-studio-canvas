@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
+import { spawnSync } from "node:child_process";
+import { discoverMediaBinaries } from "../lib/ffmpeg.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,6 +76,7 @@ const server = http.createServer(async (request, response) => {
         nodes: [
           { id: "n1", label: "资产 · C01 · master", type: "image" },
           { id: "n2", label: "S001 · 视频", type: "video" },
+          { id: "n4", label: "S002 · 视频", type: "video" },
           { id: "n3", label: "资产 · P01 · prop", type: "image" },
         ],
         hasMore: false,
@@ -479,6 +482,43 @@ try {
   assert.equal(reconciledVideo.status, "success");
   assert.equal(reconciledVideo.clip_stale, undefined, "界面回填成功后必须清除旧片段的过期标记");
   assert.equal(reconciledVideo.clip_fingerprint.digest, "planned-video-digest", "界面回填必须绑定本次计划指纹");
+
+  const mediaTools = discoverMediaBinaries();
+  for (const video of [true, false]) {
+    const relayProject = path.join(root, video ? "video-relay" : "image-relay");
+    const config = JSON.parse(fs.readFileSync(path.join(sourceProject, "00_producer/project.json")));
+    fs.mkdirSync(path.join(relayProject, "00_producer"), { recursive: true });
+    fs.mkdirSync(path.join(relayProject, "06_video"));
+    fs.writeFileSync(path.join(relayProject, "00_producer/project.json"), JSON.stringify(config));
+    fs.writeFileSync(path.join(relayProject, "evidence.png"), "fixture");
+    const reference = video ? "05_assets/tail-clips/S001_tail.mp4" : "05_assets/frames/S001_tail.png";
+    const tasks = [
+      { shot_id: "S001", status: "configured", duration: 1, prompt: "first" },
+      { shot_id: "S002", status: "configured", duration: 1, prompt: "next", pending_tail: { seconds: video ? 1 : null },
+        reference_manifest: { entries: [{ media: video ? "video" : "image", file: reference }] },
+        ...(video ? { reference_video_from: "S001" } : { tail_frame_from: "S001" }) },
+    ];
+    fs.writeFileSync(path.join(relayProject, "06_video/video-tasks.json"), JSON.stringify({ tasks }));
+    const options = { project: relayProject, stage: "videos", skillDir };
+    const initial = await buildUiPlan(options);
+    beginUiGeneration({ ...options, budgetNote: "接力测试", fromUser: true });
+    const mark = (id, status) => markUiTask({ project: relayProject, id, status, evidence: "evidence.png" });
+    for (const status of ["submitting", "submitted", "succeeded"]) assert.throws(() => mark("S002", status), /尚未成功回填/);
+    if (!mediaTools.ffmpeg || !mediaTools.ffprobe) continue;
+    mark("S001", "submitting");
+    mark("S001", "submitted");
+    const sourceDir = path.join(relayProject, "08_records/generation-source/intake");
+    fs.mkdirSync(sourceDir, { recursive: true });
+    const generated = spawnSync(mediaTools.ffmpeg, ["-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-t", "1", "-c:v", "libx264", path.join(sourceDir, `${initial.tasks[0].source_stem}.mp4`)], { windowsHide: true, encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+    const result = await reconcileUiGeneration(options);
+    assert.equal(result.ready, 1);
+    assert.ok(fs.statSync(path.join(relayProject, reference)).size > 0);
+    assert.deepEqual(uiApprovalProblems(relayProject, await buildUiPlan(options)), []);
+    assert.equal(mark("S002", "submitting").attempt_no, 1);
+    fs.writeFileSync(path.join(relayProject, "06_video/clips/S001.mp4"), "changed");
+    assert.throws(() => mark("S002", "submitted"), /不一致/);
+  }
 
   const refreshProject = path.join(root, "refresh-project");
   fs.mkdirSync(path.join(refreshProject, "00_producer"), { recursive: true });

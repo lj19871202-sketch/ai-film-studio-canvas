@@ -166,14 +166,16 @@ export function collectVideoReferenceCandidates({
   currentShotId,
   tailSource = null,
   currentSceneId = null,
+  planned = false,
 }) {
+  if (!tailSource?.tailRel) return [];
   const candidates = [];
   const seen = new Set();
   if (tailSource?.tailRel) {
     const abs = path.isAbsolute(tailSource.tailRel)
       ? tailSource.tailRel
       : path.resolve(project, tailSource.tailRel);
-    if (fs.existsSync(abs)) {
+    if (planned || fs.existsSync(abs)) {
       seen.add(tailSource.tailRel);
       candidates.push({
         fromShotId: tailSource.fromShotId,
@@ -185,6 +187,7 @@ export function collectVideoReferenceCandidates({
   }
   for (let i = shotIndex - 1; i >= 0; i -= 1) {
     const candidateShot = shots[i];
+    if (String(candidateShot?.episode_id ?? 1) !== String(shots[shotIndex]?.episode_id ?? 1)) break;
     const id = candidateShot?.shot_id;
     if (!id || id === currentShotId) continue;
     // 只借同场景的前序片段：跨场景片段会把别的空间、人物和光向带进本镜。

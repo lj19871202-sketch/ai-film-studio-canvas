@@ -167,6 +167,8 @@ node $s/canvas_registry.mjs --apply --project $p
 - **Quality Engine**：`review_batch` / `review_with_codex` / `post_generation_review` 使用统一审核缓存，并按 `report_id` 幂等写入跨 Take 问题账本；审核始终只读。
 - **Repair Engine**：`repair_queue` / `repair_execute` / `generation_authorize`；失败分类、最小修复方案、人工批准、隔离暂存、二次生成授权。
 - **Continuity Engine**：`plan_continuity` + `audit_seams` 做确定性接缝检查；审核批次刷新 `shot-dependency-graph.json`，把相关镜头范围写入问题记录，供局部复审规划，不自动扩大重生成范围。SSIM 只做证据，不替代动作、视线和因果判断。
+- **衔接决策**按当前模型的真实参考能力逐镜执行。每集首镜用 `open`。Ref2VA 默认用本镜图重锚或借上一镜视频运动结构。仅需一张图承接动作时，明确写 `link.mode=image-relay`，只传上一镜可用段末帧这一张图。要从视频结尾继续，写 `video-continuation` 并确认 `videoReference>0`。两者都用 `anchor=new-composition`，限同集同场景紧邻镜头，缺能力时阻断。强首帧接力用 FL2VA 的 `action-continuous` 和 `tail-frame`。详见 `references/04-storyboard.md`。
+- **生成与验收**只让有实际依赖的镜头等待。网页和独立应用先回填上游，再核对片段哈希与参考槽位，禁止上传占位图。首帧接力、单图接力和视频延续保留起始画面。Ref2VA 的纯图衔接、单图接力和视频参考均在接缝审计阶段记录人工看片依据，任一侧片段变化都需重审。不要为此在生成批次内逐镜索要确认。
 - **Asset Engine**：`asset-manifest` + SHA-256 共享 + `review_media` + 审批指纹；只复用文件内容相同的素材。
 - **Model Engine**：`model-prompt-specs` + `model-prompt-adapter` + 专用 renderer；先定模型/线路，再选提示词规范。
 - **Quality Control Center**：`quality_control.mjs` 只读汇总 13 阶段、问题账本、修复队列、审核缓存、生成后验收与成本数据；未知成本保持 `Unknown`，不推算金额。

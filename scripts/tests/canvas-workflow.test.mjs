@@ -529,6 +529,13 @@ assert.ok(
   stageProblems(videoRoot, "videos").some((item) => item.includes("S001") && item.includes("不一致")),
   "片段字节被替换后 videos 阶段必须失效",
 );
+fs.writeFileSync(path.join(videoRoot, "04_storyboard/storyboard.json"), JSON.stringify({ shots: [{ shot_id: "S001" }, { shot_id: "S002" }] }));
+fs.writeFileSync(path.join(videoRoot, "06_video/clips/S002.mp4"), "next");
+fs.writeFileSync(path.join(videoRoot, "06_video/video-tasks.json"), JSON.stringify({ tasks: [
+  { shot_id: "S001", status: "success", clip_sha256: digest("clip-two") },
+  { shot_id: "S002", status: "success", clip_sha256: digest("next"), tail_frame_from: "S001", upstream_sha256: digest("clip-one") },
+] }));
+assert.match(stageProblems(videoRoot, "videos").join(), /S002.*S001.*换片/);
 
 const routeCRoot = fs.mkdtempSync(path.join(os.tmpdir(), "film-workflow-route-c-"));
 fs.mkdirSync(path.join(routeCRoot, "00_producer"), { recursive: true });

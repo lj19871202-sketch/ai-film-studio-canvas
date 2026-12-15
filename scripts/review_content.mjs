@@ -62,6 +62,8 @@ const checks = Object.fromEntries(CONTENT_REVIEW_ITEMS.map(([id, label]) => [id,
   label,
   status: sameVersion && previous.checks?.[id]?.status === "pass" ? "pass" : "pending",
   note: sameVersion ? previous.checks?.[id]?.note || "" : "",
+  ...(sameVersion && previous.checks?.[id]?.status === "pass" && previous.checks[id].checked_at
+    ? { checked_at: previous.checks[id].checked_at } : {}),
 }]));
 if (typeof args.mark === "string") {
   const known = new Set(CONTENT_REVIEW_ITEMS.map(([id]) => id));

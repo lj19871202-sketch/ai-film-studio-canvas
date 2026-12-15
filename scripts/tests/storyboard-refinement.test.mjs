@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { confirmStyle } from "../lib/style-gate.mjs";
 import { searchStyles } from "../lib/style-library.mjs";
+import { refineStoryboard } from "../lib/storyboard-refinement.mjs";
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "storyboard-refinement-"));
@@ -43,7 +44,16 @@ try {
     { shot_id: "S002", episode_id: 1, segment_id: "A", scene_id: "L01", characters: ["C01"], duration: 4, action: "抬手，停住，再回头", camera_move: "快速推近", link: { mode: "action-continuous", anchor: "tail-frame", from: "S001" } },
   ];
   write("04_storyboard/storyboard.json", { shots });
+  for (const mode of ["image-relay", "video-continuation"]) {
+    const link = { mode, from: "S001", anchor: "new-composition", reason: "延续抬手动作" };
+    const board = { shots: [shots[0], { ...shots[1], link }] };
+    const audit = { shots: [{ shot_id: "S001" }, { shot_id: "S002", video_route: "ref2va", previous_output_use: true, reference_video_supported: mode === "video-continuation" }] };
+    assert.deepEqual(refineStoryboard(board, audit).board.shots[1].link, link);
+  }
   const audited = run("plan_shot_prompts.mjs");
+  const nextEpisode = { ...shots[0], shot_id: "S003", episode_id: 2 };
+  const across = refineStoryboard({ shots: [shots[0], nextEpisode] }, { shots: [shots[0], nextEpisode] });
+  assert.deepEqual(across.board.shots[1].link, nextEpisode.link);
   assert.equal(audited.status, 2, audited.stderr);
   const originalText = fs.readFileSync(path.join(root, "04_storyboard/storyboard.json"), "utf8");
   const proposed = run("refine_storyboard.mjs");

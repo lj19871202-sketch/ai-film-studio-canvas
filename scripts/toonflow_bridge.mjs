@@ -70,12 +70,11 @@ import {
   imageReferenceLimit,
   modelModes,
   planFl2vaFrames,
-  previousOutputUsage,
+  videoLink,
   resolveShotVideoRoute,
   selectRef2VAMode,
   supportsMultiReference,
   audioReferenceLimit,
-  videoReferenceLimit,
 } from "./lib/video-modes.mjs";
 import {
   dialogueIdsOf,
@@ -106,7 +105,8 @@ import {
   resolveDeclaredModel,
 } from "./lib/model-selection.mjs";
 import { aspectFromDimensions, imageSizeFor, normalizeResolution, outputSpecProblems, platformPrompt, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
-import { adaptFramePrompt, adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelPromptProfile, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
+import { adaptFramePrompt, adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelPromptProfile, ref2vaLimits, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
+import { hashFile } from "./lib/evidence.mjs";
 import {
   promptLanguagePolicy,
   promptLanguageRecord,
@@ -274,21 +274,6 @@ const channelPlan = readJson(
   path.join(project, config.plan_file || "00_producer/channel-plan.json"),
   null,
 );
-function plannedVideoReferenceLimit(spec) {
-  if (!spec) return null;
-  const models = channelPlan?.video?.models || [];
-  const wanted = String(spec).trim();
-  const item = models.find(
-    (entry) =>
-      entry.spec === wanted ||
-      (entry.model_id &&
-        (entry.model_id === wanted || wanted.endsWith(`/${entry.model_id}`))),
-  );
-  if (!item) return null;
-  const limits = item.reference_limits || {};
-  const value = limits.video ?? item.frame_capability?.video_reference ?? null;
-  return value === null || value === undefined ? null : Number(value);
-}
 if (!bridgeReadOnly) {
   const creation = creationGateProblems(project, config);
   for (const item of creation.warnings) console.warn(`提示：${item}`);
@@ -2430,6 +2415,7 @@ async function runFramesOnly() {
 }
 
 const skipMainLoop = framesOnly;
+const linkLimits = ref2vaLimits(config, channelPlan, videoModelSpecs.ref2va);
 if (framesOnly) {
   await runFramesOnly();
 }
@@ -2470,6 +2456,8 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
           reference_video_from: task.reference_video_from,
           audio_reference_files: task.audio_reference_files || [],
           lip_mode: task.lip_sync?.lip_mode || null,
+          prompt_adapter: task.prompt_adapter,
+          prompt_language: task.prompt_language?.mode,
           generation_resolution: resolutionWanted,
         })
       : null;
@@ -2567,7 +2555,11 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     });
     continue;
   }
-  const outputUsage = previousOutputUsage(shot, shotVideoRoute, previousShot);
+  const outputUsage = videoLink(shot, shotVideoRoute, previousShot, linkLimits);
+  if (outputUsage.error) {
+    results.push({ shot_id: shotId, status: "blocked", reason: outputUsage.error });
+    continue;
+  }
   // FL2VA 的 tail-frame 必须真的接上一镜输出；跨场景、重新锚定或首镜都不能假装接力。
   if (
     !framesOnly &&
@@ -2586,17 +2578,9 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     });
     continue;
   }
-  // Ref2VA 只在同场景、非硬切/匹配剪辑、且模型确实接受参考视频时接上一镜尾段；
-  // 模型只支持参考图（videoReference=0）时绝不截尾段，用本镜计划首帧重新锚定。
-  // 能力未知（老项目无 channel-plan）时保留旧行为。
-  const ref2vaVideoRoom = isRef2va
-    ? plannedVideoReferenceLimit(videoModelSpecs.ref2va)
-    : null;
-  const ref2vaCanUseVideo =
-    ref2vaVideoRoom === null ? true : ref2vaVideoRoom > 0;
-  const tailRequested = !framesOnly && isFl2va && outputUsage.use;
-  const ref2vaRequested =
-    !framesOnly && isRef2va && outputUsage.use && ref2vaCanUseVideo;
+  const tailRequested = !framesOnly && outputUsage.use && (isFl2va || outputUsage.imageRelay);
+  const ref2vaRequested = !framesOnly && Boolean(outputUsage.videoUse);
+  let upstreamSha256 = null;
   let tailSource = null;
   let tailStatus = null;
   if (isRef2va && !framesOnly && !outputUsage.use) {
@@ -2608,7 +2592,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       `${shotId}: Ref2VA 不接上一镜视频（${outputUsage.reason}），用本镜计划首帧重新锚定。`,
     );
   }
-  if (isRef2va && !framesOnly && outputUsage.use && !ref2vaCanUseVideo) {
+  if (outputUsage.imageOnly) {
     tailStatus = "ref2va-image-only-reanchor";
     console.log(
       `${shotId}: Ref2VA 模型仅支持参考图（videoReference=0），不截上一镜尾段；用本镜计划首帧重新锚定。`,
@@ -2662,8 +2646,9 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
           continue;
         }
       }
-      const localReady = fs.existsSync(previousClipAbs);
-      const previousOutput = localReady
+      const upstream = taskMap.get(previousId);
+      const localReady = fs.existsSync(previousClipAbs) && !upstream?.clip_stale && upstream?.status === "success";
+      const previousOutput = localReady || upstream
         ? null
         : await findPreviousVideoNodeOutput(previousId).catch(() => null);
       if (!localReady && !previousOutput) {
@@ -2695,6 +2680,8 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
         try {
           const ffprobe = findFfprobe();
           const sourceAbs = localReady ? previousClipAbs : previousOutput.absolute;
+          upstreamSha256 = hashFile(sourceAbs);
+          if (upstream?.clip_sha256 && upstream.clip_sha256 !== upstreamSha256) throw new Error(`${previousId} 上游片段与台账不符`);
           const clipDuration = probeDuration(sourceAbs, ffprobe);
           const previousTask = taskMap.get(previousId);
           const timelineHandle = timelineHandles.get(previousId);
@@ -2725,9 +2712,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
               tailTime: Number(time.toFixed(3)),
               tailRel,
               tailAbs,
-              // 只有分镜明确声明动作连续，才把参考视频当 continuation；
-              // 其余（含 match-cut / hard-cut / action-gap）只借运动结构。
-              use: shot.link?.mode === "action-continuous" ? "continuation" : "motion_structure",
+              use: outputUsage.videoUse,
             };
             tailStatus = "ref2va-ready";
             console.log(
@@ -2779,10 +2764,8 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   let frameConfigured = false;
   let frameReferences = [];
   // 已经拿到上一镜尾帧时，不再为这一镜生成计划首帧，避免白花一次生图费用。
-  // Ref2VA 的 tailSource 是视频参考，不替代本镜计划首帧；
-  // 只有 FL2VA 的上一镜尾帧才可以直接顶替本镜首帧。
   const needFrame =
-    (forceFrames || !hasFrameFile) && (!tailSource || isRef2va);
+    (forceFrames || !hasFrameFile) && (!tailSource || ref2vaRequested);
   if (needFrame && !noFrameGen && IMAGE_GEN_TYPE) {
     // 首帧也是付费生成，必须计入同一上限，否则 --max-shots 会被绕过。
     if (allowPaid && generated >= maxShots) {
@@ -2825,8 +2808,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   }
 
   const endFrameFound = findEndFrame(project, shotId);
-  // FL2VA 用上一镜尾帧当强首帧；Ref2VA 不把尾段当首帧，仍用本镜计划首帧。
-  const startFrame = tailSource && isFl2va
+  const startFrame = tailSource && tailRequested
     ? {
         relative: tailSource.tailRel,
         absolute: tailSource.tailAbs,
@@ -2843,7 +2825,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       : null;
   // 结束帧只在首帧成立时才是一个合法的“落幅槽位”；
   // 单独存在结束帧不等于模型能从结尾倒着起幅。
-  let endFrame = startFrame ? endFrameFound : null;
+  let endFrame = startFrame && !outputUsage.imageRelay ? endFrameFound : null;
 
   let imageNodeId = null;
   let endImageNodeId = null;
@@ -2983,17 +2965,22 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   let selection;
   if (isRef2va) {
     // 三类预算都来自模型真实声明；没声明就是 0，不按“至少 1”猜。
-    const imageRoom = Math.max(0, promptProfile.limits.image ?? 0);
-    const videoRoom = Math.max(0, promptProfile.limits.video ?? 0);
+    const imageRoom = outputUsage.imageRelay ? 1 : Math.max(0, promptProfile.limits.image ?? 0);
+    const videoRoom = ref2vaRequested ? Math.min(promptProfile.limits.video, linkLimits.video) : 0;
+    if (ref2vaRequested && !videoRoom || outputUsage.imageRelay && !promptProfile.limits.image) {
+      results.push({ shot_id: shotId, status: "blocked", reason: "当前模型与已确认的接力能力不一致，重跑渠道预检。" });
+      continue;
+    }
     const audioRoom = Math.max(0, promptProfile.limits.audio ?? 0);
     const frameSeed = [
       startFrame
         ? {
             kind: "frame",
             id: shotId,
-            name: "计划首帧",
+            name: outputUsage.imageRelay ? "上一镜可用段末帧" : "计划首帧",
+            fromShotId: outputUsage.imageRelay ? previousShot.shot_id : null,
             rel: startFrame.relative.replaceAll("\\", "/"),
-            instruction: "本镜计划首帧：只作构图与状态锚点，不自动等于强首帧。",
+            instruction: "只作构图与状态锚点，不自动等于强首帧。",
           }
         : null,
       endFrame
@@ -3026,7 +3013,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       shots,
       shotIndex: globalIndex,
       currentShotId: shotId,
-      tailSource,
+      tailSource: ref2vaRequested ? tailSource : null,
       currentSceneId: shot.scene_id,
     });
     ref2vaVideos = {
@@ -3205,7 +3192,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   }
   // 余量在前后之间均分：模型档位不够时，宁可两边都少留，也不要吃光片尾。
   const room = Math.max(0, picked.duration - Number(shot.duration || 0));
-  const handleIn = Math.min(handleSec, room / 2);
+  const handleIn = tailRequested || outputUsage.videoUse === "continuation" ? 0 : Math.min(handleSec, room / 2);
   if (handleSec > 0 && picked.duration < Number(shot.duration || 0) + handleSec * 2) {
     console.warn(
       `${shotId}: 模型最高只能给 ${picked.duration}s，余量不足前后各 ${handleSec}s；片尾仍可能落在收尾不稳帧上。`,
@@ -3305,8 +3292,8 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     video_route: shotVideoRoute,
     provider: model.providerId,
     model_id: model.modelId,
-    tail_frame_from: isFl2va ? tailSource?.fromShotId || null : null,
-    reference_video_from: isRef2va ? tailSource?.fromShotId || null : null,
+    tail_frame_from: tailRequested ? previousShot.shot_id : null,
+    reference_video_from: ref2vaRequested ? previousShot.shot_id : null,
     audio_reference_files: isRef2va
       ? (ref2vaAudios?.references || []).map((audio) => audio.rel)
       : [],
@@ -3346,6 +3333,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   const referenceManifest = buildReferenceManifest({
     images: isRef2va ? ref2vaImages.references : [startFrame, endFrame].filter(Boolean).map((reference, index) => ({
       ...reference,
+      rel: reference.relative,
       kind: index === 0 ? "frame" : "end-frame",
       id: index === 0 ? shotId : `${shotId}_end`,
       name: index === 0 ? "起始帧" : "结束帧",
@@ -3431,8 +3419,13 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
           submit: languageState.submit,
         },
   );
-  const prompt = submittedPromptOf(builtPrompt, languageState.submit);
-  const promptReference = referencePromptOf(builtPrompt, languageState.submit);
+  const pendingTail = !allowPaid && model.external_source && outputUsage.use && !tailSource;
+  const planned = pendingTail && isRef2va ? taskMap.get(shotId) : null;
+  if (pendingTail && isRef2va && (!planned?.reference_manifest || !planned.prompt || planned.planned_fingerprint?.digest !== clip_fingerprint.digest)) {
+    throw new Error(`${shotId} 缺少匹配的接力计划，先重建视频任务。`);
+  }
+  const prompt = planned ? planned.prompt : submittedPromptOf(builtPrompt, languageState.submit);
+  const promptReference = planned ? planned.prompt_reference : referencePromptOf(builtPrompt, languageState.submit);
   // 提交提示词落盘：授权、复审和复现都绑定同一份文本，不能只存在节点里。
   const promptFileRel = `06_video/prompts/${shotId}.txt`;
   const promptFileAbs = path.resolve(project, promptFileRel);
@@ -3480,19 +3473,19 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     segment_link_mode: segmentLinkMode,
     start_frame_source: startFrame?.source || null,
     planned_frame_file: frameRel.replaceAll("\\", "/"),
-    // 两种路线的来源必须分开记：FL2VA 才有尾帧来源，Ref2VA 只有参考视频来源。
-    // 以前统一写 tail_frame_from，会把 Ref2VA 台账误报成“尾帧接力”。
-    tail_frame_from: isFl2va ? tailSource?.fromShotId || null : null,
+    tail_frame_from: tailRequested ? previousShot.shot_id : null,
+    upstream_sha256: upstreamSha256,
+    planned_fingerprint: clip_fingerprint,
     previous_output_reason: outputUsage.reason,
-    tail_frame_file: isFl2va ? tailSource?.tailRel || null : null,
-    tail_frame_time: isFl2va ? tailSource?.tailTime ?? null : null,
+    tail_frame_file: tailRequested ? tailSource?.tailRel || null : null,
+    tail_frame_time: tailRequested ? tailSource?.tailTime ?? null : null,
     tail_status: tailStatus,
-    reference_video_from: isRef2va ? tailSource?.fromShotId || null : null,
-    reference_video_file: isRef2va ? tailSource?.tailRel || null : null,
+    reference_video_from: ref2vaRequested ? previousShot.shot_id : null,
+    reference_video_file: ref2vaRequested ? tailSource?.tailRel || null : null,
     reference_video_node_id: ref2vaVideoNodes[0]?.node_id || null,
     reference_video_nodes: ref2vaVideoNodes,
-    reference_video_time: isRef2va ? tailSource?.tailTime ?? null : null,
-    reference_video_use: isRef2va ? tailSource?.use || null : null,
+    reference_video_time: ref2vaRequested ? tailSource?.tailTime ?? null : null,
+    reference_video_use: outputUsage.videoUse || null,
     audio_reference_file: isRef2va && audioRef ? audioRef.rel : null,
     audio_reference_use: isRef2va && audioRef ? audioRef.use : null,
     audio_reference_files: isRef2va
@@ -3573,6 +3566,19 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   };
 
   if (!allowPaid) {
+    if (pendingTail) {
+      if (planned) {
+        record.reference_manifest = planned.reference_manifest;
+        record.prompt_language = planned.prompt_language;
+        record.image_reference_files = planned.reference_manifest.entries.filter((entry) => entry.media === "image").map((entry) => entry.file);
+      } else {
+        const first = record.reference_manifest.entries.find((entry) => entry.kind === "frame");
+        if (!first) throw new Error(`${shotId} 缺少接力首帧槽位。`);
+        first.file = `05_assets/frames/${previousShot.shot_id}_tail.png`;
+        first.node_id = null;
+      }
+      record.pending_tail = { seconds: ref2vaRequested ? ref2vaTailSeconds : null };
+    }
     console.log(`${shotId}: 配置就绪（${mode} / ${picked.duration}s / ${picked.resolution} / ${ratio}）`);
     results.push(record);
     taskMap.set(shotId, record);

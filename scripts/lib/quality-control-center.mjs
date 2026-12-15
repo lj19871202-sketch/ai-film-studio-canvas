@@ -114,6 +114,11 @@ export function writeProjectQualityState(project, state = buildProjectQualitySta
 }
 
 export function renderQualityMarkdown(state) {
+  const lines = [
+    `# 项目质检报告 · ${state.project.id}`, "",
+    state.cost.status === "available" ? `成本台账见 ${state.cost.source}` : "成本：未知",
+    "", "| 工作流阶段 | 状态 |", "| --- | --- |",
+  ];
   for (const stage of state.workflow.stages) lines.push(`| ${stage.id} · ${stage.label} | ${stage.status} |`);
   for (const [name, gate] of [["Render", state.gates.render], ["Publish", state.gates.publish]]) {
     lines.push("", `## ${name} Gate：${gate.ready ? "READY" : "BLOCKED"}`, "");

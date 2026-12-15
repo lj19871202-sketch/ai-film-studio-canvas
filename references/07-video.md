@@ -163,7 +163,7 @@ Toonflow MCP 渠道仍使用 `toonflow_bridge.mjs --approve-retry`。一次人�
 | 模式 | 本镜首帧 | 上一镜输入 | 适用模型 | 生成顺序 |
 | --- | --- | --- | --- | --- |
 | `tail-frame` | 上一镜可用段末帧（强首帧） | 尾帧 PNG | `endFrameOptional / singleImage / startEndRequired` | 必须顺序 |
-| `ref2va` | 本镜计划首帧（弱参考） | 模型声明 videoReference 时：末尾 3 秒 MP4；否则无 | 至少 `imageReference:N`，`videoReference` 可选 | 顺序更稳，可按段并行 |
+| `ref2va` | 本镜计划首帧或上一镜末帧（弱参考） | 仅有视频依赖时提供尾段 MP4 | 至少 `imageReference:N`，`videoReference` 可选 | 单图接力和视频依赖等待上游，其余可并发 |
 | `mixed` | 逐镜决定 | FL2VA 用尾帧，Ref2VA 用尾段视频 | 两个视频模型槽位分别确认 | 按镜头顺序；Ref2VA 可按段并行 |
 | `parallel` | 本镜计划首帧 | 无 | 任意可用视频模型 | 完全独立 |
 
@@ -184,7 +184,7 @@ FL2VA 也必须按模型声明判断，但判断的是**槽位**而不是“任�
 
 ### 独立 Ref2VA 路线
 
-Ref2VA 不是“把上一镜最后一帧当首帧”，而是多模态参考生成：本镜仍用自己已验收的计划首帧。模型**声明了 `videoReference`** 时，上一镜才贡献一段末尾视频，作为动作、运镜、光线和姿态的续接参考；只声明 `imageReference` 的模型（如 `minimax-h3-ref2va`）不接任何参考视频，也不截尾段。
+Ref2VA 默认用本镜已验收的计划首帧。选择 `link.mode=image-relay` 时，只用同集同场景紧邻上一镜可用段的末帧做图片参考，不补结束帧、母版或参考视频。提示词写明姿态、视线、持物手和运动方向。需要强制从指定画面起幅时选 FL2VA。
 
 ```powershell
 # 渠道预检：至少选声明 imageReference 的模型；要接上一镜尾段才需要 videoReference
@@ -199,13 +199,13 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 
 执行细节：
 
-- 先读模型能力：`videoReference>0` 才从上一镜 `06_video/clips/<上一镜ID>.mp4` 的可用段末尾截取默认 3 秒，写 `05_assets/tail-clips/<上一镜ID>_tail.mp4`（`--ref2va-tail-seconds` 可调，上限 10 秒）；`videoReference=0` 时直接跳过截取，用本镜计划首帧重新锚定。
+- 有视频依赖且 `videoReference>0` 时，从上一镜可用段末尾截取默认 3 秒，写 `05_assets/tail-clips/<上一镜ID>_tail.mp4`（`--ref2va-tail-seconds` 可调，上限 10 秒）。普通 `action-gap` 只借运动结构。显式 `video-continuation` 从动作终点继续，缺少视频参考能力时阻断。
 - 只有接入参考视频时才新建标准“视频”节点承载参考片段并连到视频生成节点的 `in` 口；不依赖 `videoTailReference` 插件。
-- 本镜首帧仍用 `05_assets/frames/<shotId>.png` 接入同一个 `in` 口；连线顺序固定为**所有图片 → 所有视频 → 所有音频**，同类内部顺序即提示词里的 Picture / Video / Audio 编号。
-- 图片参考会按模型 `imageReference:N` 自动补满：首帧、结束帧作前两张种子，再排角色/道具/场景主参考，最后补真实存在的补充视角。`videoReference>0` 时视频参考先取上一镜尾段，再按同场景、由近到远补前序镜头的 `05_assets/tail-clips/<shotId>_tail.mp4`；不跨场景、不拿整段成片冒充参考段。音频参考按分镜 `audio_reference` 的声明顺序取。
+- 单图接力用 `05_assets/frames/<上一镜ID>_tail.png`，其他镜头用 `05_assets/frames/<shotId>.png`。连线顺序固定为**所有图片 → 所有视频 → 所有音频**，同类内部顺序即提示词里的 Picture / Video / Audio 编号。
+- 除单图接力外，图片按首帧、结束帧、角色、道具、场景和补充视角排序。接视频时先取上一镜尾段，余量可补同集同场景更早的尾段。母版重锚不接历史视频。音频参考按 `audio_reference` 的声明顺序取。
 - 每一类都只按模型真实声明的上限截断；没用满时在 `video-tasks.json` 的 `reference_budget` 记录 `limit / used / added / unused / unused_reason`，不用无关素材凑数。
 - 模型必须由 `plan_channels.mjs` 现场读取并由人选定；`selectRef2VAMode` 只接受模型真实声明的组合，至少要有 `imageReference`，`videoReference` 按需且可为 0，不临时拼 mode。
-- 首镜没有上一镜片段时合法，走首帧 + 文本参考；模型支持参考视频、本镜又需要、但上一镜未成片时，配置阶段记 `ref2va-needs-previous-clip`，`--allow-paid` 直接阻断。模型不支持参考视频则不需要上一镜成片。
+- 每集首镜独立起幅。上一镜未成片时，有依赖的任务可以预留参考槽位，但不能提交。网页或独立应用作为外部生成源时，`ui_generation.mjs --reconcile` 在上游成功回填后按 `pending_tail` 提取素材。提交前复核上游状态、片段哈希和清单。若上游换片，重新配置受影响的下游任务并刷新计划。
 - 音频参考默认关闭：只有分镜逐镜写 `audio_reference` 才建“音频”节点并接 `audio → in`；未声明不建节点、不额外计费。模型必须声明 `audioReference:N`，否则 `selectRef2VAMode` 直接阻断。
 - 重跑会清理视频节点所有 image/video/audio 输入边，避免旧参考残留。
 
@@ -245,7 +245,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 `mixed` 不是把首尾帧和参考视频同时塞进一个请求，而是每个镜头只选一种控制目标：
 
 - `video_route: "fl2va"`：强首帧。`link.anchor=tail-frame` 时用上一镜可用段末帧；`new-composition` 时用本镜已验收计划首帧。
-- `video_route: "ref2va"`：本镜计划首帧；模型声明 videoReference 时再接上一镜尾段视频。`anchor=tail-frame` 不允许；Ref2VA 不承担无缝动作续接。
+- `video_route: "ref2va"` 允许单图接力和视频延续，均用 `anchor=new-composition`，不能用 `anchor=tail-frame` 承诺逐帧重合。
 - `action-continuous` 必须写 `fl2va + tail-frame`；硬切、匹配剪辑或换场景默认让 Ref2VA 从本镜计划首帧重新锚定。
 - 未写 `video_route` 时按 `link.anchor` 推断：`tail-frame` → `fl2va`，其余 → `ref2va`；关键镜头必须显式写死。
 - `link.reference_source: "master"` 可强制重新锚定，本镜不接上一镜尾帧或尾段视频；`"previous-output"` 才允许显式跨场景沿用。
@@ -261,7 +261,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/plan_channels.mjs --project "ou
   --video-model-ref2va "<供应商>/<Ref2VA 模型>"
 ```
 
-台账逐镜记录 `video_route / route_reason / tail_frame_from / reference_video_from / previous_output_reason`。接缝审计按镜头分流：FL2VA 做 SSIM；Ref2VA 在模型支持参考视频时核对是否按台账接入，仅参考图模型直接记 skipped。
+台账记录 `tail_frame_from`、`reference_video_from`、`reference_video_use` 和 `upstream_sha256`。FL2VA 尾帧接力、Ref2VA 单图接力及视频延续保留片头，`--handle` 不裁掉承接动作的起点。
 
 混排的真实连线条目：
 
@@ -324,13 +324,15 @@ node $s/pick_take.mjs --project $project --shot S001 --take take-02
 
 ## 生成后的接缝审计
 
-片段回灌后、进时间线前，对声明 `link.anchor: "tail-frame"` 的镜头跑一次零费用审计：
+片段回灌并建立当前时间线后，运行本地接缝审计。
 
 ```powershell
 node .codex/skills/ai-film-studio-canvas/scripts/audit_seams.mjs --project "outputs/项目"
 ```
 
-它从上一镜 `06_video/clips/<ID>.mp4` 按时间线实际 `source_in + duration` 抽末帧，与下一镜片头帧比 SSIM，默认低于 0.75 判失败、低于 0.85 提示复核。失败时先看 `07_delivery/seams/` 的首尾对照图，再决定改首帧、重生成或改剪辑点；不要为了让分数通过而改阈值。快速运动与调色会自然拉低 SSIM，审计通过仍需人工看切点。
+FL2VA 尾帧接力按时间线实际 `source_in + duration` 抽末帧，与下一镜片头比 SSIM，默认低于 0.75 判失败、低于 0.85 提示复核。先看 `07_delivery/seams/` 的对照图，再决定改首帧、重生成或改剪辑点。
+
+Ref2VA 的 `image-only`、`image-relay`、`reference` 分别核对纯图、单图接力、视频来源及用途。集中看片后以 `--mark "S001->S002=pass" --note "实际看片依据"` 留痕。任一侧片段、分镜、时间线或参考记录变化后，原结论失效。成片 QC 按视频流和容器中较短的时长，结合帧率向前留出取帧余量，避免旧版 FFmpeg 在音轨长于画面时抽不到尾图。
 
 ## API 接入检查
 
@@ -406,7 +408,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 - `gen_assets.mjs --concurrency N` 只并行“节点已配置好、正在等出图”的任务；参考图连接仍串行，默认 1。
 - `toonflow_bridge.mjs --frames-only --concurrency N` 把“提交生成 + 等待出图 + 落盘”整体限制在 N 个在途任务内；节点/参考配置串行，默认 1。达到窗口后先等一张完成再配置下一镜，不会一次提交全部首帧。
 - `toonflow_bridge.mjs --video-concurrency N` 控制 MCP 视频在途上限，默认 2；也可在 `budget.video_concurrency` 配置 1–8。画布节点、参考素材和连线仍串行配置，已提交任务的状态轮询与归档并行。
-- 独立镜头可并发；FL2VA 尾帧接力、Ref2VA 上一镜视频参考及分镜显式声明的上游依赖必须等待上游成片成功归档。失败、阻断或 `unknown` 不视为依赖完成。
+- 独立镜头可并发。FL2VA 尾帧接力、Ref2VA 单图接力和上一镜视频参考必须等待上游成片成功归档。失败、阻断或 `unknown` 不视为依赖完成。
 - 渠道明确返回 429、并发限制或忙碌拒绝时，后续 MCP 提交降为串行；该次被拒绝任务不自动重提，留待下一轮串行恢复。超时、断线、无法确认是否接单一律记 `unknown`，先对账。
 - Computer Use 视频计划写入 `video_concurrency` 与逐镜 `depends_on`；按依赖和上限分批点击，独立任务可在上一任务运行期间继续提交，依赖镜头须等上游回填成功。每次提交仍需留逐镜证据。
 - 并发不改变 `--max-shots`、整批付费授权或每镜默认 3 次生成预算。
@@ -443,7 +445,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 台账 `prompt` 按 `video_route` 生成两套：
 
 - `fl2va`：强首帧措辞；`tail_frame_from` 非空时写“上一镜成片最后一帧，必须无缝继续”，有结束帧时写“最后一帧是结束帧”。
-- `ref2va`：六段式（`subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music`），`Video 1` 明确用途：`action-continuous` 为 `continuation`，其余为 `motion_structure`；`prompt_route` 记录实际路线，`reference_video_from` 记录尾段来源。
+- MiniMax H3 `ref2va` 使用六段式（`subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music`）。只有实际接入视频才写 `Video 1`，`video-continuation` 对应 `continuation`，其他视频参考为 `motion_structure`。单图接力的中英文提示词均说明图片来自上一镜末帧。
 
 台账只写提示词，不调用模型；真正生成时 `toonflow_bridge.mjs` 会用同一套 `lib/ref2va-prompt.mjs` 重建，以便与画布节点一致。
 

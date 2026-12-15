@@ -11,7 +11,7 @@ import {
 import {
   assertRef2VABinding,
   assertTailBinding,
-  previousOutputUsage,
+  videoLink,
   resolveShotVideoRoute,
   selectRef2VAMode,
   selectVideoMode,
@@ -27,7 +27,9 @@ import { channelConfirmed } from "./lib/channel-gate.mjs";
  * 脚本不做关键词猜测——那会产出大量假阳性，比不检查更糟。
  */
 
-const MODES = new Set(["open", "action-continuous", "action-gap", "match-cut", "hard-cut"]);
+import { ref2vaLimits } from "./lib/model-prompt-adapter.mjs";
+
+const MODES = new Set(["open", "action-continuous", "image-relay", "video-continuation", "action-gap", "match-cut", "hard-cut"]);
 const ANCHORS = new Set(["tail-frame", "new-composition", "none"]);
 const SEGMENT_LINK_MODES = new Set(["tail-frame", "ref2va", "mixed", "parallel"]);
 const REFERENCE_SOURCES = new Set(["previous-output", "master", "reanchor", "none"]);
@@ -36,6 +38,8 @@ const REFERENCE_SOURCES = new Set(["previous-output", "master", "reanchor", "non
 const ALLOWED_ANCHORS = {
   open: new Set(["new-composition", "none"]),
   "action-continuous": new Set(["tail-frame"]),
+  "image-relay": new Set(["new-composition"]),
+  "video-continuation": new Set(["new-composition"]),
   "action-gap": new Set(["tail-frame", "new-composition"]),
   "match-cut": new Set(["new-composition"]),
   "hard-cut": new Set(["none", "new-composition"]),
@@ -50,7 +54,7 @@ if (args.help && !args.project) {
 不生成任何媒体，不产生费用。
 
 每个镜头（首镜除外）需要一个 link 对象：
-  mode       open | action-continuous | action-gap | match-cut | hard-cut
+  mode       open | action-continuous | image-relay | video-continuation | action-gap | match-cut | hard-cut
   from       上一镜 shot_id，必须与分镜顺序一致
   anchor     tail-frame | new-composition | none
   reason     为什么这样接
@@ -70,7 +74,7 @@ if (!args.project || !fs.existsSync(project)) {
 不生成任何媒体，不产生费用。
 
 每个镜头（首镜除外）需要一个 link 对象：
-  mode       open | action-continuous | action-gap | match-cut | hard-cut
+  mode       open | action-continuous | image-relay | video-continuation | action-gap | match-cut | hard-cut
   from       上一镜 shot_id，必须与分镜顺序一致
   anchor     tail-frame | new-composition | none
   reason     为什么这样接
@@ -120,8 +124,9 @@ const config = readJson(path.join(project, "00_producer/project.json"), {});
 const script = readJson(path.join(project, "02_script/script.json"), { lines: [] });
 const lines = Array.isArray(script) ? script : script.lines || [];
 const draft = Boolean(args.draft);
-const channelPlanFile = path.join(project, "00_producer/channel-plan.json");
+const channelPlanFile = path.join(project, config.plan_file || "00_producer/channel-plan.json");
 const channelPlan = readJson(channelPlanFile, null);
+const linkLimits = ref2vaLimits(config, channelPlan);
 const configuredRoute =
   String(config.channels?.route || "").trim().toUpperCase() || null;
 function planModel(models, spec) {
@@ -217,7 +222,7 @@ let outputChainDepth = 0;
 
 shots.forEach((shot, index) => {
   const id = trim(shot.shot_id) || `#${index + 1}`;
-  const prev = index > 0 ? shots[index - 1] : null;
+  const prev = index > 0 && String(shot.episode_id ?? 1) === String(shots[index - 1].episode_id ?? 1) ? shots[index - 1] : null;
   const prevId = prev ? trim(prev.shot_id) || `#${index}` : null;
   const link = shot.link && typeof shot.link === "object" ? shot.link : null;
   const routeInfo = resolveShotVideoRoute(shot, segmentLinkMode);
@@ -286,7 +291,7 @@ shots.forEach((shot, index) => {
     );
   }
 
-  if (index === 0) {
+  if (!prev) {
     if (mode !== "open") fail(`首个镜头必须是 open，当前是 ${mode}`);
     if (from) fail("首个镜头不应有 link.from");
   } else {
@@ -307,11 +312,13 @@ shots.forEach((shot, index) => {
     );
   }
 
-  const outputUsage = previousOutputUsage(
+  const outputUsage = videoLink(
     { ...shot, link: { ...link, mode, anchor } },
     videoRoute,
     prev,
+    linkLimits,
   );
+  if (outputUsage.error) fail(outputUsage.error);
   if (videoRoute === "fl2va" && anchor === "tail-frame") {
     if (outputUsage.reason === "scene-reanchor") {
       fail(
@@ -415,6 +422,7 @@ shots.forEach((shot, index) => {
     video_route: videoRoute,
     route_reason: routeInfo.reason,
     uses_previous_output: outputUsage.use,
+    reference_video_use: outputUsage.videoUse || null,
     previous_output_reason: outputUsage.reason,
     output_chain_depth: outputUsage.use ? outputChainDepth : 0,
     tail_frame_ok:
