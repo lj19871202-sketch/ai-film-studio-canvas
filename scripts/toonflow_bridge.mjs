@@ -3360,6 +3360,10 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
           .map((line) => `${line.character || "角色"}：${line.text}`)
           .join("；"),
         spokenLines,
+        scriptLines: lines,
+        voiceManifest,
+        handleIn,
+        textStrategy,
         startState: shot.start_state,
         action: shot.action,
         midState: shot.mid_state,

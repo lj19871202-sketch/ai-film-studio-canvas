@@ -194,7 +194,7 @@
             "人物、场景、道具用 <Subject N>；本接入端只接受图片参考，不引用 <Video N> 或 <Audio N>。",
             "retention_analysis 每个标签一行，只能使用 fully_preserved / partially_preserved / attribute_transfer / weak_reference / fully_copy / partially_copy / reference。",
             "本接入端未声明视频/音频参考能力，不生成 <Video N> 或 <Audio N> 标签。",
-            "字段名、标签与关系标记保持英文；描述正文可沿用分镜语言。"
+            "两个语言版本均保留英文字段和标签。detailed_description 先用一两句定风格，再用 [Shot 1] 写动作起因、镜头跟随、可见反应与落幅。对白沿用全剧 (Sx)，保留分析不带说话人编号。"
           ]
         }
       }
@@ -250,7 +250,7 @@
             "首行只写帧对齐指令：两张图写 Picture 1 对齐 0.00 秒、Picture 2 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。",
             "正文固定用 integrated_multimodal_description / overall_soundscape / non_diegetic_music 三个字段，顺序不变。",
             "FL2VA 默认单一连续镜头：从首帧状态出发，经可观察中间变化收窄到尾帧，不写成分镜清单。",
-            "字段名、参考标签与镜头运动词保持英文；描述正文可沿用分镜语言。",
+            "两个语言版本均保留英文字段与参考标签。[Shot 1] 先定风格，按动作发生顺序写运镜、表演和落幅。对白复用全剧 (Sx)，明确画面允许的文字。",
             "没有非剧情音乐时写 non_diegetic_music: N/A。"
           ]
         }
@@ -294,8 +294,8 @@
             "summary 必须以 [reference generation] 等任务类型前缀开头，多任务用 + 连接。",
             "人物、场景、道具用 <Subject N>；只有真正充当首帧、尾帧或关键帧的图像才单独用 <Picture N>。",
             "retention_analysis 每个标签一行，只能使用 fully_preserved / partially_preserved / attribute_transfer / weak_reference / fully_copy / partially_copy / reference。",
-            "音频用 <Audio N>，写清音色、口型或延续用途；不复制参考音频里的台词。",
-            "字段名、标签与关系标记保持英文；描述正文可沿用分镜语言。"
+            "<Audio N> 绑定目标说话人 (Sx)，区分音色、口型或延续，不复制参考台词。",
+            "两个语言版本均保留英文字段和标签。detailed_description 先用一两句定风格，再用 [Shot 1] 写动作起因、镜头跟随、可见反应与落幅。对白沿用全剧 (Sx)，保留分析不带说话人编号。"
           ]
         },
         "fl2va": {
@@ -320,7 +320,7 @@
             "首行只写帧对齐指令：两张图写 Picture 1 对齐 0.00 秒、Picture 2 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。",
             "正文固定用 integrated_multimodal_description / overall_soundscape / non_diegetic_music 三个字段，顺序不变。",
             "FL2VA 默认单一连续镜头：从首帧状态出发，经可观察中间变化收窄到尾帧，不写成分镜清单。",
-            "字段名、参考标签与镜头运动词保持英文；描述正文可沿用分镜语言。",
+            "两个语言版本均保留英文字段与参考标签。[Shot 1] 先定风格，按动作发生顺序写运镜、表演和落幅。对白复用全剧 (Sx)，明确画面允许的文字。",
             "没有非剧情音乐时写 non_diegetic_music: N/A。"
           ]
         }
@@ -653,7 +653,7 @@
             "首行只写帧对齐指令：两张图写 Picture 1 对齐 0.00 秒、Picture 2 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。",
             "正文固定用 integrated_multimodal_description / overall_soundscape / non_diegetic_music 三个字段，顺序不变。",
             "FL2VA 默认单一连续镜头：从首帧状态出发，经可观察中间变化收窄到尾帧，不写成分镜清单。",
-            "字段名、参考标签与镜头运动词保持英文；描述正文可沿用分镜语言。",
+            "两个语言版本均保留英文字段与参考标签。[Shot 1] 先定风格，按动作发生顺序写运镜、表演和落幅。对白复用全剧 (Sx)，明确画面允许的文字。",
             "没有非剧情音乐时写 non_diegetic_music: N/A。"
           ]
         }
@@ -718,7 +718,7 @@
             "人物、场景、道具用 <Subject N>；本接入端只接受图片参考，不引用 <Video N> 或 <Audio N>。",
             "retention_analysis 每个标签一行，只能使用 fully_preserved / partially_preserved / attribute_transfer / weak_reference / fully_copy / partially_copy / reference。",
             "本接入端未声明视频/音频参考能力，不生成 <Video N> 或 <Audio N> 标签。",
-            "字段名、标签与关系标记保持英文；描述正文可沿用分镜语言。"
+            "两个语言版本均保留英文字段和标签。detailed_description 先用一两句定风格，再用 [Shot 1] 写动作起因、镜头跟随、可见反应与落幅。对白沿用全剧 (Sx)，保留分析不带说话人编号。"
           ]
         }
       }
@@ -867,8 +867,8 @@
             "summary 必须以 [reference generation] 等任务类型前缀开头，多任务用 + 连接。",
             "人物、场景、道具用 <Subject N>；只有真正充当首帧、尾帧或关键帧的图像才单独用 <Picture N>。",
             "retention_analysis 每个标签一行，只能使用 fully_preserved / partially_preserved / attribute_transfer / weak_reference / fully_copy / partially_copy / reference。",
-            "音频用 <Audio N>，写清音色、口型或延续用途；不复制参考音频里的台词。",
-            "字段名、标签与关系标记保持英文；描述正文可沿用分镜语言。"
+            "<Audio N> 绑定目标说话人 (Sx)，区分音色、口型或延续，不复制参考台词。",
+            "两个语言版本均保留英文字段和标签。detailed_description 先用一两句定风格，再用 [Shot 1] 写动作起因、镜头跟随、可见反应与落幅。对白沿用全剧 (Sx)，保留分析不带说话人编号。"
           ]
         },
         "fl2va": {
@@ -893,7 +893,7 @@
             "首行只写帧对齐指令：两张图写 Picture 1 对齐 0.00 秒、Picture 2 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。",
             "正文固定用 integrated_multimodal_description / overall_soundscape / non_diegetic_music 三个字段，顺序不变。",
             "FL2VA 默认单一连续镜头：从首帧状态出发，经可观察中间变化收窄到尾帧，不写成分镜清单。",
-            "字段名、参考标签与镜头运动词保持英文；描述正文可沿用分镜语言。",
+            "两个语言版本均保留英文字段与参考标签。[Shot 1] 先定风格，按动作发生顺序写运镜、表演和落幅。对白复用全剧 (Sx)，明确画面允许的文字。",
             "没有非剧情音乐时写 non_diegetic_music: N/A。"
           ]
         }

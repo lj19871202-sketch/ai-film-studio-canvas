@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolveShotAudioReferences } from "../lib/audio-reference.mjs";
 import {
   adaptShotPrompt,
   buildDedicatedPrompt,
@@ -56,7 +57,7 @@ assert.match(flPrompt, /integrated_multimodal_description: \[Shot 1\]/);
 assert.match(flPrompt, /overall_soundscape: 室外风声与铁柜轻响/);
 assert.match(flPrompt, /non_diegetic_music: N\/A/);
 assert.match(flPrompt, /林深 \(S1\) says: <d>\[Chinese\] 谁在外面？<\/d>/);
-assert.match(flPrompt, /The camera uses Push In（固定机位，缓慢推近）/);
+assert.match(flPrompt, /The camera pushes in at slow speed/);
 assert.doesNotMatch(flPrompt, /Static Shot/);
 assert.doesNotMatch(flPrompt, /任务：|模型提示词规范|Picture 1 =/);
 
@@ -113,7 +114,8 @@ for (const section of order) {
   cursor = index;
 }
 assert.match(refPrompt, /\[video continuation \+ keyframe completion \+ reference generation \+ audio reference\]/);
-assert.match(refPrompt, /<Subject 1> is the character shown in <Picture 2>, with 短发，深灰外套\./);
+assert.match(refPrompt, /<Subject 1> is 林深 \(S1\) from <Picture 2>, with 短发，深灰外套\./);
+assert.doesNotMatch(refPrompt, /^<Picture 2>/m);
 assert.match(refPrompt, /<Subject 1> \(appears in \[Shot 1\]\): fully_preserved/);
 assert.match(refPrompt, /<Video 1> \(continuation source\): partially_preserved/);
 assert.match(refPrompt, /<Audio 1> is the lip-sync reference for <Subject 1> \(S1\)\./);
@@ -149,7 +151,8 @@ const relay = buildDedicatedPrompt(ref, {
 });
 assert.match(relay, /last usable frame of the previous shot/);
 assert.match(relay, /上一镜可用段末帧/);
-assert.doesNotMatch(relay, /keyframe completion|video continuation|<Video 1>/);
+assert.doesNotMatch(relay, /keyframe completion|video continuation|<Video 1>|first-frame|开场沿用/);
+assert.match(relay, /<Picture 1>: partially_preserved/);
 
 const enPrompt = buildDedicatedPrompt(fl, {
   language: "en",
@@ -169,11 +172,12 @@ const enPrompt = buildDedicatedPrompt(fl, {
   soundDesign: "室外风声与铁柜轻响",
   mustHit: ["右手握紧门把"],
 });
-assert.match(enPrompt, /The subject: Lin Shen, short hair, dark grey coat\./);
+assert.match(enPrompt, /Lin Shen, short hair, dark grey coat\./);
 assert.match(enPrompt, /^[\s\S]*integrated_multimodal_description: \[Shot 1\] Live-action, cinematic, cold desaturated palette\./);
-assert.match(enPrompt, /The continuous action: Lin Shen lifts his eyes toward the entrance\./);
-assert.match(enPrompt, /The camera movement is locked-off camera, slow Push In\./);
-assert.match(enPrompt, /MUST be visible: his right hand grips the door handle\./);
+assert.match(enPrompt, /Lin Shen lifts his eyes toward the entrance\./);
+assert.match(enPrompt, /The camera pushes in at slow speed\./);
+assert.doesNotMatch(enPrompt, /The continuous action:|Midway:|At the start:/);
+assert.match(enPrompt, /clearly shows the following: his right hand grips the door handle\./);
 assert.match(enPrompt, /overall_soundscape: wind outside and a soft metallic rattle/);
 assert.doesNotMatch(enPrompt, /必须看见|连续动作：/);
 
@@ -196,8 +200,8 @@ const bilingualPromptText = buildDedicatedPrompt(fl, {
 });
 const pair = splitBilingualPrompt(bilingualPromptText);
 assert.ok(pair, "双语提示词必须带 EN/ZH 分隔线");
-assert.match(pair.en, /The continuous action: Lin Shen lifts his eyes/);
-assert.match(pair.zh, /连续动作：林深抬眼看门口/);
+assert.match(pair.en, /Lin Shen lifts his eyes/);
+assert.match(pair.zh, /林深抬眼看门口/);
 assert.equal(submittedPromptOf(bilingualPromptText, "en"), pair.en);
 assert.equal(submittedPromptOf(bilingualPromptText, "zh"), pair.zh);
 
@@ -211,9 +215,13 @@ const zhPrompt = buildDedicatedPrompt(fl, {
   endState: shot.end_state,
   cameraMove: shot.camera_move,
 });
-assert.match(zhPrompt, /多模态整合描述: \[Shot 1\]/);
-assert.match(zhPrompt, /整体声景:/);
-assert.match(zhPrompt, /非剧情音乐: N\/A/);
+assert.match(zhPrompt, /integrated_multimodal_description: \[Shot 1\]/);
+assert.match(zhPrompt, /overall_soundscape:/);
+assert.match(zhPrompt, /non_diegetic_music: N\/A/);
+assert.match(zhPrompt, /0\.00 seconds.*<Picture 1>/);
+const tailOnly = buildDedicatedPrompt(fl, { endFrame: {}, duration: 6.5, endState: "手停在门边" });
+assert.match(tailOnly, /<Picture 1> .*6\.50-second mark/);
+assert.doesNotMatch(tailOnly, /Picture 2/);
 
 const voiceoverPrompt = buildDedicatedPrompt(fl, {
   language: "en",
@@ -246,7 +254,7 @@ const cameraPrompt = buildDedicatedPrompt(fl, {
 });
 assert.match(cameraPrompt, /Pedestal Down/);
 assert.match(cameraPrompt, /Roll Clockwise/);
-assert.match(cameraPrompt, /at fast speed/);
+assert.match(cameraPrompt, /快速下降/);
 
 const bilingualRef = buildDedicatedPrompt(ref, {
   language: "bilingual",
@@ -262,14 +270,64 @@ const bilingualRef = buildDedicatedPrompt(ref, {
 });
 const refPair = splitBilingualPrompt(bilingualRef);
 assert.ok(refPair, "Ref2VA 双语版必须有 EN/ZH 分隔线");
-assert.match(refPair.zh, /主体定义:/);
-assert.match(refPair.zh, /概要:/);
-assert.match(refPair.zh, /保留分析:/);
-assert.match(refPair.zh, /详细描述:/);
-assert.match(refPair.zh, /整体声景:/);
-assert.match(refPair.zh, /非剧情音乐: N\/A/);
+for (const prompt of [refPair.zh, refPair.en]) {
+  assert.deepEqual(prompt.match(/^[a-z_]+:/gm), order);
+  assert.match(prompt, /detailed_description:\n[^\n]+\n\[Shot 1\] /);
+  assert.doesNotMatch(prompt.split("retention_analysis:")[1].split("detailed_description:")[0], /\(S\d+\)/);
+}
+assert.match(refPair.zh, /<Subject 1>抬眼看门口/);
 assert.match(refPair.en, /subject_definitions:/);
 assert.match(refPair.en, /reference generation/);
+
+const first = { character: "林深", speaker_id: "C01", line_id: "L1", text: "谁？", voice_description: "低哑慢声" };
+const second = { character: "陈雨", speaker_id: "C02", line_id: "L2", text: "是我。", source_type: "phone" };
+const third = { character: "林深", speaker_id: "C01", line_id: "L3", text: "等我。" };
+const scriptLines = new Map([first, second, third].map((line) => [line.line_id, line]));
+const audio = resolveShotAudioReferences(process.cwd(), { audio_reference: [
+  { file: "SKILL.md", line_id: "L1", use: "lipsync" },
+  { file: "README.md", speaker_id: "C02", use: "timbre" },
+] });
+assert.equal(audio.error, undefined);
+const twoPeople = buildReferenceManifest({
+  images: [second, first].map((line) => ({ kind: "character", name: line.character, id: line.speaker_id, rel: `${line.speaker_id}.png` })),
+  audios: audio.references,
+});
+const conversation = {
+  shot: { ...shot, voice_at: 0.25, visible_mouth_owner: "C01" },
+  handleIn: 0.2, manifest: twoPeople, scriptLines, spokenLines: [second, third],
+  voiceManifest: { lines: [{ line_id: "L2", duration: 1.25 }, { line_id: "L3", duration: 1 }] },
+  hints: ["Transition: hard cut."], lipSync: { lip_mode: "sync", lipsync_downgraded: true },
+};
+const talk = buildDedicatedPrompt(ref, conversation);
+assert.match(talk, /<Audio 1> is the voice-timbre reference for <Subject 2> \(S1\)/);
+assert.match(talk, /<Audio 2> is the voice-timbre reference for <Subject 1> \(S2\)/);
+assert.match(talk, /From 00:00\.450 to 00:01\.700, <Subject 1> \(S2\) says in an off-screen voiceover/);
+assert.match(talk, /From 00:01\.850 to 00:02\.850, <Subject 2> \(S1\), with 低哑慢声, mouths/);
+assert.match(talk, /once each in order, without overlap/);
+assert.doesNotMatch(talk, /Transition:|lip-sync reference|谁？/);
+assert.throws(() => buildDedicatedPrompt(ref, { ...conversation, manifest: buildReferenceManifest({ audios: [{ file: "v.mp3" }] }) }), /speaker_id/);
+const next = buildDedicatedPrompt(fl, { scriptLines, spokenLines: [second] });
+assert.match(next, /陈雨 \(S2\)/);
+assert.doesNotMatch(next, /00:00/);
+const translated = buildDedicatedPrompt(fl, {
+  language: "en", scriptLines, spokenLines: [third],
+  shot: { prompt_i18n: { en: { names: { C01: "Lin Shen" }, voices: { C01: "a low, raspy voice" } } } },
+});
+assert.match(translated, /Lin Shen \(S1\), with a low, raspy voice, says: <d>\[Chinese\] 等我。<\/d>/);
+assert.doesNotMatch(translated, /低哑慢声|林深/);
+const silent = buildDedicatedPrompt(fl, { shot: { audio_mode: "mute" }, spokenLines: [first] });
+assert.doesNotMatch(silent, /<d>|\(S1\)/);
+assert.match(silent, /dialogue-free/);
+const packageShot = { printed_text: "晨光", in_image_text: "开门", prompt_i18n: { en: { printed_text: "Sunrise" } } };
+for (const [textStrategy, expected] of [["none", ""], ["post", "晨光"], ["in_image", "开门"]]) {
+  const result = buildDedicatedPrompt(fl, {
+    language: "bilingual", textStrategy, shot: packageShot,
+    styleText: "暖光\n避免：水印、logo、塑料质感、杂乱文字", hints: ["运镜动感 3/10：正反打", "表演强度 4/10：克制"],
+  });
+  assert.doesNotMatch(result, /水印|logo|杂乱文字|正反打|\/10/);
+  assert.match(result, /塑料质感/);
+  assert.deepEqual(result.match(/"[^"]+"/g) || [], expected ? Array(2).fill(`"${expected}"`) : []);
+}
 
 assert.throws(
   () => adaptShotPrompt({ profile: ref, shot, manifest }),

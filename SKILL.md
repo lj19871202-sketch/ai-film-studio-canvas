@@ -456,7 +456,9 @@ node $s/canvas_workflow.mjs --project $p --approve publish --note "已核对封�
 | Seedance 2.0 / 2.5 | FL2VA | `seedance2-fl2va` | 首尾帧对齐 + 方向锁 |
 | 其他模型 | 任意 | 通用模板 | 按能力推导 |
 
-MiniMax H3 的 FL2VA 只接两张帧图：`Picture 1` 对齐 0.00 秒，`Picture 2` 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA。Ref2VA 的人物、场景、道具定义成 `<Subject N>`，图片作为来源写在定义内；只有真正充当首帧、尾帧或关键帧的图像才单独用 `<Picture N>`。`summary` 必须带 `[reference generation]` 等任务类型前缀，`retention_analysis` 使用 `fully_preserved` / `partially_preserved` / `weak_reference` / `reference` 等固定关系标记。字段名、标签和关系标记保持英文；默认英文正文，需要中英对照时在渠道阶段设 `prompt_language=bilingual` 并在分镜补 `prompt_i18n.en`；单段 4–15 秒、提示词上限 7000 字符，无配乐写 `non_diegetic_music: N/A`。
+选定 MiniMax H3 后，画布、网页和独立应用都先读 [H3 分镜写法](references/04-storyboard.md#h3-分镜写法)。逐镜把动作缘由、运镜、表演、对白和落幅写成连续画面，预览时检查动作接缝、说话人和每份参考的用途。
+
+MiniMax H3 的 FL2VA 最多接两张帧图。两张时 `Picture 1` 对齐 0.00 秒，`Picture 2` 对齐结束秒。单张首帧按 I2VA，单张尾帧按 L2VA，均只用 `Picture 1`。Ref2VA 的人物、场景、道具定义成 `<Subject N>`，来源图写在定义内。帧或构图锚点单列 `<Picture N>`。`summary` 带任务类型前缀，`retention_analysis` 按用途逐项说明保留范围。字段名、标签和关系标记保持英文。按渠道语言选择输出，中英对照用 `prompt_language=bilingual` 并补 `prompt_i18n.en`。单段 4–15 秒，提示词上限 7000 字符，无配乐写 `non_diegetic_music: N/A`。
 
 Seedance 2.0 / 2.5 的 Ref2VA 使用 `@图片N/@视频N/@音频N`，每个素材必须写清“只参考什么 / 不参考什么”。视频延长启动句放在纯净提示词最前面；只借运动结构时写进 `参考/连续性声明`，不能写成延长。首帧图只锁第 0 秒；调度图只锁点位、移动路线、摄影机安全区和内外侧；场景角度图只锁拍摄方向、空间透视和固定光源；道具图与首帧/场景角度同段出现时写道具单实例锁。普通真人写实段用项目风格自然语言继承，只有 CG/UE5/MetaHuman/动捕/3A 游戏过场/实时渲染/禁止真人质感才单独输出 `风格锁定`。单组图片 ≤9，单段 4–15 秒，1900 字安全线、2000 字硬上限；06 不改写台词，默认不生成 BGM。
 

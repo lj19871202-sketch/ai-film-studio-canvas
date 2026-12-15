@@ -61,7 +61,11 @@ function resolveOne(project, raw) {
   const use = AUDIO_REFERENCE_USES[String(spec?.use || "").trim()]
     ? String(spec.use).trim()
     : "timbre";
-  return { file: rel, rel, abs, use, mimeType: mimeForAudio(abs) };
+  return {
+    file: rel, rel, abs, use, mimeType: mimeForAudio(abs),
+    ...(lineId ? { line_id: lineId } : {}),
+    ...(spec.speaker_id ? { speaker_id: String(spec.speaker_id).trim() } : {}),
+  };
 }
 
 /**

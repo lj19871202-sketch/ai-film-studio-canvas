@@ -200,6 +200,23 @@ node $s/sync_canvas.mjs --project $project --pull
 
 默认 `compatible` 策略允许缺规范时回退能力推导并警告；项目 `prompt_spec_policy: "verified"` 或命令加 `--strict-prompt-specs` 时，缺规范、`provisional`、路线/媒体不匹配都阻断。当前 `prompt_adapter` 的 ID、规范摘要与目录版本进入 `channel_contract`、视频任务指纹和任务台账；适配器或规范变化后须重新审计、封印和配置旧任务，不能继续沿用旧提示词生成的片段。完整 schema 与命令见 [model-prompt-specs.md](model-prompt-specs.md)。
 
+### H3 分镜写法
+
+先对照本镜剧本、已确认的画风、参考图和上一镜落幅。用一两句定下媒介、光色和空间。按下列顺序写可以直接拍摄的句子。每个字段贡献一个新变化，连读时能看出谁做了什么、为什么动、最后停在哪里。脚本负责装配，动作细节由分镜创作时写足。
+
+| 分镜字段 | 写作要点 | 同一个档案室镜头的例子 |
+| --- | --- | --- |
+| `directing.framing`、`start_state` | 景别、主体位置、手中物和视线。接力时从已完成的姿势开始 | 中近景，门框压在画面左沿。林深右手还搭在门把上，目光停在锁孔。 |
+| `camera_move`、`action` | 运镜的方向、幅度、速度与动作触发点写在一起 | 门外的脚步忽然停住，镜头从他右手小幅慢推至眼睛。林深先抬眼，头只转了半寸。 |
+| `directing.focus`、`mid_state`、`directing.performance` | 中途给一个可见变化。让呼吸、停顿或视线交代表演 | 焦点落到门缝的倒影上。他的拇指压住把手，屏住呼吸，隔了半拍才开口。 |
+| `end_state`、`directing.sound` | 句末反应和下一镜能接上的位置。声景只写环境、物理声及非语言人声 | 他闭上嘴，右手仍压着门把，门没有开。走廊脚步收住后，只剩锁舌轻响和窗缝风声。 |
+
+用剧本给出的事实，不照搬例子里的动作。产品镜头写材质如何受光、接触点与落位。多人戏分清动作发起者和反应者。`must_hit` 放进可见动作中。一个任务对应一个连续镜头，内部节拍不用切镜时间码。需要正反打时拆成独立分镜，转场留给剪辑。单图接力只承接视线、持物手、运动方向等，保留新动作的空间。
+
+对白只写进 `script.json` 的 `text`。同一说话人统一用 `speaker_id`，未设置时统一用 `character`。首次发言时按已知资料补 `speaker_identity` 和 `voice_description`，写出身份、年龄、音高、音色、语速、口音中有依据的特征。画外音标 `source_type: "offscreen"`。多句顺序由 `dialogue_ids` 决定。音色参考和台词来源可以不同，`audio_reference.line_id` 指来源，跨角色借音色用 `speaker_id` 指明目标。模型没有验证口型驱动时只借音色。
+
+预览时各读一遍中英文正文。检查原台词只在 `<d>` 中出现一次，道具印字保留原文。删去重复的外貌、情绪形容词和冲突的运镜。连续镜头间核对动作落点，单镜内保持同一动作方向。中英文都遵循同一套镜头事实。
+
 ### 双语提示词（`prompt_i18n`）
 
 脚本不会把中文分镜机器翻译成英文。项目 `channels.prompt_language` 取 `auto / mixed / zh / en / bilingual`：
@@ -220,7 +237,7 @@ MiniMax H3 用结构化英文块，字段与本镜分镜对应；对话仍保留
     "start_state": "Lin Shen stands just inside the doorway",
     "action": "he lifts his eyes toward the entrance",
     "mid_state": "his fingers tighten around the file",
-    "camera_move": "locked-off camera, slow Push In",
+    "camera_move": "As the footsteps stop, the camera pushes in slowly from his right hand to his eyes",
     "end_state": "he stops beside the door, gaze fixed on the entrance",
     "focus": "his right hand on the door handle",
     "framing": "medium close-up, subject on the right third",
@@ -228,12 +245,16 @@ MiniMax H3 用结构化英文块，字段与本镜分镜对应；对话仍保留
     "performance": "his gaze stays low, then lifts on a half-beat",
     "sound": "wind outside and a soft metallic rattle",
     "must_hit": ["his right hand grips the door handle"],
+    "names": { "C01": "Lin Shen" },
+    "voices": { "C01": "a low, slightly raspy voice at a measured pace" },
     "subjects": {
       "C01": "short hair, dark grey coat, a scar through the left eyebrow"
     }
   }
 }
 ```
+
+`subjects` 和 `names` 按参考资产 ID 填英文外观与英文名。`voices` 按剧本 `speaker_id` 或角色名填英文声音描述。原台词和画内印字始终保留原文。
 
 Seedance 2.0 / 2.5 的中文脚手架是模型原生写法，不套 H3 字段名；英文版改成整段覆盖：
 

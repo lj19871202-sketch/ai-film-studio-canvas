@@ -1,5 +1,6 @@
-import { mustHitPromptLine } from "./shot-contract.mjs";
+import { normalizeMustHit } from "./shot-contract.mjs";
 import { bilingualPrompt } from "./prompt-language.mjs";
+import { voiceDurationOf } from "./lip-sync.mjs";
 
 /**
  * MiniMax H3 两套官方结构：
@@ -21,9 +22,8 @@ const CAMERA_TERMS = [
   [/(固定机位|固定镜头|静止|固定)/, "Static Shot"],
   [/(变焦拉远|拉变焦|zoom\s*out)/i, "Zoom Out"],
   [/(变焦推近|推变焦|zoom\s*in)/i, "Zoom In"],
-  [/(变焦)/, "Zoom In"],
-  [/(推近|推进|推镜|推)/, "Push In"],
-  [/(拉远|拉出|拉开)/, "Pull Out"],
+  [/(?<!变焦)(推近|推进|推镜|急推)/, "Push In"],
+  [/(?<!变焦)(拉远|拉出|拉开|急拉)/, "Pull Out"],
   [/(左移)/, "Truck Left"],
   [/(右移)/, "Truck Right"],
   [/(左摇)/, "Pan Left"],
@@ -40,25 +40,14 @@ const CAMERA_TERMS = [
 const LANGUAGE_TAG = /[\u4e00-\u9fff]/;
 const OFFSCREEN = /^(OS|VO|旁白|画外|画外音)$/i;
 
-const FIELD_NAMES = {
-  en: {
-    integrated: "integrated_multimodal_description",
-    soundscape: "overall_soundscape",
-    music: "non_diegetic_music",
-    subjects: "subject_definitions",
-    summary: "summary",
-    retention: "retention_analysis",
-    detail: "detailed_description",
-  },
-  zh: {
-    integrated: "多模态整合描述",
-    soundscape: "整体声景",
-    music: "非剧情音乐",
-    subjects: "主体定义",
-    summary: "概要",
-    retention: "保留分析",
-    detail: "详细描述",
-  },
+const fields = {
+  integrated: "integrated_multimodal_description",
+  soundscape: "overall_soundscape",
+  music: "non_diegetic_music",
+  subjects: "subject_definitions",
+  summary: "summary",
+  retention: "retention_analysis",
+  detail: "detailed_description",
 };
 
 function text(value) {
@@ -91,162 +80,199 @@ function seconds(value) {
 function cameraTerms(move) {
   const source = text(move);
   if (!source) return [];
-  return [...new Set(CAMERA_TERMS.filter(([pattern]) => pattern.test(source)).map(([, term]) => term))];
+  const terms = CAMERA_TERMS.filter(([pattern]) => pattern.test(source)).map(([, term]) => term);
+  return terms.length > 1 ? terms.filter((term) => term !== "Static Shot") : terms;
 }
 
-function cameraModifiers(source) {
-  const value = text(source);
-  const en = [];
-  const zh = [];
-  if (/(大幅|大范围|猛烈|剧烈)/.test(value)) {
-    en.push("with large amplitude");
-    zh.push("大幅");
-  } else if (/(小幅|轻微|微动|缓慢)/.test(value)) {
-    en.push("with small amplitude");
-    zh.push("小幅");
-  }
-  if (/(快速|加快|急推|急拉|快)/.test(value)) {
-    en.push("at fast speed");
-    zh.push("快速");
-  } else if (/(缓慢|慢|缓)/.test(value)) {
-    en.push("at slow speed");
-    zh.push("慢速");
-  }
-  return { en, zh };
-}
-
-function cameraSentence(move, language, { annotate = false } = {}) {
+function cameraSentence(move, zh) {
   const source = text(move);
   if (!source) return "";
-  const ascii = !/[\u0080-\uffff]/.test(source);
-  if (ascii) {
-    return language === "zh"
-      ? `镜头运动：${source}。`
-      : `The camera movement is ${source}.`;
+  if (LANGUAGE_TAG.test(source)) {
+    const terms = cameraTerms(source);
+    // 保留原句中的跟拍对象、起落点及多个动作的先后关系。
+    if (zh || terms.length !== 1 || !/^(固定机位，)?(小幅|大幅)?(缓慢|快速)?(推近|推进|拉远|变焦推近|变焦拉远)$/.test(source)) {
+      return sentence(terms.length ? `${source}（${terms.join(" + ")}）` : source, true);
+    }
   }
-  const terms = cameraTerms(source);
-  // “固定机位 + 推近”描述的是底座稳定、镜头前移；同时写 Static Shot
-  // 会让 H3 收到互相抵消的两个指令。
-  const primary = terms.length > 1 ? terms.filter((term) => term !== "Static Shot") : terms;
-  const chosen = primary.length ? primary : terms;
-  if (!chosen.length) {
-    return language === "zh"
-      ? `镜头运动：${source}。`
-      : `The camera movement is ${source}.`;
-  }
-  const modifiers = cameraModifiers(source);
-  if (annotate && language === "en") {
-    return `The camera uses ${chosen.join(" + ")}（${source}）.`;
-  }
-  if (language === "zh") {
-    const suffix = modifiers.zh.length ? `，${modifiers.zh.join("、")}` : "";
-    return `镜头使用 ${chosen.join(" + ")}${suffix}（${source}）。`;
-  }
-  const suffix = modifiers.en.length ? ` ${modifiers.en.join(" ")}` : "";
-  return `The camera uses ${chosen.join(" + ")}${suffix}.`;
+  const simple = /^(?:locked-off camera, )?(?:(?:slow|fast|quick|slight|small|large|amplitude) )*(push in|pull out|zoom in|zoom out)$/i.exec(source);
+  const term = LANGUAGE_TAG.test(source) ? cameraTerms(source)[0] : simple?.[1];
+  const verb = { "push in": "pushes in", "pull out": "pulls out", "zoom in": "zooms in", "zoom out": "zooms out" }[term?.toLowerCase()];
+  if (!verb) return sentence(source, zh);
+  const amplitude = /small|slight|小幅/i.test(source) ? " with small amplitude" : /large|大幅/i.test(source) ? " with large amplitude" : "";
+  const speed = /slow|缓慢/i.test(source) ? " at slow speed" : /fast|quick|快速/i.test(source) ? " at fast speed" : "";
+  return `The camera ${verb}${amplitude}${speed}.`;
 }
 
 function dialectTag(value) {
   return LANGUAGE_TAG.test(text(value)) ? "Chinese" : "English";
 }
 
-function dialogueLines(spokenLines = [], { language = "en", shot = {} } = {}) {
-  const ids = new Map();
-  return spokenLines
-    .filter((line) => text(line?.text))
-    .map((line) => {
-      const name = text(line.character) || "旁白";
-      if (!ids.has(name)) ids.set(name, ids.size + 1);
-      const id = ids.get(name);
-      const identity = text(line.speaker_identity || line.voice_description);
-      const who = identity ? `${identity} ${name} (S${id})` : `${name} (S${id})`;
-      const lineText = `<d>[${dialectTag(line.text)}] ${text(line.text)}</d>`;
-      const offscreen = OFFSCREEN.test(text(line.audio_mode)) || line.offscreen === true;
-      let sentence;
-      if (language === "zh") {
-        sentence = offscreen
-          ? `${who} 以画外音说道：${lineText}，画内角色嘴唇保持完全闭合。`
-          : `${who} 说道：${lineText}`;
-      } else {
-        sentence = offscreen
-          ? `${who} says in an off-screen voiceover: ${lineText} while the on-screen characters' lips remain completely closed.`
-          : `${who} says: ${lineText}`;
-      }
-      if (line.scenetrans === true || line.crosses_cut === true) {
-        sentence +=
-          language === "zh"
-            ? " 台词跨切镜连续 <scenetrans>。"
-            : " The dialogue continues seamlessly across the cut <scenetrans>.";
-      }
-      if (line.cutoff === true || shot.dialogue_cutoff === true) {
-        sentence +=
-          language === "zh"
-            ? " 台词在视频结尾被截断 <cutoff>。"
-            : " The speech is cut off by the end of the video <cutoff>.";
-      }
-      return sentence;
-    });
+function sentence(value, zh) {
+  const s = text(value);
+  if (!s) return "";
+  const body = zh ? s : s[0].toUpperCase() + s.slice(1);
+  return /[.。!?！？]$/.test(body) ? body : body + (zh ? "。" : ".");
 }
 
-function textRule(printedText, textStrategyPrompt, language) {
-  if (textStrategyPrompt) return textStrategyPrompt;
-  if (language === "zh") {
-    return printedText
-      ? `画面中只允许保留道具上已印好的“${printedText}”；逐字保留，不新增其他文字。`
-      : "画面中不得出现字幕、标题、logo、水印、数字或 UI 文字。";
+function speakerKey(line) {
+  return text(line.speaker_id || line.character) || "旁白";
+}
+
+function speakerName(line, c, zh, subjects) {
+  const key = speakerKey(line);
+  const alias = !zh && c.shot?.prompt_i18n?.en?.names?.[key];
+  return subjects.get(key) || subjects.get(line.character) || alias || line.character || key;
+}
+
+function speakersOf(input) {
+  const speakers = new Map();
+  for (const line of [...(input.scriptLines?.values() || []), ...(input.spokenLines || [])]) {
+    if (!text(line.text)) continue;
+    const key = speakerKey(line);
+    const speaker = speakers.get(key) || { id: `S${speakers.size + 1}` };
+    speaker.identity ||= text(line.speaker_identity);
+    speaker.voice ||= text(line.voice_description);
+    speakers.set(key, speaker);
   }
-  return printedText
-    ? `The only on-screen text allowed is the pre-printed "${printedText}"; keep it exactly as-is and add no other text.`
-    : "No subtitles, captions, logos, watermarks, numbers, or UI text anywhere in the frame.";
+  return speakers;
 }
 
-function hardRules({
-  mustHit,
-  hints,
-  styleNegative,
-  textStrategyPrompt,
-  printedText,
-  actionBeats,
-  language,
-  rulesLanguage,
-}) {
-  if (language === "zh") {
-    return [
-      mustHitPromptLine({ must_hit: mustHit }, { language: rulesLanguage || "zh" }),
-      ...(hints || []),
-      styleNegative ? `避免：${styleNegative}。` : "",
-      textRule(printedText, textStrategyPrompt, "zh"),
-      Number(actionBeats) > 1
-        ? `只做一个连续镜头，按顺序完成 ${Math.floor(Number(actionBeats))} 个可观察节拍；不切镜，不新增人物。`
-        : "只做一个连续镜头；不切镜、不变焦、不新增人物。",
-    ].filter(Boolean);
+function clock(value) {
+  return `00:${value.toFixed(3).padStart(6, "0")}`;
+}
+
+function offscreenLine(line, c, subjects) {
+  const owner = c.lipSync?.mouth_owner || c.shot?.visible_mouth_owner;
+  const key = speakerKey(line);
+  const subject = subjects.get(key) || subjects.get(line.character);
+  return c.lipSync?.lip_mode === "closed" || line.offscreen === true || OFFSCREEN.test(text(line.audio_mode)) ||
+    /^(offscreen|phone|pa|vo|os)$/i.test(text(line.source_type)) ||
+    (c.shot?.mouth_mode !== "chorus" && owner && ![key, line.character].includes(owner) && (!subject || subjects.get(owner) !== subject));
+}
+
+function dialogueLines(c, zh, subjects) {
+  const shot = c.shot || {};
+  const lines = (c.spokenLines || []).filter((line) => text(line.text));
+  if (shot.audio_mode === "mute" || !lines.length) {
+    if (!lines.length && !c.shot?.characters?.length && !c.subjectText) return [zh ? "整镜无对白。" : "The shot is dialogue-free."];
+    return [zh ? "画内人物双唇自然闭合，整镜无对白。" : "The shot is dialogue-free, with lips naturally closed."];
   }
-  return [
-    mustHitPromptLine({ must_hit: mustHit }, { language: rulesLanguage || "en" }),
-    ...(hints || []),
-    styleNegative ? `Avoid: ${styleNegative}.` : "",
-    textRule(printedText, textStrategyPrompt, "en"),
-    Number(actionBeats) > 1
-      ? `Keep one continuous shot with ${Math.floor(Number(actionBeats))} observable beats; do not cut or add new characters.`
-      : "Keep one continuous shot; do not cut, zoom, or add new characters.",
-  ].filter(Boolean);
+  const mode = c.lipSync?.lip_mode;
+  const chorus = shot.mouth_mode === "chorus";
+  const limit = Number(shot.duration || c.duration || 15) + Number(c.handleIn || 0);
+  let at = Number(shot.voice_at || 0) + Number(c.handleIn || 0);
+  const spoken = lines.map((line, index) => {
+    const key = speakerKey(line);
+    const speaker = c.speakers.get(key);
+    const name = speakerName(line, c, zh, subjects);
+    const voice = (!zh && shot.prompt_i18n?.en?.voices?.[key]) ||
+      [speaker.identity, speaker.voice].filter(Boolean).join(zh ? "，" : ", ");
+    const who = `${name} (${speaker.id})${voice ? zh ? `，${voice}，` : `, with ${voice},` : ""}`;
+    const duration = voiceDurationOf(line.line_id, c.voiceManifest);
+    const end = duration && Number.isFinite(at) ? at + duration : null;
+    const timing = end && end <= limit + 0.001
+      ? zh ? `${clock(at)} 至 ${clock(end)}，` : `From ${clock(at)} to ${clock(end)}, `
+      : "";
+    // 与 build_timeline 的逐句间隔一致；缺少真实时长时不推测后续句子的时间。
+    at = end === null ? NaN : end + 0.15;
+    const words = `<d>[${dialectTag(line.text)}] ${text(line.text)}</d>`;
+    let action;
+    if (offscreenLine(line, c, subjects)) {
+      action = zh ? `以画外音说道：${words}，此时画内人物双唇闭合。`
+        : ` says in an off-screen voiceover: ${words} while the on-screen characters' lips remain completely closed.`;
+    } else if (mode === "sync" || mode === "audio-driven") {
+      action = zh ? `按后期配音节奏做口型：${words}，句末闭唇。`
+        : ` mouths the following line for dubbing: ${words} and closes the lips at the pause.`;
+    } else {
+      action = zh ? `说道：${words}` : ` says: ${words}`;
+    }
+    if (line.scenetrans || line.crosses_cut) {
+      action += zh ? "台词跨切镜延续 <scenetrans>。" : " Speech continues seamlessly across the cut <scenetrans>.";
+    }
+    if (line.cutoff || (shot.dialogue_cutoff && index === lines.length - 1)) {
+      action += zh ? "片尾截断 <cutoff>。" : " Speech ends at the cut <cutoff>.";
+    }
+    return `${timing}${who}${action}`;
+  });
+  if (lines.length > 1 && !chorus) {
+    spoken.push(zh ? "仅按上述顺序逐句说一次，前一句结束再接下一句。" : "Deliver only these lines, once each in order, without overlap.");
+  }
+  if (chorus) spoken.push(zh ? "众人齐声，起止口型同步。" : "The chorus starts and finishes each line in unison.");
+  return spoken;
 }
 
-function withPeriod(value) {
-  const source = text(value);
-  return source && !/[.。!?！？]$/.test(source) ? `${source}.` : source;
+function textRule(c, zh) {
+  const mode = c.textStrategy || c.shot?.text_strategy || "post";
+  const allowed = text(mode === "none" ? "" : mode === "in_image" ? c.shot?.in_image_text : c.printedText || c.shot?.printed_text);
+  if (!allowed) {
+    return zh ? "画面全程保持无字，所有表面干净，构图中没有字幕或图文叠层。"
+      : "The frame stays entirely text-free, with clean surfaces and no captions or overlays.";
+  }
+  return zh ? `画面唯一可见文字为${mode === "post" ? "道具原有印字" : ""}"${allowed}"，逐字清晰、位置稳定。`
+    : `The only visible text is ${mode === "post" ? "the original prop lettering " : ""}"${allowed}", reproduced exactly and held steady.`;
 }
 
-function sentenceStart(value) {
-  const source = text(value);
-  return source ? `${source[0].toUpperCase()}${source.slice(1)}` : source;
+function styleOf(c, zh) {
+  const style = text(c.styleText).split(/(?:\r?\n|；)避免：/)[0].replace(/\r?\n/g, zh ? "，" : ", ");
+  return sentence(style, zh) || (zh ? "电影感实拍。" : "Live-action, cinematic.");
+}
+
+function shotBody(c, zh, subjects = new Map()) {
+  const d = c.directing || {};
+  const entries = c.manifest?.entries || [];
+  const frame = entries.find((entry) => entry.kind === "frame");
+  const last = entries.find((entry) => entry.kind === "end-frame");
+  const relay = frame && c.shot?.link?.mode === "image-relay";
+  const opening = c.startFrame ? "<Picture 1>" : frame && pictureLabel(entries, frame);
+  const ending = c.endFrame ? `<Picture ${c.startFrame ? 2 : 1}>` : last && pictureLabel(entries, last);
+  const hints = (c.hints || []).filter((hint) => !/^(Transition:|转场：|Camera energy|运镜动感)/i.test(hint)
+    && !(d.performance && /^(Performance intensity|表演强度)/.test(hint)))
+    .map((hint) => hint.replace(/^Performance intensity \d+\/10: /, "The performance is ").replace(/^表演强度 \d+\/10：/, "表演"));
+  // 风格库附带的通用文字禁令会覆盖道具印字白名单。画面文字统一交给 textRule。
+  const negative = text(c.styleNegative || text(c.styleText).split(/(?:\r?\n|；)避免：/)[1])
+    .split(/[、,，]/).map(text).filter((item) => !/^(杂乱文字|水印|字幕|logos?|watermarks?|subtitles?)$/i.test(item))
+    .join(zh ? "、" : ", ");
+  const names = [...subjects.keys()].filter((name) => name.length > 1).sort((a, b) => b.length - a.length);
+  const link = (value) => {
+    let result = text(value);
+    for (const name of names) {
+      const pattern = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      result = result.replace(new RegExp(`(?<![a-zA-Z0-9_])${pattern}(?![a-zA-Z0-9_])`, "g"), subjects.get(name));
+    }
+    return result;
+  };
+  const visible = normalizeMustHit({ must_hit: c.mustHit }).map(link).join(zh ? "、" : ", ");
+  const locationDefined = entries.some((entry) => entry.kind === "location" && entry.purpose === "space");
+  const allCastDefined = c.shot?.characters?.length && c.shot.characters.every((id) => subjects.has(id));
+  const parts = [
+    opening && (relay
+      ? zh ? `承接 ${opening} 中未完的动作，保持视线与运动方向。` : `Continue the movement from ${opening} with matching gaze and direction.`
+      : zh ? `开场沿用 ${opening} 的姿态和构图。` : `The shot opens in the pose and framing of ${opening}.`),
+    ...[d.framing, locationDefined ? null : c.sceneText, d.lighting, allCastDefined ? null : c.subjectText, c.propText, c.startState].map((part) => sentence(link(part), zh)),
+    cameraSentence(c.cameraMove, zh),
+    ...[c.action, d.focus, c.midState, d.performance].map((part) => sentence(link(part), zh)),
+    ...dialogueLines(c, zh, subjects),
+    sentence(link(c.endState), zh),
+    ending && (zh ? `姿态与构图逐步落到 ${ending}。` : `Pose and framing settle into ${ending}.`),
+    ...hints,
+    negative && sentence(zh ? `避免${negative}` : `Avoid ${negative}`, zh),
+    visible && sentence(zh ? `画面中清晰可见${visible}` : `The frame clearly shows the following: ${visible}`, zh),
+    textRule(c, zh),
+  ];
+  if (Number(c.actionBeats) > 1) {
+    parts.push(zh
+      ? `一个连续镜头内完成 ${Math.floor(Number(c.actionBeats))} 个可观察节拍，动作连贯不断。`
+      : `Within this single continuous shot, complete ${Math.floor(Number(c.actionBeats))} observable beats in a seamless flow.`);
+  } else {
+    parts.push(zh ? "全程一镜到底，保持原有出镜人物。" : "Keep one continuous take with the established cast.");
+  }
+  return parts.filter(Boolean);
 }
 
 /** 英文正文只从 prompt_i18n.en 读取；缺字段时保留原值，由分镜闸门提前阻断。 */
 function englishContent(input) {
   const en = input.shot?.prompt_i18n?.en || {};
   const pick = (key, fallback) => text(en[key]) || fallback;
-  const directing = input.directing || null;
   return {
     ...input,
     styleText: pick("style", input.styleText),
@@ -259,30 +285,28 @@ function englishContent(input) {
     midState: pick("mid_state", input.midState),
     cameraMove: pick("camera_move", pick("camera", input.cameraMove)),
     endState: pick("end_state", input.endState),
-    directing: directing
-      ? {
-          ...directing,
-          focus: pick("focus", directing.focus),
-          framing: pick("framing", directing.framing),
-          lighting: pick("lighting", directing.lighting),
-          performance: pick("performance", directing.performance),
-          sound: pick("sound", directing.sound),
-        }
-      : directing,
+    directing: {
+      focus: pick("focus", input.directing?.focus),
+      framing: pick("framing", input.directing?.framing),
+      lighting: pick("lighting", input.directing?.lighting),
+      performance: pick("performance", input.directing?.performance),
+    },
     soundDesign: pick("sound", input.soundDesign),
     mustHit:
       Array.isArray(en.must_hit) && en.must_hit.length ? en.must_hit : input.mustHit,
-    printedText: pick("printed_text", input.printedText),
     hints:
       Array.isArray(en.hints) && en.hints.length ? en.hints : input.hintsEn || input.hints,
-    textStrategyPrompt: input.textStrategyPromptEn || input.textStrategyPrompt,
   };
+}
+
+function assetId(entry) {
+  return text(entry.id || entry.source?.split(":")[1]);
 }
 
 function englishDescriptor(entry, en, fallback) {
   const map = en?.subject_descriptors || en?.subjects || {};
   const picked =
-    map[entry.name] || map[entry.source] || map[entry.slot] || map[entry.id];
+    map[assetId(entry)] || map[entry.name] || map[entry.source] || map[entry.slot];
   return text(picked) || fallback;
 }
 
@@ -300,126 +324,32 @@ function fl2vaAlignment({ startFrame, endFrame, end }) {
 }
 
 function renderFl2va(input, language, contentLanguage) {
-  const fields = FIELD_NAMES[language];
   const c = contentLanguage === "en" ? englishContent(input) : input;
-  const end = seconds(
-    input.duration || input.shot?.gen_duration || input.shot?.duration,
-  );
-  const alignment = fl2vaAlignment({
-    startFrame: input.startFrame,
-    endFrame: input.endFrame,
-    end,
-  });
-  const directing = c.directing || null;
-  const body = [
-    withPeriod(sentenceStart(c.styleText)) ||
-      (language === "zh" ? "实拍，电影感。" : "Live-action, cinematic."),
-    c.subjectText
-      ? language === "zh"
-        ? `主体：${text(c.subjectText)}。`
-        : `The subject: ${text(c.subjectText)}.`
-      : "",
-    c.sceneText
-      ? language === "zh"
-        ? `环境：${text(c.sceneText)}。`
-        : `The environment: ${text(c.sceneText)}.`
-      : "",
-    c.propText
-      ? language === "zh"
-        ? `关键道具：${text(c.propText)}。`
-        : `Key props: ${text(c.propText)}.`
-      : "",
-    c.startState
-      ? language === "zh"
-        ? `起始：${text(c.startState)}。`
-        : `At the start: ${text(c.startState)}.`
-      : "",
-    c.action
-      ? language === "zh"
-        ? `连续动作：${text(c.action)}。`
-        : `The continuous action: ${text(c.action)}.`
-      : "",
-    c.midState
-      ? language === "zh"
-        ? `中段：${text(c.midState)}。`
-        : `Midway: ${text(c.midState)}.`
-      : "",
-    cameraSentence(c.cameraMove, language, {
-      annotate: language === "zh" || contentLanguage === "raw",
-    }),
-    directing?.focus
-      ? language === "zh"
-        ? `焦点：${text(directing.focus)}。`
-        : `Focus: ${text(directing.focus)}.`
-      : "",
-    directing?.framing
-      ? language === "zh"
-        ? `构图：${text(directing.framing)}。`
-        : `Framing: ${text(directing.framing)}.`
-      : "",
-    directing?.lighting
-      ? language === "zh"
-        ? `光线：${text(directing.lighting)}。`
-        : `Lighting: ${text(directing.lighting)}.`
-      : "",
-    directing?.performance
-      ? language === "zh"
-        ? `表演：${text(directing.performance)}。`
-        : `Performance: ${text(directing.performance)}.`
-      : "",
-    c.endState
-      ? language === "zh"
-        ? `结束：${text(c.endState)}。`
-        : `At the end: ${text(c.endState)}.`
-      : "",
-    input.endFrame
-      ? language === "zh"
-        ? "最终帧必须落在 <Picture 2>。"
-        : "The final frame must land on <Picture 2>."
-      : "",
-    ...dialogueLines(input.spokenLines, { language, shot: input.shot || {} }),
-    ...hardRules({
-      mustHit: c.mustHit,
-      hints: c.hints,
-      styleNegative: c.styleNegative,
-      textStrategyPrompt: c.textStrategyPrompt,
-      printedText: c.printedText,
-      actionBeats: input.actionBeats,
-      language,
-      rulesLanguage: contentLanguage === "en" ? "en" : "zh",
-    }),
-  ].filter(Boolean);
-
+  const zh = language === "zh";
+  const end = seconds(input.duration || input.shot?.gen_duration || input.shot?.duration);
+  const alignment = fl2vaAlignment({ startFrame: input.startFrame, endFrame: input.endFrame, end });
   return [
-    alignment,
+    alignment || null,
     alignment ? "" : null,
-    `${fields.integrated}: [Shot 1] ${body.join(" ")}`,
+    `${fields.integrated}: [Shot 1] ${[styleOf(c, zh), ...shotBody(c, zh)].join(zh ? "" : " ")}`,
     "",
-    `${fields.soundscape}: ${
-      text(c.soundDesign) ||
-      (language === "zh"
-        ? "自然环境声与物理动作声贯穿本镜。"
-        : "Natural ambience and physical action sounds continue throughout the shot.")
-    }`,
+    `${fields.soundscape}: ${text(c.soundDesign) || (zh ? "自然环境声与物理动作声贯穿本镜。" : "Natural ambience and physical action sounds continue throughout the shot.")}`,
     `${fields.music}: N/A`,
-  ]
-    .filter((item) => item !== null && item !== undefined)
-    .join("\n");
+  ].filter((item) => item !== null).join("\n");
 }
 
 function renderRef2va(input, language, contentLanguage) {
-  const fields = FIELD_NAMES[language];
   const c = contentLanguage === "en" ? englishContent(input) : input;
   const en = input.shot?.prompt_i18n?.en || {};
   const zh = language === "zh";
-  const entries = input.manifest.entries || [];
+  const entries = input.manifest?.entries || [];
   const images = entries.filter((entry) => entry.media === "image");
   const videos = entries.filter((entry) => entry.media === "video");
   const audios = entries.filter((entry) => entry.media === "audio");
   const definitions = [];
   const retention = [];
-  const subjectNames = [];
   const characterSubjects = new Map();
+  const speakers = c.speakers;
   let subjects = 0;
   let characters = 0;
 
@@ -428,15 +358,15 @@ function renderRef2va(input, language, contentLanguage) {
     if (entry.kind === "frame" && input.shot?.link?.mode === "image-relay") {
       definitions.push(zh ? `${picture} 是上一镜可用段末帧，用于承接动作。` : `${picture} is the last usable frame of the previous shot, used as a visual reference.`);
       retention.push(zh
-        ? `${picture}：fully_preserved - 延续姿态、视线、持物手和运动方向，不重演已完成动作。`
-        : `${picture}: fully_preserved - Keep pose, gaze, the hand holding each prop and motion direction. Continue without replaying the previous action.`);
+        ? `${picture}：partially_preserved - 延续姿态、视线、持物手和运动方向，按新动作推进，不重演已完成动作。`
+        : `${picture}: partially_preserved - Keep pose, gaze, the hand holding each prop and motion direction. Advance with the new action without replaying the previous one.`);
       continue;
     }
     if (entry.kind === "frame") {
       definitions.push(
         zh
-          ? `${picture} 是 [Shot 1] 的首帧，展示${text(c.startState) || "计划的开场构图"}。`
-          : `${picture} is the first frame of [Shot 1], showing ${text(c.startState) || "the planned opening composition"}.`,
+          ? `${picture} 是 [Shot 1] 的首帧，确定开场构图与主体姿态。`
+          : `${picture} establishes the framing and pose in the first frame of [Shot 1].`,
       );
       retention.push(
         zh
@@ -448,8 +378,8 @@ function renderRef2va(input, language, contentLanguage) {
     if (entry.kind === "end-frame") {
       definitions.push(
         zh
-          ? `${picture} 是 [Shot 1] 的尾帧，展示${text(c.endState) || "计划的结束构图"}。`
-          : `${picture} is the final frame of [Shot 1], showing ${text(c.endState) || "the planned ending composition"}.`,
+          ? `${picture} 是 [Shot 1] 的尾帧，确定落幅与最终姿态。`
+          : `${picture} establishes the framing and pose in the final frame of [Shot 1].`,
       );
       retention.push(
         zh
@@ -458,25 +388,44 @@ function renderRef2va(input, language, contentLanguage) {
       );
       continue;
     }
+    if (entry.purpose === "composition") {
+      definitions.push(zh ? `${picture} 仅提供 [Shot 1] 的构图。` : `${picture} guides the framing of [Shot 1].`);
+      retention.push(zh ? `${picture}: weak_reference - 只借景别、画面重心与前后景关系。` : `${picture}: weak_reference - borrow only shot scale, visual balance and depth.`);
+      continue;
+    }
     subjects += 1;
     const subject = `<Subject ${subjects}>`;
     const descriptor = text(entry.descriptor);
-    if (entry.kind === "character") {
+    if (["angle", "blocking"].includes(entry.purpose)) {
+      const use = entry.purpose === "blocking"
+        ? zh ? "人物站位、路线与轴线" : "blocking, movement paths and axis"
+        : zh ? "视角、空间透视与固定光向" : "viewpoint, perspective and fixed lighting direction";
+      definitions.push(zh ? `${subject} 取自 ${picture} 的${use}。` : `${subject} defines the ${use} from ${picture}.`);
+      retention.push(`${subject}: partially_preserved - ${use}${zh ? "。" : "."}`);
+      continue;
+    }
+    if (entry.kind === "character" && entry.purpose !== "style") {
       const name = characterName(entry, characters);
       characters += 1;
       characterSubjects.set(name, subject);
-      subjectNames.push(`${subject} (${name})`);
-      const fallback = descriptor || text(c.subjectText) || `the identity named ${name}`;
+      const id = assetId(entry);
+      if (id) characterSubjects.set(id, subject);
+      const alias = contentLanguage === "en" && text(en.names?.[id]);
+      if (alias) characterSubjects.set(alias, subject);
+      const line = input.shot?.audio_mode !== "mute" && input.spokenLines?.find((item) =>
+        [item.character, item.speaker_id].some((v) => v && characterSubjects.get(v) === subject));
+      const sid = line && speakers.get(speakerKey(line))?.id;
+      const person = `${alias || name}${sid ? ` (${sid})` : ""}`;
+      const fallback = descriptor || (images.filter((item) => item.kind === "character").length === 1 && text(c.subjectText)) || name;
       const described = contentLanguage === "en"
         ? englishDescriptor(entry, en, fallback)
         : fallback;
       definitions.push(
         zh
-          ? `${subject} 是 ${picture} 中的人物，具有${described}。`
-          : `${subject} is the character shown in ${picture}, with ${described}.`,
+          ? `${subject} 是 ${picture} 中的${person}，${described}。`
+          : `${subject} is ${person} from ${picture}, with ${described}.`,
       );
-    } else if (entry.kind === "location") {
-      subjectNames.push(subject);
+    } else if (entry.kind === "location" && entry.purpose !== "style") {
       const fallback = descriptor || text(c.sceneText) || "the planned space";
       const described = contentLanguage === "en"
         ? englishDescriptor(entry, en, fallback)
@@ -486,8 +435,7 @@ function renderRef2va(input, language, contentLanguage) {
           ? `${subject} 是 ${picture} 中的环境，包含${described}。`
           : `${subject} is the environment shown in ${picture}, featuring ${described}.`,
       );
-    } else if (entry.kind === "prop") {
-      subjectNames.push(subject);
+    } else if (entry.kind === "prop" && entry.purpose !== "style") {
       const fallback = descriptor || text(c.propText) || "a consistent shape, material, and color";
       const described = contentLanguage === "en"
         ? englishDescriptor(entry, en, fallback)
@@ -498,30 +446,20 @@ function renderRef2va(input, language, contentLanguage) {
           : `${subject} is the key prop shown in ${picture}, ${described}.`,
       );
     } else {
-      subjectNames.push(subject);
       definitions.push(
         zh
           ? `${subject} 是从 ${picture} 提取的视觉风格参考。`
           : `${subject} is the visual style reference taken from ${picture}.`,
       );
     }
-    const marker = text(entry.purpose) === "style" ? "weak_reference" : "fully_preserved";
-    const meaning =
-      entry.kind === "character"
-        ? zh
-          ? "身份、发型、体型与服装被保留"
-          : "identity, hair, body shape, and wardrobe are kept"
-        : entry.kind === "location"
-          ? zh
-            ? "空间布局、家具位置与光向被保留"
-            : "space layout, furniture positions, and light direction are kept"
-          : entry.kind === "prop"
-            ? zh
-              ? "形状、材质、颜色与当前状态被保留"
-              : "shape, material, color, and current state are kept"
-            : zh
-              ? "声明的风格特征被保留"
-              : "the declared style features are kept";
+    const marker = entry.purpose === "style" ? "weak_reference" : "fully_preserved";
+    const meaning = {
+      identity: zh ? "只保留面部、发型、体型与服装" : "keep only facial identity, hair, build and wardrobe",
+      space: zh ? "保留空间布局、陈设与光向" : "retain the layout, furniture positions and light direction",
+      state: zh ? "保留形状、材质、颜色与当前状态" : "keep shape, material, color and current state",
+      style: zh ? "只借鉴色彩、材质与光线质感" : "borrow only palette, textures and lighting",
+    }[entry.purpose] || (zh ? "保留指定特征" : "retain the specified features");
+
     retention.push(
       zh
         ? `${subject}（出现在 [Shot 1]）：${marker} - ${meaning}。`
@@ -558,19 +496,20 @@ function renderRef2va(input, language, contentLanguage) {
 
   for (const entry of audios) {
     const label = mediaLabel(entries, entry);
-    const speaker = input.spokenLines?.[0]?.character
-      ? characterSubjects.get(text(input.spokenLines[0].character))
-      : null;
-    if (entry.purpose === "lipsync") {
-      definitions.push(
-        speaker
-          ? zh
-            ? `${label} 是 ${speaker} (S1) 的口型参考。`
-            : `${label} is the lip-sync reference for ${speaker} (S1).`
-          : zh
-            ? `${label} 是画内说话人的口型参考。`
-            : `${label} is the lip-sync reference for the on-screen speaker.`,
-      );
+    const lines = input.shot?.audio_mode === "mute" ? [] : (input.spokenLines || []).filter((line) => text(line.text));
+    const sourceLine = input.scriptLines?.get(entry.line_id) || lines.find((line) => entry.line_id && line.line_id === entry.line_id);
+    const target = entry.speaker_id || (sourceLine && speakerKey(sourceLine));
+    const targetSubject = characterSubjects.get(target);
+    const bound = target ? lines.find((line) => [speakerKey(line), line.character].some((name) =>
+      name === target || (targetSubject && characterSubjects.get(name) === targetSubject)))
+      : new Set(lines.map(speakerKey)).size === 1 ? lines[0] : null;
+    if (!bound && lines.length) throw Object.assign(new Error(`${label} 无法唯一绑定本镜说话人，请在 audio_reference 指定目标 speaker_id。`), { code: 2 });
+    const key = bound && speakerKey(bound);
+    const speaker = bound && speakerName(bound, c, zh, characterSubjects);
+    const who = speaker ? `${speaker} (${speakers.get(key).id})` : null;
+
+    if (entry.purpose === "lipsync" && bound && !c.lipSync?.lipsync_downgraded && !offscreenLine(bound, c, characterSubjects)) {
+      definitions.push(zh ? `${label} 是 ${who} 的口型参考。` : `${label} is the lip-sync reference for ${who}.`);
       retention.push(
         zh
           ? `${label}: reference - 嘴部动作跟随参考音频；不复制其中台词。`
@@ -578,9 +517,9 @@ function renderRef2va(input, language, contentLanguage) {
       );
     } else if (entry.purpose === "continuation") {
       definitions.push(
-        zh
-          ? `${label} 是音频连续性参考。`
-          : `${label} is the audio-continuity reference.`,
+        who
+          ? zh ? `${label} 是 ${who} 的音频连续性参考。` : `${label} is the audio-continuity reference for ${who}.`
+          : zh ? `${label} 是音频连续性参考。` : `${label} is the audio-continuity reference.`,
       );
       retention.push(
         zh
@@ -589,35 +528,29 @@ function renderRef2va(input, language, contentLanguage) {
       );
     } else {
       definitions.push(
-        zh
-          ? `${label} 是画内说话人的音色参考。`
-          : `${label} is the voice-timbre reference for the on-screen speaker.`,
+        who
+          ? zh ? `${label} 是 ${who} 的音色参考。` : `${label} is the voice-timbre reference for ${who}.`
+          : zh ? `${label} 是说话人的音色参考。` : `${label} is the voice-timbre reference for the speaker.`,
       );
       retention.push(
         zh
-          ? `${label}: reference - 只借用音色、音高与表达。`
-          : `${label}: reference - only timbre, pitch, and delivery are borrowed.`,
+          ? `${label}: reference - 只借用音色、音高与表达，台词以本镜原文为准。`
+          : `${label}: reference - borrow only timbre, pitch and delivery, never the source words.`,
       );
     }
   }
 
   const taskTypes = [];
   if (videos.some((entry) => entry.purpose === "continuation")) taskTypes.push("video continuation");
-  if (input.shot?.link?.mode !== "image-relay" && images.some((entry) => entry.kind === "frame" || entry.kind === "end-frame")) taskTypes.push("keyframe completion");
-  if (images.some((entry) => !["frame", "end-frame"].includes(entry.kind))) taskTypes.push("reference generation");
+  const relay = input.shot?.link?.mode === "image-relay";
+  if (images.some((entry) => entry.kind === "end-frame" || (!relay && entry.kind === "frame"))) taskTypes.push("keyframe completion");
+  if (relay || images.some((entry) => !["frame", "end-frame"].includes(entry.kind)) || videos.some((entry) => entry.purpose !== "continuation")) taskTypes.push("reference generation");
   if (audios.length) taskTypes.push("audio reference");
   if (!taskTypes.length) taskTypes.push("reference generation");
 
   const summary = [
     `[${taskTypes.join(" + ")}]`,
-    zh
-      ? `目标视频展示${text(c.subjectText) || "主体"}在${text(c.sceneText) || "计划环境"}中；${text(c.action) || "按计划执行动作"}。`
-      : `The target video shows ${text(c.subjectText) || "the main subject"} in ${text(c.sceneText) || "the planned environment"}; ${text(c.action) || "the planned action"}.`,
-    subjectNames.length
-      ? zh
-        ? `参考单元：${subjectNames.join("、")}。`
-        : `Reference units: ${subjectNames.join(", ")}.`
-      : "",
+    sentence(c.action || c.startState || c.subjectText, zh),
     videos.some((entry) => entry.purpose === "continuation")
       ? zh
         ? "新动作从参考视频结尾继续。"
@@ -629,81 +562,9 @@ function renderRef2va(input, language, contentLanguage) {
         : "",
   ]
     .filter(Boolean)
-    .join(zh ? "" : " ");
+    .join(" ");
 
-  const detail = [
-    withPeriod(sentenceStart(c.styleText)) ||
-      (zh ? "实拍，电影感。" : "Live-action, cinematic."),
-    subjectNames.length
-      ? zh
-        ? `本镜包含 ${subjectNames.join("、")}。`
-        : `The shot features ${subjectNames.join(", ")}.`
-      : "",
-    c.startState
-      ? zh
-        ? `起始为${text(c.startState)}。`
-        : `It begins with ${text(c.startState)}.`
-      : "",
-    c.action
-      ? zh
-        ? `可见动作：${text(c.action)}。`
-        : `The visible action: ${text(c.action)}.`
-      : "",
-    c.midState
-      ? zh
-        ? `中段：${text(c.midState)}。`
-        : `Midway: ${text(c.midState)}.`
-      : "",
-    cameraSentence(c.cameraMove, language, {
-      annotate: language === "zh" || contentLanguage === "raw",
-    }),
-    c.directing?.focus
-      ? zh
-        ? `焦点：${text(c.directing.focus)}。`
-        : `Focus: ${text(c.directing.focus)}.`
-      : "",
-    c.directing?.framing
-      ? zh
-        ? `构图：${text(c.directing.framing)}。`
-        : `Framing: ${text(c.directing.framing)}.`
-      : "",
-    c.directing?.lighting
-      ? zh
-        ? `光线：${text(c.directing.lighting)}。`
-        : `Lighting: ${text(c.directing.lighting)}.`
-      : "",
-    c.directing?.performance
-      ? zh
-        ? `表演：${text(c.directing.performance)}。`
-        : `Performance: ${text(c.directing.performance)}.`
-      : "",
-    c.endState
-      ? zh
-        ? `结束为${text(c.endState)}。`
-        : `It ends with ${text(c.endState)}.`
-      : "",
-    images.some((entry) => entry.kind === "frame")
-      ? zh
-        ? "开场与首帧参考一致。"
-        : "The opening matches the first-frame reference."
-      : "",
-    images.some((entry) => entry.kind === "end-frame")
-      ? zh
-        ? "最终帧落在尾帧参考上。"
-        : "The final frame lands on the ending-frame reference."
-      : "",
-    ...dialogueLines(input.spokenLines, { language, shot: input.shot || {} }),
-    ...hardRules({
-      mustHit: c.mustHit,
-      hints: c.hints,
-      styleNegative: c.styleNegative,
-      textStrategyPrompt: c.textStrategyPrompt,
-      printedText: c.printedText,
-      actionBeats: input.actionBeats,
-      language,
-      rulesLanguage: contentLanguage === "en" ? "en" : "zh",
-    }),
-  ].filter(Boolean);
+  const detail = shotBody(c, zh, characterSubjects);
 
   return [
     `${fields.subjects}:`,
@@ -724,7 +585,8 @@ function renderRef2va(input, language, contentLanguage) {
         : "No reference retention to analyse.",
     "",
     `${fields.detail}:`,
-    `[Shot 1] ${detail.join(" ")}`,
+    styleOf(c, zh),
+    `[Shot 1] ${detail.join(zh ? "" : " ")}`,
     "",
     `${fields.soundscape}: ${
       text(c.soundDesign) ||
@@ -737,12 +599,10 @@ function renderRef2va(input, language, contentLanguage) {
 }
 
 function renderWithLanguage(build, input, language, contentLanguage) {
+  input = { ...input, speakers: speakersOf(input) };
+  if (language === "zh") return build(input, "zh", "raw");
   const en = build(input, "en", contentLanguage);
-  if (language === "en") return en;
-  const zh = build(input, "zh", "raw");
-  if (language === "zh") return zh;
-  if (language === "bilingual") return bilingualPrompt(en, zh);
-  return en;
+  return language === "bilingual" ? bilingualPrompt(en, build(input, "zh", "raw")) : en;
 }
 
 export function buildMinimaxH3Fl2vaPrompt(input = {}) {

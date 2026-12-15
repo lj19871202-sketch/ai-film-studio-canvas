@@ -224,6 +224,8 @@ export function buildReferenceManifest({ images = [], videos = [], audios = [], 
       source,
       file,
       name: reference.name || reference.label || reference.id || null,
+      ...(media === "audio" && reference.line_id ? { line_id: reference.line_id } : {}),
+      ...(media === "audio" && reference.speaker_id ? { speaker_id: reference.speaker_id } : {}),
       ...(reference.descriptor || reference.anchors
         ? { descriptor: String(reference.descriptor || reference.anchors) }
         : {}),

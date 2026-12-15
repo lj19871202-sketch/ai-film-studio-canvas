@@ -89,7 +89,9 @@ Seedance 2.0 / 2.5 命中 `renderer: "seedance2"` 时改用 `lib/seedance2-promp
 
 Seedance FL2VA: seedance2-fl2va 仅接受首帧+尾帧两张图，reference_limits.image = 2，不接收 @视频/@音频。提示词结构固定为首尾帧对齐 → 素材锚点 → 场景锚点 → 镜头轨 → 声音轨 → 硬锁 → 段末状态；硬锁定必须明确“不得互换首尾帧、不得从尾帧倒放、动作不得提前到达尾帧”。需要视频延伸或多模态参考时改用 Ref2VA，不能将 Ref2VA 的 @图片N/@视频N/@音频N 结构应用到 FL2VA。
 
-MiniMax H3 按路线走两个专用渲染器，不能共用一个模板：
+MiniMax H3 按[分镜写法](04-storyboard.md#h3-分镜写法)准备镜头。两条路线都保留英文字段名。Ref2VA 的 `detailed_description` 在 `[Shot 1]` 前写风格，FL2VA 在 `[Shot 1]` 后写风格。每个任务单独起镜，不把后期转场写入单镜正文。
+
+剧本首次发言顺序决定 `(Sx)`，和 `<Subject N>`、`<Audio N>` 各自编号独立。参考音频由 `line_id` 找到说话人，`speaker_id` 可显式指定目标。多人且无法唯一匹配时先补绑定。`retention_analysis` 不含 `(Sx)`。有实测配音时长时对白时间包含片头剪辑余量、`voice_at` 和多句间隔 0.15 秒。静音镜不输出对白，画外音期间画内人物闭唇，后期配音镜只按原词做口型。
 
 - FL2VA 用 `lib/minimax-h3-prompt.mjs` 的 `minimax-h3-fl2va`：首行固定写帧对齐指令（`<Picture 1>` 对齐 0.00 秒，`<Picture 2>` 对齐结束秒；只有首帧按 I2VA，只有尾帧按 L2VA），正文固定 `integrated_multimodal_description` / `overall_soundscape` / `non_diegetic_music` 三个字段。默认单一连续镜头，从首帧状态经可观察中间变化收窄到尾帧。FL2VA 只接两张帧图，人物/场景/道具图不进这条路线。
 - Ref2VA 用 `minimax-h3-ref2va`：固定六段 `subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music`。人物、场景、道具定义成 `<Subject N>`，图片作为它的来源写在定义内；只有真正充当首帧、尾帧或关键帧的图像才单独用 `<Picture N>`。`summary` 必须带 `[reference generation]`、`[video continuation]`、`keyframe completion`、`audio reference` 等任务类型前缀，多任务用 ` + ` 连接；`retention_analysis` 每项一行，只能用 `fully_preserved`、`partially_preserved`、`attribute_transfer`、`weak_reference`、`fully_copy`、`partially_copy`、`reference`。音频用 `<Audio N>`，口型/音色/延续必须写清，且不复制参考音频里的台词。
