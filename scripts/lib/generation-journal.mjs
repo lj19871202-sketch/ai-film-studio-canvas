@@ -340,10 +340,10 @@ export function applyRemoteState(project, entry, remote) {
   return updateGeneration(project, entry.journal_id, patch);
 }
 
-export function generationProblems(project, { stage = "video" } = {}) {
+export function generationProblems(project, { stage = "video", shotIds } = {}) {
   const journal = readGenerationJournal(project);
   return journal.entries
-    .filter((entry) => entry.stage === stage && isBlockingEntry(project, entry))
+    .filter((entry) => entry.stage === stage && (!shotIds || !entry.shot_id || shotIds.has(entry.shot_id)) && isBlockingEntry(project, entry))
     .map((entry) =>
       `${entry.shot_id}：生成任务 ${entry.status}（journal ${entry.journal_id}），` +
       `先对账，禁止重提。`,

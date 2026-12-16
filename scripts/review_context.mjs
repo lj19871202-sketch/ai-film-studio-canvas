@@ -83,7 +83,7 @@ if (args.json) {
     }
   }
   console.log(`上下文文件：${path.relative(project, path.join(project, "07_delivery/reviews/contexts")).replaceAll("\\", "/")}`);
-  console.log(`审核上下文只读，不授权生成；下一步用 review_with_codex.mjs 或 review_batch.mjs --run。`);
+  console.log(`审核上下文只读，不授权生成；下一步用 review_batch.mjs --run --shot <镜号>。`);
 }
 
 process.exit(failed ? 2 : 0);

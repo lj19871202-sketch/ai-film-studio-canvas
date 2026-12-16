@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { loadTimeline } from "./lib/timeline.mjs";
 import { productionGateProblems } from "./lib/production-gate.mjs";
+import { qualityGateProblems } from "./lib/quality-gate.mjs";
 import { masterContentAcceptanceProblems } from "./lib/content-acceptance.mjs";
 
 const args = parseArgs(process.argv.slice(2));
@@ -66,6 +67,7 @@ const force = Boolean(args.force);
 const revealEnding = Boolean(args["reveal-ending"]);
 if (!planOnly) {
   const gate = productionGateProblems(project, { context: "衍生交付" });
+  gate.problems.push(...qualityGateProblems(project, "render", timelineFile));
   for (const item of gate.warnings) console.warn(`提示：${item}`);
   if (gate.problems.length) {
     console.error(`正式生产闸门未通过：\n${gate.problems.map((item) => `- ${item}`).join("\n")}`);

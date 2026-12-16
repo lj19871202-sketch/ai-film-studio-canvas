@@ -264,6 +264,7 @@ export function writeSummary(project, id, summary = {}) {
     failed: Number(summary.failed ?? current.failed ?? 0),
     timeout: Number(summary.timeout ?? current.timeout ?? 0),
     pending: Number(summary.pending ?? 0),
+    rejected: Number(summary.rejected ?? 0),
     anomalies: compactAnomalies(summary.anomalies || current.anomalies),
     next: summary.next || null,
     report_path: summary.report_path || null,

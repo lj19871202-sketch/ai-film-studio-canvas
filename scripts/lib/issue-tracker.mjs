@@ -91,12 +91,11 @@ export function recordRepairOutcome(ledger, { issueId, fingerprint, repairId, ac
   if (!text(actor, 120) || !text(repairId, 120)) throw new Error("必须提供修复项 ID 和记录人");
   if (outcome === "verified_resolved") {
     const report = verification?.report;
-    const post = report?.post_generation;
-    const accepted = report?.human_acceptance;
-    if (!report?.review_id || !post?.video_sha256 || !/^[a-f0-9]{64}$/i.test(String(post.video_sha256)) ||
-        post.shot_id !== issue.shot_id || verification.videoSha256 !== post.video_sha256 ||
+    const accepted = verification?.decision;
+    if (!report?.report_id || !/^[a-f0-9]{64}$/i.test(String(report.video_sha256)) ||
+        report.shot_id !== issue.shot_id || verification.videoSha256 !== report.video_sha256 ||
         !verification.reportSha256 || !/^[a-f0-9]{64}$/i.test(String(verification.reportSha256)) ||
-        accepted?.status !== "accepted" || !accepted.accepted_by || !accepted.accepted_at) {
+        accepted?.result !== "pass" || !accepted.by || !accepted.at) {
       throw new Error("verified_resolved 必须提供完整的生成后复审报告、匹配的视频 SHA-256 和人工验收记录");
     }
     const sameIssueRemains = (report.issues || []).some((item) => item?.shot_id === issue.shot_id && (item?.category || item?.type) === issue.category);
@@ -109,7 +108,7 @@ export function recordRepairOutcome(ledger, { issueId, fingerprint, repairId, ac
     evidence: (Array.isArray(evidence) ? evidence : []).slice(0, 8).map((item) => ({
       file: text(item?.file, 500) || null, sha256: text(item?.sha256, 128) || null,
     })),
-    verification: outcome === "verified_resolved" ? { review_id: verification.report.review_id, report_sha256: verification.reportSha256, video_sha256: verification.videoSha256, accepted_by: verification.report.human_acceptance.accepted_by } : null,
+    verification: outcome === "verified_resolved" ? { review_id: verification.report.report_id, report_sha256: verification.reportSha256, video_sha256: verification.videoSha256, accepted_by: verification.decision.by } : null,
     at: new Date().toISOString(),
   };
   issue.repair_history.push(event);

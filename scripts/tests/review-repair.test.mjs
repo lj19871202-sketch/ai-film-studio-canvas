@@ -14,11 +14,6 @@ import {
   preflightGenerationAuthorization,
   requestGenerationAuthorization,
 } from "../lib/generation-authorization.mjs";
-import {
-  postGenerationGateProblems,
-  postReviewFile,
-  sha256File,
-} from "../lib/post-generation-review.mjs";
 
 function tempProject() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-film-review-"));
@@ -111,55 +106,4 @@ test("generation authorization needs a different approver and is one-time", () =
     providerTaskId: "task-123",
   });
   assert.equal(acked.status, "acknowledged");
-});
-
-test("render gate requires accepted post-review bound to the current video hash", () => {
-  const project = tempProject();
-  const clip = path.join(project, "06_video/clips/S001.mp4");
-  fs.mkdirSync(path.dirname(clip), { recursive: true });
-  fs.writeFileSync(clip, Buffer.from("fake-video-bytes"));
-  fs.mkdirSync(path.join(project, "06_video"), { recursive: true });
-  fs.writeFileSync(
-    path.join(project, "06_video/video-tasks.json"),
-    JSON.stringify({
-      tasks: [{
-        shot_id: "S001",
-        status: "success",
-        output_file: "06_video/clips/S001.mp4",
-        repair_authorization_id: "AUTH-1",
-      }],
-    }),
-    "utf8",
-  );
-
-  assert.match(postGenerationGateProblems(project).join("\n"), /缺少局部复审/);
-
-  const reviewPath = postReviewFile(project, "S001");
-  fs.mkdirSync(path.dirname(reviewPath), { recursive: true });
-  fs.writeFileSync(reviewPath, JSON.stringify({
-    video_sha256: "wrong",
-    accepted: true,
-    accepted_by: "reviewer",
-    accepted_at: new Date().toISOString(),
-    report: { summary: { blocking: 0 } },
-  }), "utf8");
-  assert.match(postGenerationGateProblems(project).join("\n"), /发生变化/);
-
-  fs.writeFileSync(reviewPath, JSON.stringify({
-    video_sha256: sha256File(clip),
-    accepted: true,
-    accepted_by: "reviewer",
-    accepted_at: new Date().toISOString(),
-    report: { summary: { blocking: 0 } },
-  }), "utf8");
-  assert.deepEqual(postGenerationGateProblems(project), []);
-
-  fs.writeFileSync(reviewPath, JSON.stringify({
-    video_sha256: sha256File(clip),
-    accepted: true,
-    accepted_by: "reviewer",
-    accepted_at: new Date().toISOString(),
-    report: { summary: { blocking: 1 } },
-  }), "utf8");
-  assert.match(postGenerationGateProblems(project).join("\n"), /critical\/high/);
 });

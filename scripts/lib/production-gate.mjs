@@ -42,6 +42,7 @@ export function productionGateProblems(project, { context = "正式生产", boar
     }
   }
   problems.push(...referenceProblems(project, shots));
+  // 路线 A 在统一视频审核中逐项核实 MUST-HIT，首帧记录仍独立留存。
   problems.push(...mustHitProblems(project, shots));
   const directing = enforceDirectingGates(project, shots, { context });
   problems.push(...directing.problems);

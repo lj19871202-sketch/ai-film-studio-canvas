@@ -14,6 +14,7 @@ test("review cache and issue ledger use current report schema idempotently", () 
   try {
     const context = {
       shot_id: "S001",
+      screening: { input_sha256: "d".repeat(64) },
       video: { relative: "06_video/clips/S001.mp4", sha256: "a".repeat(64) },
       prompt: { text: "向右走", sha256: "b".repeat(64) },
       created_at: "volatile",
@@ -26,7 +27,7 @@ test("review cache and issue ledger use current report schema idempotently", () 
       summary: { blocking: 1 },
       issues: [{ shot_id: "S001", type: "action", severity: "high", description: "动作方向错误", root_cause: "提示词冲突", evidence: ["07_delivery/review/S001_50.jpg"] }],
     };
-    const reportFile = path.join(project, "07_delivery/reviews/reports/S001.json");
+    const reportFile = path.join(project, "07_delivery/quality/shots/S001/test/R-1.json");
     fs.mkdirSync(path.dirname(reportFile), { recursive: true });
     fs.writeFileSync(reportFile, `${JSON.stringify(report)}\n`);
     const cacheKey = reviewCacheKeyForContext(context, { codexBin: "codex-test", model: "test-model" });

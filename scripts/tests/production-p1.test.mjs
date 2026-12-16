@@ -56,6 +56,7 @@ function makeProject() {
   write(root, "05_assets/characters/C01.png", "character-v1");
   write(root, "05_assets/locations/L01.png", "location-v1");
   write(root, "05_assets/frames/S002.png", "frame-v1");
+  write(root, "05_assets/frame-tasks.json", { tasks: [{ shot_id: "S002", frame_ready: true }] });
   write(root, "06_video/clips/S001.mp4", "clip-v1");
   write(root, "06_video/clips/S002.mp4", "clip-v1");
   write(root, "06_edit/timeline.json", { shots: board.shots.map((shot) => ({ shot_id: shot.shot_id, source: `06_video/clips/${shot.shot_id}.mp4`, duration: 2 })) });
@@ -88,12 +89,14 @@ try {
   write(root, "05_assets/characters/C01.png", "character-v1");
 
   assert.match(productionGateProblems(root).problems.join("\n"), /MUST-HIT 尚未生成验收记录/);
-  const marked = run("audit_must_hit.mjs", root, ["--mark", "S002=pass", "--note", "已看当前片段"]);
+  const marked = run("audit_must_hit.mjs", root, ["--mark", "S002=pass", "--note", "已看当前首帧"]);
   assert.equal(marked.status, 0, marked.stderr);
   assert.deepEqual(productionGateProblems(root).problems.filter((item) => item.includes("MUST-HIT")), []);
   write(root, "06_video/clips/S002.mp4", "clip-v2");
+  assert.deepEqual(productionGateProblems(root).problems.filter((item) => item.includes("MUST-HIT")), []);
+  write(root, "05_assets/frames/S002.png", "frame-v2");
   assert.match(productionGateProblems(root).problems.join("\n"), /MUST-HIT 验收后发生变化/);
-  const reMarked = run("audit_must_hit.mjs", root, ["--mark", "S002=pass", "--note", "已看新 take"]);
+  const reMarked = run("audit_must_hit.mjs", root, ["--mark", "S002=pass", "--note", "已看新首帧"]);
   assert.equal(reMarked.status, 0, reMarked.stderr);
   write(root, "04_storyboard/must-hit.json", { ...read(root, "04_storyboard/must-hit.json"), shots: read(root, "04_storyboard/must-hit.json").shots.map((row) => row.shot_id === "S002" ? { ...row, status: "fail" } : row) });
   assert.match(productionGateProblems(root).problems.join("\n"), /MUST-HIT 状态为 fail/);

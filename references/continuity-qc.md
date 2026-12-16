@@ -90,7 +90,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/plan_continuity.mjs --project "
 
 语义连续性由 Quality Engine 补一道只读审核：
 
-- `review_batch.mjs --project "<项目>"` 为每镜建立受限 packet，`neighbors` 带前后镜的 `start_state / action / end_state / camera_move`。
+- `videos` 自动按集建立上下文，附带同集相邻镜头的起落状态、动作和接缝帧。`review_batch.mjs --project "<项目>"` 只读查看结果。
 - `review_batch.mjs --project "<项目>" --run` 逐镜调用只读 Codex，问题分类重点看 `continuity / scene / action / camera`。
 - Codex 只输出证据、根因和修复建议；critical/high 进入 `repair_queue.mjs`，人工批准后才可申请二次生成。
 - SSIM 和接缝检查仍是确定性证据，不能用画面相似度替代动作方向、视线、道具状态和剧情因果判断。

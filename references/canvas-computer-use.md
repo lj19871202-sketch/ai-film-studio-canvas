@@ -240,6 +240,8 @@ node scripts/canvas_workflow.mjs --project <项目> --stage assets --detach
 
 回填退出码 3 表示仍有待完成或失败项，阶段保持 `awaiting_ui`。先查界面和节点状态，不要重复点击已成功的节点。视频任务显示达到次数上限时，不再作为普通 `awaiting_ui` 操作继续点击；停止生成，由人工核对后明确记录一次性重试批准。
 
+路线 A 视频全部回填后执行 `canvas_workflow.mjs --project <项目> --stage videos --detach`。任务与片段核对通过后只做统一初筛，按集集中验收。使用 `review_batch.mjs --project <项目>` 查看待审项。等待人审、复审中断和审核异常均不能作为再次提交网页或应用生成的依据。
+
 ## 7. 禁止事项
 
 - 不得把 `awaiting_ui` 当成已通过，也不得手工改台账冒充回填。

@@ -1,27 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createIssueLedger, ingestReviewIssues } from "./issue-tracker.mjs";
-import { codexReviewerFingerprint, findCachedReview, reviewCacheKey, storeCachedReview } from "./review-cache.mjs";
+import { findCachedReview, reviewCacheKey, storeCachedReview } from "./review-cache.mjs";
 
-function stableContext(context) {
-  const copy = structuredClone(context);
-  const removeVolatile = (value) => {
-    if (!value || typeof value !== "object") return;
-    for (const key of Object.keys(value)) {
-      if (["created_at", "generated_at", "updated_at", "packet_id"].includes(key)) delete value[key];
-      else removeVolatile(value[key]);
-    }
-  };
-  removeVolatile(copy);
-  return copy;
-}
-
-export function reviewCacheKeyForContext(context, { codexBin = "codex", model = null } = {}) {
-  const reviewer = codexReviewerFingerprint({
-    command: codexBin,
-    env: { ...process.env, CODEX_MODEL: model || process.env.CODEX_MODEL || "" },
-  });
-  return reviewCacheKey({ protocol: "review-report-v1", context: stableContext(context), reviewer });
+export function reviewCacheKeyForContext(context, reviewer) {
+  return reviewCacheKey({ protocol: "review-report-v3", reviewer, input: context.screening.input_sha256, video: context.video.sha256,
+    evidence: context.evidence, previous: context.previous_review });
 }
 
 export function findQualityReviewCache(project, key) {

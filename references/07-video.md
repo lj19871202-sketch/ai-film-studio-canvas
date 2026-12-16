@@ -128,20 +128,14 @@ Toonflow MCP 渠道仍使用 `toonflow_bridge.mjs --approve-retry`。一次人�
 
 审核发现问题后，不允许直接重新生成。先产出结构化报告和最小修复方案，再按两级审批执行：
 
-1. 结构化审核：`review_batch.mjs --run` 或 `review_with_codex.mjs`，每镜输出 ReviewReport；`post_generation_review.mjs` 对修复后的新 Take 自动抽帧并复审。
+1. 路线 A 在 `videos` 内自动按集审核。`review_batch.mjs --project <项目>` 查看结果和阻断原因，`--run` 用于差量复审。
 2. 修复方案批准：`repair_queue.mjs --show` 查看证据与根因，再用 `--approve` 只批准“怎么修”，`execution_authorized / generation_authorized` 仍为 false。
 3. 隔离暂存：`repair_execute.mjs --stage <repair_id> --by <执行人> --replacement-prompt "<新提示词>"` 只写 `07_delivery/reviews/staged-repairs/<stage_id>/repair-stage.json`，不覆盖原始分镜或提示词。非提示词修复不接收替换文本。
 4. 二次生成授权：`generation_authorize.mjs --request / --approve / --preflight / --consume / --ack`。申请人不能批准自己的申请；授权绑定 `shot_id + prompt_sha256`，提示词在审批后变化立即失效；授权只能消费一次。
 
 `toonflow_bridge.mjs --repair-authorization <ID> --repair-executor <执行人> --allow-paid` 会先做授权预检，再消费授权、写生成台账、提交。没有明确回执时进入 `unknown`，必须对账，不能再次提交。
 
-修复生成的新 take 必须完成 `post_generation_review.mjs` 的局部复审和人工验收，验收绑定当前视频 SHA-256。没有复审、未验收、仍有 critical/high 问题，或验收后视频变化，`render_film.mjs` 都会拒绝正式渲染。复审结果同时写入 `07_delivery/reviews/post-generation-gate.json`。
-
-`00_producer/project.json` 的 `quality_engine.gate` 控制正式渲染前的语义复审范围：
-
-- `repaired`（默认）：只检查使用二次生成授权产生的新 Take。
-- `required`：所有已有视频片段的镜头都必须有当前视频的 ReviewReport，且 `summary.blocking=0`。
-- `off`：关闭语义复审闸门；技术 QC、接缝检查和内容验收仍然生效。
+修复生成的新片段执行 `review_batch.mjs --project <项目> --run --episode E01`，仅刷新失效输入和接缝。取得真实人工结论后用 `--human-file` 录入，再用 `repair_outcome.mjs --outcome verified_resolved` 关闭问题。渲染与发布复用 `07_delivery/quality/index.json`，复核实际片段与剪辑区间。详见[短剧批次验收](../README.md#短剧批次验收)。
 
 ## 提交前八问
 
@@ -486,7 +480,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 
 ## 验收
 
-逐条播放，检查：
+影子期逐条播放。人工授权辅助模式后，按集集中播放必审与抽检镜头，检查以下项目。
 
 - [ ] 人物身份、服装、年龄感一致
 - [ ] 场景结构、光向、色彩一致
@@ -498,7 +492,7 @@ node .codex/skills/ai-film-studio-canvas/scripts/toonflow_bridge.mjs --project "
 - [ ] 台词/口型/声音路线正确
 - [ ] 长镜头有 `mid_state`，且生成结果的中段确实经过该状态
 
-只看到“生成成功”不算验收；必须打开文件看过。
+对必审、抽检及异常镜头必须打开原片。按集汇总问题，生成过程中不逐镜索要确认。
 
 ## 通过条件
 

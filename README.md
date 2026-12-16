@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-1.18.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-offline%20suite-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -44,10 +44,10 @@
 - **统一审核缓存与问题账本**：单镜、批量及生成后审核复用按输入/报告完整性校验的缓存；`report_id` 幂等导入，跨 Take 追踪同根因问题，避免重复审核和重复计数。
 - **局部复审依赖图**：按镜头顺序、人物、场景和道具建立依赖图，输出受影响镜头供复审决策；不会自动扩大重生成范围。
 - **项目质量中枢**：`quality_control.mjs` 只读汇总 13 阶段、问题与修复状态、缓存、人工验收和成本；缺少成本数据时显示 Unknown。
-- **批量质量审核**：`review_batch` 逐镜建立受限上下文，可选 `--run` 调用只读 Codex；相邻镜头写入 continuity 上下文，SSIM 只做确定性证据。
+- **批量质量审核** 按实际剪辑区间抽帧，核对关键事实和同集前后接缝，异常集中转人工。
 - **修复隔离暂存**：`repair_execute` 只对已批准方案生成候选提示词包，不覆盖原文件、不授权生成；`repair_queue --show` 先看证据再批准。
 - **修复后复审闸门**：修复生成的新视频必须完成局部复审和人工验收，验收绑定视频 SHA-256，否则拒绝正式渲染。
-- **可配置质量闸门**：`project.json` 的 `quality_engine.gate` 支持 `repaired`（默认）、`required` 和 `off`，不新增第 14 阶段。
+- **[短剧批次验收](#短剧批次验收)** 在 `videos` 内完成。路线 A 默认全量人审，经明确授权后分级抽检。重大问题按影响范围冻结相关集。
 - **可迁移部署**：不要求固定盘符，不要求在技能目录执行 `npm install`；依赖和验收方式见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 ## 13 阶段工作流
@@ -90,7 +90,7 @@ flowchart TB
 | 7 | `canvas` | 单画布同步且本地与画布一致 | `.canvas-sync.json` |
 | 8 | `assets` | 资产任务、清单、参考审计、看图登记通过 | 资产清单、资产审批 |
 | 9 | `frames` | 每个镜头首帧与 MUST-HIT 绑定且人工确认 | 首帧、`frame-approval.json` |
-| 10 | `videos` | 有后期对白时，配音清单与剧本一致、文件齐全、整批试听确认通过；再完成逐镜任务 | `voice-acceptance.json`、`video-tasks.json`、逐镜片段 |
+| 10 | `videos` | 有后期对白先整批试听。路线 A 在生成与回填后执行硬检、AI 初筛、分集验收 | `voice-acceptance.json`、`video-tasks.json`、`07_delivery/quality/index.json` |
 | 11 | `render` | 声音来源/授权台账通过；时间线、成片、技术 QC 全部通过 | `audio-sources.json`、`film.mp4`、`qc-report.json` |
 | 12 | `review` | 七项内容验收和声音专项听验逐项通过并带说明/时间 | `content-acceptance.json`、`audio-qc.json` |
 | 13 | `publish` | 发布包与画布交付节点完成，音乐/音效授权未过期 | `publish-kit.md`、交付节点 |
@@ -111,7 +111,7 @@ flowchart TB
 | 引擎 | 实现 | 作用 |
 |---|---|---|
 | Job Engine | `generation-journal` / `retry-budget` / 项目锁 / `reconcile_generations` | 幂等、对账、断点恢复、费用边界 |
-| Quality Engine | `review_batch` / `review_with_codex` / `post_generation_review` | 只读 Codex 输出结构化 ReviewReport |
+| Quality Engine | `videos` / `review_batch.mjs` | 只读 Codex 审核、按集抽检和版本核验 |
 | Review Cache + Issue Ledger | `review-cache.json` / `issue-ledger.json` | 输入哈希与报告完整性校验；跨 Take 问题追踪、报告幂等 |
 | Quality Control Center | `quality_control.mjs` | 只读汇总 13 阶段、质量闸门、缓存状态与可用成本数据 |
 | Repair Engine | `repair_queue` / `repair_execute` / `generation_authorize` | 失败分类、最小方案、人工批准、隔离暂存、二次授权 |
@@ -119,7 +119,7 @@ flowchart TB
 | Asset Engine | `asset-manifest` / SHA-256 共享 / `review_media` | 版本、引用、审批指纹 |
 | Model Engine | `model-prompt-specs` / `model-prompt-adapter` / 专用 renderer | 模型能力与提示词规范 |
 
-第一优先闭环是 `Videos → Review → Repair → Videos → Render`：生成片段 → 只读复审 → 结构化问题 → 人工批准 → 仅重做失败镜头 → 重新复审 → 渲染。`project.json` 的 `quality_engine.gate` 控制复审闸门范围：`repaired`（默认，只拦修复后新 Take）、`required`（所有镜头）、`off`。
+路线 A 在 `videos` 内完成初筛和分集验收。发现问题后先复核证据、审批修复方案，按需单独授权重做，再复审并关闭问题。渲染和发布都读取同一验收结果。
 
 ## 快速开始
 
@@ -127,6 +127,7 @@ flowchart TB
 
 - Node.js 18+
 - `ffmpeg`、`ffprobe`
+- 路线 A 需要支持读图与结构化输出的 Codex CLI，可通过 `CODEX_BIN` 指定。自动初筛会使用审核模型额度。
 - 可用的画布 MCP；默认 Toonflow 适配器需要桌面端主窗口打开
 - 完整功能边界为 Windows + 画布 MCP；其他系统可使用本地脚本和已授权语音 API
 
@@ -218,17 +219,17 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `canvas_workflow.mjs --job-status <批次ID>` | 只读后台批次摘要 |
 | `canvas_workflow.mjs --job-resume <批次ID>` | 查询原任务状态后恢复 `assets / frames / videos` 批次 |
 | `reconcile_generations.mjs --project <项目> --json` | 只读核对生成台账与画布任务状态；`--recover` 找回已成功输出 |
-| `review_batch.mjs --project <项目>` | 批量建立每镜受限审核上下文与连续性接缝清单；默认不调用模型 |
-| `review_batch.mjs --project <项目> --run` | 逐镜调用只读 Codex，输出结构化 ReviewReport |
-| `review_with_codex.mjs --project <项目> --shot <镜头>` | 单镜只读 Codex 审核 |
-| `review_batch.mjs --project <项目> --run --no-cache` | 强制刷新批量审核并重建问题账本 |
+| `review_batch.mjs --project <项目>` | 只读查看各集状态和阻断原因 |
+| `review_batch.mjs --project <项目> --run --episode E01` | 差量复审指定集 |
+| `review_batch.mjs --project <项目> --run --shot S001` | 只审核指定镜头，整集仍须有完整证据 |
+| `review_batch.mjs --project <项目> --run --no-cache` | 强制刷新 AI 报告 |
 | `quality_control.mjs --project <项目> [--refresh --report]` | 查看或保存项目级质量报告 |
 | `quality_control.mjs --project <项目> --plan-shots S001 --depth 1` | 依赖镜头局部复审规划 |
 | `repair_queue.mjs --project <项目> --build` | 从结构化审核报告生成最小修复队列 |
 | `repair_queue.mjs --project <项目> --show <ID>` | 查看单个问题的证据、根因、方案和审批状态 |
 | `repair_execute.mjs --project <项目> --stage <ID> --by <执行人>` | 为已批准方案建立隔离暂存包，不改原文件 |
 | `generation_authorize.mjs --project <项目> --request ...` | 申请、审批、预检、一次性消费二次生成授权 |
-| `post_generation_review.mjs --project <项目> --shot <镜头>` | 生成后自动 Codex 复审、统一台账与人工验收 |
+| `review_batch.mjs --project <项目> --human-file <文件>` | 录入一集内多个镜头的人工结论 |
 | `cleanup_canvas.mjs --project <项目>` | 预览画布多余节点，默认只读 |
 | `cleanup_canvas.mjs --policy safe --apply --failed --include-board` | 只删可证明无用的节点；`canvas` 阶段会自动执行 |
 | `cleanup_canvas.mjs --only-stale-work --stale-work --apply` | 回收当前台账已不存在的旧资产/首帧工位；`assets`、`frames` 阶段收尾自动执行 |
@@ -254,9 +255,8 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 正式渲染前的推荐顺序：
 
 ```powershell
-# 1. 批量建立审核上下文；--run 才逐镜调用只读 Codex
+# 1. 查看已完成初筛的批次和待审项
 node $s/review_batch.mjs --project $p
-node $s/review_batch.mjs --project $p --run
 
 # 2. 生成最小修复队列；先看证据再批准
 node $s/repair_queue.mjs --project $p --build
@@ -274,18 +274,52 @@ node $s/generation_authorize.mjs --project $p --approve <authorization_id> --by 
 node $s/toonflow_bridge.mjs --project $p --shots S001 --allow-paid `
   --repair-authorization <authorization_id> --repair-executor operator
 
-# 5. 生成后自动复审 + 人工验收
-node $s/post_generation_review.mjs --project $p --shot S001 `
-  --video 06_video/clips/S001.mp4 --prompt-file 06_video/prompts/S001.txt
-node $s/post_generation_review.mjs --project $p --shot S001 --accept `
-  --by reviewer --note "<验收依据>"
+# 5. 修复后按集复审，核对证据并录入实际人审结果，再关闭对应问题
+node $s/review_batch.mjs --project $p --run --episode E01
+node $s/review_batch.mjs --project $p --human-file 07_delivery/quality/human.json
+node $s/repair_outcome.mjs --project $p --issue <issue_id> --repair <repair_id> --by <记录人> --outcome verified_resolved
 ```
 
-审核报告、修复方案和暂存包都不授权生成；只有 `generation_authorize.mjs` 的二次审批能解锁一次提交。复审闸门范围通过 `00_producer/project.json` 配置：
+旧项目首次初筛自动迁移，也可提前执行 `review_batch.mjs --project $p --migrate`。只有可核对版本、审核人及证据的旧人审凭证才可在新初筛后复用。旧开关、自动放行和生成授权不会迁入，原记录保留。修复方案和审核报告均不授权生成。
+
+## 短剧批次验收
+
+路线 A 的短片、单集和多集项目均在第 10 阶段 `videos` 内执行同一套验收。画布 MCP、网页、独立应用的生成结果完成回填后按集审核。路线 B 继续走样张验收，C 继续走实拍检查。首帧、付费、授权及合规审批独立保留。
+
+```powershell
+# 正常流程自动初筛。先只读查看各集状态，待审时退出 2。
+node $s/review_batch.mjs --project $p --json
+# 需要局部复审或中断恢复时按集执行，默认并发 2，可选 1 到 4。会使用 Codex 额度。
+node $s/review_batch.mjs --project $p --run --episode E01 --concurrency 2
+# 每份文件绑定一集的 batch_id，按真实审核结论逐镜登记，可一次覆盖多镜。
+node $s/review_batch.mjs --project $p --human-file 07_delivery/quality/human.json
+# 录入后继续原阶段，无需再次授权生成。
+node $s/canvas_workflow.mjs --project $p --stage videos --detach
+```
 
 ```json
-{ "quality_engine": { "gate": "required" } }
+{
+  "batch_id": "复制当前批次完整摘要",
+  "by": "审核人姓名",
+  "note": "S001 身份和动作与分镜一致，S002 道具位置异常，需核对上一镜",
+  "decisions": [
+    { "shot_id": "S001", "result": "pass" },
+    { "shot_id": "S002", "result": "reject" }
+  ]
+}
 ```
+
+| 环节 | 放行条件 |
+| --- | --- |
+| 媒体硬检 | 按集核对成功任务、片段哈希、实际提示词、解码、时长、画幅、生成分辨率和原声对白音轨。黑场与定格转人工。 |
+| AI 初筛 | 使用剪辑区间内的 3、5 或 8 帧，附同集相邻镜头的接缝帧。每帧须有时间码和观察，每条 MUST-HIT 须有本镜证据，接缝逐项确认。自动候选要求 `pass`、零问题和置信度 ≥ 0.90。`fail`、关键事实或接缝明确失败、Critical/High 均阻断，人工通过不能覆盖。 |
+| 影子审核 | 默认全量人工看片。按集集中提交，允许分次录入。审核人明确授权且全审通过、存在抽检样本、本批无漏检时，最后一次录入可加 `"enable_assisted": true`，适用于后续新批次和本项目已初筛但未开始人审的后续集。 |
+| 辅助审核 | 集首尾、首次角色或模型、关键剧情、合规、口型、原声、复杂运动、返工和证据不足等必须人审。其他镜头中风险抽 25%、低风险抽 10%，分组向上取整，按项目和集固定排序。完成必审及抽检后才能放行其余镜头。 |
+| 退回与熔断 | 普通退回填 `reject`。重大问题填 `major`，文件顶层 `scope` 默认 `episode`，还可选 `model`、`asset`、`reviewer` 或 `project`。受影响集冻结，暂停新增辅助授权。处理后对受影响集执行 `--run --episode E01`，自动刷新原报告，全量人工复核，最后一次录入加 `"resolve": true`。每集分别解除，恢复影子审核。 |
+
+`pending` 为待审，`rejected` 为阻断，`automatic` 为已自动放行。退出码 2 时先查错误或待审项，禁止直接再次付费提交。单镜 `--run --shot S001` 仅更新指定镜头，其余接缝若也失效，请再按集运行。中断后已完成的有效报告可复用。`--no-cache` 强制刷新 AI 报告，媒体证据仍按版本复用。渲染与发布复核时间线顺序、素材、剪辑区间、未结问题及修复队列。
+
+镜头报告、技术证据和分集索引分别位于 `07_delivery/quality/shots/`、`media/` 和 `index.json`。跨 Take 问题账本、缓存索引和修复队列仍保存在 `07_delivery/reviews/`。审核统计只覆盖人审样本，漏检率按人工判退版本计算，误报率按人工判正常版本计算，分母为零显示 `null`。静帧可能漏掉瞬时错误，置信度不能当作准确率。保留最终接缝检查、七项内容验收、声音听验和发布确认。人工文件需来自真实审核人，本地哈希不能认证身份。
 
 ## 模型提示词规范
 

@@ -2,30 +2,38 @@ const clean = (value) => String(value ?? "").trim().toLowerCase().replace(/\s+/g
 const values = (value) => (Array.isArray(value) ? value : [value]).map(clean).filter(Boolean);
 
 /** Build an explainable shot dependency graph from storyboard order and shared continuity anchors. */
-export function buildShotDependencyGraph(shots = []) {
+export function buildShotDependencyGraph(shots = [], tasks = []) {
   const nodes = shots.map((shot, index) => ({
     shot_id: String(shot?.shot_id || `S${String(index + 1).padStart(3, "0")}`),
     sequence_index: index,
     characters: values(shot?.characters ?? shot?.character),
-    scenes: values(shot?.scene ?? shot?.location),
+    scenes: values(shot?.scene_id ?? shot?.scene ?? shot?.location),
     props: values(shot?.props ?? shot?.key_props),
   }));
   const edges = [];
+  const seen = new Set();
   const add = (from, to, type, anchor = null) => {
-    if (from === to || edges.some((edge) => edge.from === from && edge.to === to && edge.type === type)) return;
+    const key = JSON.stringify([from, to, type]);
+    if (from === to || seen.has(key)) return;
+    seen.add(key);
     edges.push({ from, to, type, anchor });
   };
-  for (let i = 0; i < nodes.length; i += 1) {
-    if (i > 0) add(nodes[i - 1].shot_id, nodes[i].shot_id, "sequence_continuity");
-    for (let j = i + 1; j < nodes.length; j += 1) {
-      for (const field of ["characters", "scenes", "props"]) {
-        const shared = nodes[i][field].filter((value) => nodes[j][field].includes(value));
-        for (const anchor of shared) {
-          add(nodes[i].shot_id, nodes[j].shot_id, `${field}_continuity`, anchor);
-          add(nodes[j].shot_id, nodes[i].shot_id, `${field}_continuity`, anchor);
-        }
+  const last = new Map();
+  for (const [i, node] of nodes.entries()) {
+    if (i > 0 && Number(shots[i - 1].episode_id ?? 1) === Number(shots[i].episode_id ?? 1)) {
+      add(nodes[i - 1].shot_id, node.shot_id, "sequence_continuity");
+      add(node.shot_id, nodes[i - 1].shot_id, "sequence_continuity");
+    }
+    for (const field of ["characters", "scenes", "props"]) {
+      for (const anchor of node[field]) {
+        const key = `${field}:${anchor}`;
+        if (last.has(key)) add(last.get(key), node.shot_id, `${field}_continuity`, anchor);
+        last.set(key, node.shot_id);
       }
     }
+  }
+  for (const task of tasks) {
+    for (const key of ["tail_frame_from", "reference_video_from"]) if (task[key]) add(task[key], task.shot_id, key);
   }
   return { schema_version: 1, generated_at: new Date().toISOString(), nodes: nodes.map(({ characters, scenes, props, ...node }) => node), edges };
 }
@@ -40,7 +48,7 @@ export function affectedShotsFor(graph, shotId, { maxDepth = 1 } = {}) {
     const next = [];
     for (const current of frontier) {
       for (const edge of graph.edges) {
-        if (edge.from === current && !seen.has(edge.to)) { seen.add(edge.to); next.push(edge.to); }
+        if (edge.from === current && ["sequence_continuity", "tail_frame_from", "reference_video_from"].includes(edge.type) && !seen.has(edge.to)) { seen.add(edge.to); next.push(edge.to); }
       }
     }
     frontier = next;

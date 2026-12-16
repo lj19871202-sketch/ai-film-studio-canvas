@@ -1,20 +1,20 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ensureDir } from "./ffmpeg.mjs";
+import { assertInside, ensureDir } from "./ffmpeg.mjs";
 import { extractReviewFrames } from "./review-frames.mjs";
 
 /**
  * 单镜头审核上下文。
  *
- * Codex 审核只拿当前镜头、相邻镜头、最多 6 个参考文件和最多 4 个证据文件。
+ * 只传当前镜头与邻镜证据，最多 8 张本镜画面和两张接缝帧。
  * 所有媒体都只传项目内相对路径和 SHA-256，绝不把图片 Base64 或整部影片
  * 塞进上下文。上下文本身不是生成授权。
  */
 
 export const REVIEW_CONTEXT_LIMITS = Object.freeze({
   max_references: 6,
-  max_evidence: 4,
+  max_evidence: 10,
   max_prompt_chars: 12000,
 });
 
@@ -97,27 +97,24 @@ function fileOfManifestItem(item) {
   return item?.master || item?.image || item?.sheet || item?.cells?.[0]?.file || item?.file || null;
 }
 
-function pushReference(target, project, raw) {
+function pushReference(target, project, raw, hashes) {
   if (!raw?.file) return;
-  const relative = String(raw.file).replaceAll("\\", "/");
-  const absolute = path.resolve(project, relative);
+  const absolute = path.resolve(project, raw.file);
+  assertInside(project, absolute);
+  const relative = projectRelative(project, absolute);
   if (!fs.existsSync(absolute) || !fs.statSync(absolute).isFile()) return;
   if (target.some((item) => item.file === relative)) return;
+  if (!hashes.has(absolute)) hashes.set(absolute, sha256File(absolute));
   target.push({
     id: raw.id ? String(raw.id) : null,
     kind: raw.kind || "reference",
     use: raw.use || null,
     file: relative,
-    sha256: sha256File(absolute),
+    sha256: hashes.get(absolute),
   });
 }
 
-function referenceFiles(project, shot, shotId, limit) {
-  const manifest = readJson(path.join(project, "05_assets/asset-manifest.json"), {
-    characters: [],
-    locations: [],
-    props: [],
-  });
+export function referenceFiles(project, shot, shotId, limit, hashes = new Map(), manifest = readJson(path.join(project, "05_assets/asset-manifest.json"), {})) {
   const refs = [];
   for (const reference of shot?.references || []) {
     const kind = String(reference?.kind || "");
@@ -130,7 +127,7 @@ function referenceFiles(project, shot, shotId, limit) {
         kind,
         use: reference.use,
         file: manifestFile,
-      });
+      }, hashes);
       continue;
     }
     const folder = REFERENCE_FALLBACK[kind];
@@ -140,7 +137,7 @@ function referenceFiles(project, shot, shotId, limit) {
         kind,
         use: reference.use,
         file: `${folder}/${reference.id}_master_v01.png`,
-      });
+      }, hashes);
     }
   }
   // 首帧是 FL2VA 的核心约束，也是 Ref2VA 的构图锚点；有就放进参考。
@@ -149,7 +146,7 @@ function referenceFiles(project, shot, shotId, limit) {
     kind: "frame",
     use: "planned_start_frame",
     file: `05_assets/frames/${shotId}.png`,
-  });
+  }, hashes);
   return refs.slice(0, limit);
 }
 
@@ -163,9 +160,7 @@ function listImages(dir, prefix = "") {
 
 function evidenceFiles(project, shotId, video, limit) {
   const candidates = [];
-  const postFrames = path.join(project, "07_delivery/reviews/post-generation", shotId, "frames");
   const qcFrames = path.join(project, "07_delivery/review/shots");
-  candidates.push(...listImages(postFrames));
   candidates.push(...listImages(qcFrames, `${shotId}_`));
   const unique = [];
   const seen = new Set();
@@ -174,7 +169,7 @@ function evidenceFiles(project, shotId, video, limit) {
     if (seen.has(relative)) continue;
     seen.add(relative);
     unique.push({
-      kind: relative.includes("post-generation") ? "post_generation_frame" : "qc_frame",
+      kind: "qc_frame",
       file: relative,
       sha256: sha256File(file),
     });
@@ -194,7 +189,7 @@ function evidenceFiles(project, shotId, video, limit) {
   return items.slice(0, limit);
 }
 
-function promptOf(project, shotId, task, shot) {
+export function promptOf(project, shotId, task, shot) {
   const relative = `06_video/prompts/${shotId}.txt`;
   const file = path.resolve(project, relative);
   let text = "";
@@ -260,10 +255,7 @@ export function buildReviewContext(project, shotId, {
   const prompt = promptOf(root, shotId, video.task, shot);
   const references = referenceFiles(root, shot, shotId, maxReferences);
   let extracted = { frames: [], error: null };
-  const hasPostFrames = listImages(
-    path.join(root, "07_delivery/reviews/post-generation", shotId, "frames"),
-  ).length > 0;
-  if (extractFrames && ffmpeg && ffprobe && video.exists && !hasPostFrames) {
+  if (extractFrames && ffmpeg && ffprobe && video.exists) {
     extracted = extractReviewFrames({
       project: root,
       shotId,

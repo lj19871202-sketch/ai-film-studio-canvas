@@ -43,11 +43,16 @@ add(
   { file: promptSpecRegistry.file, version: promptSpecRegistry.registry.version },
 );
 const preflightProject = args.project ? path.resolve(String(args.project)) : null;
+const reviewer = process.env.CODEX_BIN || fromPath("codex");
+const reviewerProbe = reviewer && spawnSync(reviewer, ["--version"], { encoding: "utf8", windowsHide: true, timeout: 10000 });
+const reviewerAvailable = reviewerProbe?.status === 0;
+let needsReviewer = false;
 if (preflightProject) {
   const projectFile = path.join(preflightProject, "00_producer/project.json");
   if (fs.existsSync(projectFile)) {
     try {
       const config = JSON.parse(fs.readFileSync(projectFile, "utf8").replace(/^\uFEFF/, ""));
+      needsReviewer = config.channels?.route === "A";
       const promptSpec = promptSpecProblemsForConfig(config, {
         strict: Boolean(args["strict-prompt-specs"]),
         registryResult: promptSpecRegistry,
@@ -116,6 +121,8 @@ else {
     add(canvasCheckName, diagnosis.status === "ready" ? "passed" : available ? "warning" : "failed", `${canvasConfig.label}：${diagnosis.status}：${available ? "MCP 已连接" : "MCP 未就绪"}${diagnosis.status === "invalid-directory" ? "；当前旧工作区失效，验收时会打开隔离项目" : ""}`, { canvas_status: diagnosis.status, provider: canvasConfig.provider });
   } catch (error) { add(canvasCheckName, "failed", error.message, { provider: canvasConfig.provider }); }
 }
+add("codex-review", reviewerAvailable ? "passed" : needsReviewer ? "failed" : "warning",
+  reviewerAvailable ? reviewerProbe.stdout.trim() : "路线 A 自动审核需要 Codex CLI，请设置 CODEX_BIN 或 PATH 并确认可用额度");
 const report = { version: 1, skillDir, platform: process.platform, checkedAt: new Date().toISOString(), canvasProvider: canvasConfig.provider, toonflowDataRoots: toonflowDataRoots(), checks, passed: checks.every((item) => item.status !== "failed") };
 if (args.report) {
   fs.mkdirSync(path.dirname(path.resolve(args.report)), { recursive: true });

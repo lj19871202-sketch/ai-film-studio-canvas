@@ -4,7 +4,9 @@
 
 技能目录可以复制到任意路径，不要求 `D:`、`F:` 盘，不需要在技能目录执行 `npm install`。运行脚本只需要 Node.js 18+ 自带模块；可选中枢插件的构建依赖由 Toonflow 开发工具处理，插件不是默认依赖。
 
-质量整合能力同样无额外依赖：审核缓存和问题账本位于项目 `07_delivery/reviews/`，不会写入技能安装目录；缓存仅保存审核报告引用、哈希和不含凭据的 Codex 配置指纹。旧项目不必迁移；首次运行普通审核时会创建账本与缓存，新报告通过 `report_id` 幂等登记。保留这两个文件可迁移审核历史；删除它们只会清空缓存与跨 Take 问题追踪，不会删除视频、审批或工作流阶段记录。
+路线 A 的 `videos` 需要 FFmpeg、FFprobe、可运行 `codex exec` 的 Codex CLI 和可读图的模型。无法通过 PATH 找到程序时，分别配置 `FFMPEG_PATH`、`FFPROBE_PATH`、`CODEX_BIN`。预检仅验证命令可用，实际审核会使用模型额度。CLI 不可用、审核失败或证据不足时不得自动放行。
+
+迁移项目须保留 `07_delivery/quality/` 的索引、镜头报告和媒体证据，以及 `07_delivery/reviews/` 的问题账本、修复队列和缓存。旧版项目首次审核自动迁移，也可执行 `node $s/review_batch.mjs --project $p --migrate`。旧文件保持只读，只有版本和依据可核实的人工记录可在新初筛后复用，旧自动通过和旧配置开关均不继承。请将旧的单镜及生成后审核命令替换为[统一验收命令](README.md#短剧批次验收)。
 
 已验证的全功能运行边界是 Windows + 画布 MCP。默认适配器是 Toonflow 桌面端；其他画布工具只要实现 [canvas-providers](references/canvas-providers.md) 的 MCP 契约即可接入。ffmpeg 与脚本可在其他系统执行，但窗口恢复、本机 System.Speech 配音仅支持 Windows；其他系统的预检会明确跳过本机 TTS，需使用已授权语音 API 或提供音频。不能把离线测试通过等同于真实模型、供应商余额、付费生成或所有平台均已验收。
 

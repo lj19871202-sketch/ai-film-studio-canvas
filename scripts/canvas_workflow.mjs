@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./lib/workflow-state.mjs";
+import { batchEnabled, stateFile } from "./lib/batch-acceptance.mjs";
+import { qualityGateProblems } from "./lib/quality-gate.mjs";
+import { runScreening } from "./lib/quality-runner.mjs";
 import { voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
 import { audioSourceProblems } from "./lib/audio-sources.mjs";
 import { canvasCredentialProblems, canvasSelectionProblems } from "./lib/canvas-registry.mjs";
@@ -108,7 +111,9 @@ function printJobStatus(projectPath, reference) {
   const anomalies = (summary.anomalies || job.anomalies || []).slice(0, 8);
   console.log(`批次：${job.batch_id}（${job.stage}）`);
   console.log(`状态：${job.status}${job.started_at ? `，已运行 ${elapsed} 分钟` : ""}`);
-  console.log(`进度：${counts.generated ?? counts.done ?? 0}/${counts.total ?? job.total ?? 0} 完成，失败 ${counts.failed ?? 0}，超时 ${counts.timeout ?? 0}，跳过 ${counts.skipped ?? 0}`);
+  if (job.stage === "videos" && summary.report_path === stateFile) {
+    console.log(`片段已就绪 ${counts.total} 镜，待人工 ${counts.pending} 镜，阻断 ${counts.rejected} 镜。`);
+  } else console.log(`进度：${counts.generated ?? counts.done ?? 0}/${counts.total ?? job.total ?? 0} 完成，失败 ${counts.failed ?? 0}，超时 ${counts.timeout ?? 0}，跳过 ${counts.skipped ?? 0}`);
   console.log(`异常：${anomalies.length ? anomalies.map((item) => `${item.id}(${item.kind})`).join(", ") : "无"}`);
   console.log(`摘要：${job.summary_path || "-"}`);
   if (summary.next) console.log(`下一步：${summary.next}`);
@@ -157,7 +162,7 @@ function launchJob(id, stage, { resume = false } = {}) {
     status: "running",
     pid: child.pid,
     started_at: new Date().toISOString(),
-    phase: "starting",
+    phase: resume && ["videos:review", "videos:media"].includes(source.phase) ? source.phase : "starting",
   });
   return child.pid;
 }
@@ -226,7 +231,7 @@ if (args["job-resume"]) {
   if (job.stage !== "assets") {
     console.log(
       "恢复会重新核对节点与台账，已落盘且未过期的镜头会跳过，不重复提交；" +
-        "中断瞬间仍在途的请求没有输出文件，会重新提交。",
+        "未完成或状态未知的请求须先对账，审核恢复不重复提交生成。",
     );
   }
   console.log(`查看状态：node scripts/canvas_workflow.mjs --project "${project}" --job-status ${job.batch_id}`);
@@ -251,8 +256,9 @@ if (args.check) {
   process.exit(0);
 }
 
-const deliverStages = ["render", "review", "publish"];
 const workflowView = workflow.inspect();
+const resumeReview = (!activeJob || activeJob.stage === "videos") && workflowView.next === "videos" && batchEnabled(project) && !stageProblems(project, "videos").length;
+const deliverStages = [...(resumeReview ? ["videos"] : []), "render", "review", "publish"];
 const deliverStart = deliverStages.findIndex((id) => workflowView.stages[id].status !== "passed");
 const planned = activeJob ? [activeJob.stage]
   : args.stage ? [String(args.stage)]
@@ -288,12 +294,12 @@ if (args.approve) {
 function selectedStages() {
   return planned;
 }
-for (const id of selectedStages()) if (!workflow.inspect().stages[id]) { console.error(`未知阶段 ${id}`); process.exit(1); }
+for (const id of selectedStages()) if (!workflowView.stages[id]) { console.error(`未知阶段 ${id}`); process.exit(1); }
 const firstStage = selectedStages()[0];
 if (firstStage) {
-  const stage = workflow.inspect().stages[firstStage];
+  const stage = workflowView.stages[firstStage];
   if (stage.status === "blocked") { console.error(`${firstStage} 不能执行：${stage.reason}`); process.exit(2); }
-  if (args.deliver && ["awaiting_approval", "awaiting_ui"].includes(stage.status)) {
+  if (args.deliver && !resumeReview && ["awaiting_approval", "awaiting_ui"].includes(stage.status)) {
     console.error(`${firstStage} 当前状态为 ${stage.status}；先完成该阶段确认或界面提交，再重跑 --deliver。`);
     process.exit(2);
   }
@@ -311,7 +317,7 @@ if (!activeJob && !args.detach && !args.foreground && !args.prepare && !args.del
 }
 const canvasStage = selectedStages().find((id) => CANVAS_STAGES.has(id));
 if (canvasStage) assertCanvasSelection(canvasStage);
-const localOnly = selectedStages().every((id) => ["intake", "spec", "channels", "style", "script", "storyboard"].includes(id));
+const localOnly = selectedStages().every((id) => ["intake", "spec", "channels", "style", "script", "storyboard"].includes(id) || (id === "videos" && resumeReview));
 const runtime = localOnly ? null : new CanvasRuntime({ project, skillDir });
 if (runtime) {
   await runtime.share();
@@ -419,6 +425,10 @@ function buildSummary(stageId, stageState, error) {
     ? `下一阶段：${workflow.inspect().next || "完成"}`
     : stageState?.configuration_pending
       ? `首帧配置已完成；取得明确付费授权后重跑：node scripts/canvas_workflow.mjs --project <项目> --stage ${stageId} --detach --allow-paid --budget-note "<首帧批次与额度>"`
+    : stageId === "videos" && stageState?.quality && (status === "failed" || stageState.quality.rejected || !stageState.quality.pending)
+      ? `先处理审核错误、退回项或未结修复，再用 --stage videos --detach 继续。不要重提生成。${stageState.reason || ""}`
+    : stageId === "videos" && stageState?.quality
+      ? `查看 ${stateFile}；按集录入 review_batch.mjs --human-file <审核文件>，再用 --stage videos --detach 继续。不要重提生成。`
     : status === "awaiting_approval"
       ? `人工确认：node scripts/canvas_workflow.mjs --project <项目> --approve ${stageId} --note "<依据>"`
       : status === "awaiting_ui"
@@ -429,15 +439,16 @@ function buildSummary(stageId, stageState, error) {
   return {
     stage: stageId,
     status,
-    total: counts?.total ?? frames?.total ?? frameConfig?.total ?? 0,
-    generated: counts?.generated ?? frames?.generated ?? frameConfig?.ready ?? 0,
+    total: stageState?.quality?.total ?? counts?.total ?? frames?.total ?? frameConfig?.total ?? 0,
+    generated: stageState?.quality?.total ?? counts?.generated ?? frames?.generated ?? frameConfig?.ready ?? 0,
+    rejected: stageState?.quality?.rejected ?? 0,
     skipped: counts?.skipped ?? frames?.skipped ?? 0,
     failed: counts?.failed ?? frames?.failed ?? 0,
     timeout: counts?.timeout ?? frames?.timeout ?? 0,
-    pending: counts?.pending ?? frames?.pending ?? frameConfig?.pending?.length ?? 0,
+    pending: stageState?.quality?.pending ?? counts?.pending ?? frames?.pending ?? frameConfig?.pending?.length ?? 0,
     anomalies,
     next,
-    report_path: stageId === "assets" ? "05_assets/asset-tasks.json" : stageState?.configuration_pending ? "00_producer/frame-config.json" : null,
+    report_path: stageState?.quality ? stateFile : stageId === "assets" ? "05_assets/asset-tasks.json" : stageState?.configuration_pending ? "00_producer/frame-config.json" : null,
   };
 }
 
@@ -558,10 +569,14 @@ async function execute(id) {
       if (problems.length) throw Object.assign(new Error(`付费视频前声音闸门未通过：\n${problems.join("\n")}`), { code: 2 });
     }
     if (id === "render") {
+      const batch = qualityGateProblems(project);
+      if (batch.length) throw Object.assign(new Error(batch.join("\n")), { code: 2 });
       const problems = [...voiceAcceptanceProblems(project), ...audioSourceProblems(project)];
       if (problems.length) throw Object.assign(new Error(`渲染前声音闸门未通过：\n${problems.join("\n")}`), { code: 2 });
     }
-    await assertCanvasContract(id);
+    const reviewOnly = id === "videos" && batchEnabled(project) && !stageProblems(project, id).length;
+    if (id === "videos" && !reviewOnly && (args.deliver || resumeReview || ["videos:review", "videos:media"].includes(activeJob?.phase))) throw Object.assign(new Error("视频输入变化，恢复审核不能提交生成，请先核对 videos"), { code: 2 });
+    if (!reviewOnly) await assertCanvasContract(id);
     if (["intake", "spec", "channels", "style", "script", "storyboard"].includes(id)) {
       jobPhase(`${id}:check`);
       const problems = stageProblems(project, id);
@@ -795,7 +810,7 @@ async function execute(id) {
     }
     if (id === "videos") {
       if (config.channels?.route === "A") {
-        if (uiGenerationMode) {
+        if (!reviewOnly && uiGenerationMode) {
           const existingPlan = readUiPlan(project);
           if (existingPlan?.stage === "videos") {
             const refreshed = await refreshOrReconfigureUiPlan("videos");
@@ -826,7 +841,7 @@ async function execute(id) {
             }
           }
         }
-        if (!uiGenerationMode) {
+        if (!reviewOnly && !uiGenerationMode) {
           if (!args["allow-paid"]) throw Object.assign(new Error("视频生成须单独授权：重跑本阶段并传 --allow-paid --budget-note。"), { code: 2 });
           jobPhase("videos:tasks");
           await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
@@ -839,6 +854,16 @@ async function execute(id) {
         throw Object.assign(new Error(`未知视频制作路线：${config.channels?.route || "未设置"}`), { code: 2 });
       }
       const problems = stageProblems(project, id);
+      if (!problems.length && config.channels?.route === "A") {
+        jobPhase("videos:media");
+        const result = await runScreening(project, { progress: (phase, data) => jobPhase(`videos:${phase}`, data) });
+        const quality = { total: result.total, pending: result.episodes.reduce((n, ep) => n + ep.pending.length, 0),
+          rejected: result.episodes.reduce((n, ep) => n + ep.rejected.length, 0), reused: result.reused };
+        const blockers = result.errors.length ? result.errors : qualityGateProblems(project);
+        const status = result.errors.length ? "failed" : blockers.length ? "awaiting_approval" : "passed";
+        workflow.finish(id, status, { quality, evidence: stateFile, reason: blockers.join("\n"), ...(result.errors.length ? { error: blockers.join("\n") } : {}) });
+        return;
+      }
       const evidence = config.channels?.route === "C" ? "06_video/clips/（逐镜实拍素材）" : "06_video/video-tasks.json";
       workflow.finish(id, problems.length ? "failed" : "passed", { evidence, ...(problems.length ? { error: problems.join("\n") } : {}) });
       return;

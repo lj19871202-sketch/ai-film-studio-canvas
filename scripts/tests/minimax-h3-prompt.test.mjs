@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { resolveShotAudioReferences } from "../lib/audio-reference.mjs";
 import {
   adaptShotPrompt,
@@ -283,7 +284,7 @@ const first = { character: "林深", speaker_id: "C01", line_id: "L1", text: "�
 const second = { character: "陈雨", speaker_id: "C02", line_id: "L2", text: "是我。", source_type: "phone" };
 const third = { character: "林深", speaker_id: "C01", line_id: "L3", text: "等我。" };
 const scriptLines = new Map([first, second, third].map((line) => [line.line_id, line]));
-const audio = resolveShotAudioReferences(process.cwd(), { audio_reference: [
+const audio = resolveShotAudioReferences(fileURLToPath(new URL("../../", import.meta.url)), { audio_reference: [
   { file: "SKILL.md", line_id: "L1", use: "lipsync" },
   { file: "README.md", speaker_id: "C02", use: "timbre" },
 ] });

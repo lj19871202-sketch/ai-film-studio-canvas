@@ -27,7 +27,7 @@ if (args.help) {
 
 状态：pending / pass / fail / skip / no-checklist
 缺 must_hit 的镜头记为 no-checklist，不阻断；--strict 只拦 pending 与 fail。
-pass 绑定当前首帧或片段，换素材后自动回到 pending。`);
+路线 A 只绑定当前首帧，视频由 videos 统一复审。换素材后自动回到 pending。`);
   process.exit(0);
 }
 if (!args.project || args.project === true) {
@@ -36,6 +36,8 @@ if (!args.project || args.project === true) {
 }
 
 const project = path.resolve(String(args.project));
+const configFile = path.join(project, "00_producer/project.json");
+const frameOnly = fs.existsSync(configFile) && JSON.parse(fs.readFileSync(configFile, "utf8").replace(/^\uFEFF/, ""))?.channels?.route === "A";
 const boardFile = path.resolve(project, args.board || "04_storyboard/storyboard.json");
 if (!fs.existsSync(boardFile)) {
   console.error(`找不到分镜文件：${boardFile}`);
@@ -87,9 +89,9 @@ const rows = shots.map((shot, index) => {
   // 文件还在不代表当前提示词/参考版本已生成成功。--force-frames 未付费
   // 或生成失败时会保留旧图作历史证据，此时 frame-tasks 才是就绪依据。
   const frameReady = Boolean(frame) && (frameTask ? frameTask.frame_ready === true : false);
-  const visualReady = Boolean(clip) || frameReady;
+  const visualReady = (!frameOnly && Boolean(clip)) || frameReady;
   const old = previousById.get(shotId);
-  const visual = reviewedVisualOf(project, shotId);
+  const visual = reviewedVisualOf(project, shotId, frameOnly);
   let status = old?.status || "pending";
   // 清单改过就必须重新验收，不能沿用上一次的 pass。
   if (old && JSON.stringify(old.must_hit || []) !== JSON.stringify(items)) {

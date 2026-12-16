@@ -146,6 +146,7 @@ export function buildRepairQueue(reports = []) {
       seen.add(key);
       items.push({
         repair_id: crypto.randomUUID(),
+        report_id: report.report_id,
         shot_id: report.shot_id,
         issue_ids: [issue.issue_id],
         issue_type: issue.type,

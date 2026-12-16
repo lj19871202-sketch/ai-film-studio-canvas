@@ -20,6 +20,7 @@ import { activeJobConflict, isProcessAlive, listJobs } from "./job.mjs";
 import { generationProblems } from "./generation-journal.mjs";
 import { voiceAcceptanceProblems } from "./audio-readiness.mjs";
 import { audioSourceProblems } from "./audio-sources.mjs";
+import { qualityGateProblems } from "./quality-gate.mjs";
 import { audioQcProblems } from "./audio-qc.mjs";
 
 export const WORKFLOW_VERSION = 1;
@@ -444,7 +445,7 @@ export function stageProblems(project, id, { approval = false, approving = false
     })];
   }
   if (id === "render") {
-    return [...voiceAcceptanceProblems(project), ...audioSourceProblems(project), ...deliveryUnits(project).flatMap((unit) => {
+    return [...qualityGateProblems(project), ...voiceAcceptanceProblems(project), ...audioSourceProblems(project), ...deliveryUnits(project).flatMap((unit) => {
       const problems = [unit.timeline, unit.film, unit.qc].filter((relative) => !fs.existsSync(file(project, relative))).map((relative) => `${unit.id}：缺少本次渲染产物 ${relative}。`);
       const qc = readJson(file(project, unit.qc), {});
       if (!Array.isArray(qc.checks) || qc.checks.some((check) => check.ok !== true)) problems.push(`${unit.id}：技术 QC 未通过或没有逐项检查记录。`);
@@ -457,7 +458,7 @@ export function stageProblems(project, id, { approval = false, approving = false
   ]);
   if (id === "publish") {
     const audioProblems = audioSourceProblems(project);
-    return [...audioProblems, ...deliveryUnits(project).flatMap((unit) => {
+    return [...qualityGateProblems(project), ...audioProblems, ...deliveryUnits(project).flatMap((unit) => {
       const problems = [];
       if (!fs.existsSync(file(project, unit.kit))) {
         problems.push(`${unit.id}：缺少本阶段发布记录 ${unit.kit}。`);
@@ -557,6 +558,10 @@ export class WorkflowState {
       else if (["awaiting_approval", "awaiting_ui"].includes(status) && previous.observed_input_sha256 && previous.observed_input_sha256 !== fingerprint) { status = "stale"; reason = "执行完成后、人工确认或界面提交前输入或验收对象发生变化，须重跑本阶段。"; }
       else if (status === "passed" && (!previous.finished_at || (definition.manual && !previous.approval?.note))) { status = "stale"; reason = "缺少本阶段执行完成或独立人工通过留痕。"; }
       else if (["running", "failed", "awaiting_approval", "awaiting_ui", "stale"].includes(status)) reason = previous.error || previous.reason || "本阶段尚未通过。";
+      if (definition.id === "videos" && status === "passed" && configOf(this.project).channels?.route === "A") {
+        const problems = qualityGateProblems(this.project);
+        if (problems.length) { status = "stale"; reason = problems.join("\n"); }
+      }
       if (["stale", "failed", "running", "awaiting_approval", "awaiting_ui", "pending"].includes(status)) blockedBy = definition.id;
       stages[definition.id] = { ...definition, ...previous, status, reason, current_input_sha256: fingerprint };
     }

@@ -57,16 +57,15 @@ test("local review plan expands only dependency neighbors", () => {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test("post-generation acceptance and unfinished repair queue block publish", () => {
+test("统一入口忽略旧验收文件，尚未关闭的修复任务仍阻断发布", () => {
   const root = fixture();
   try {
     fs.mkdirSync(path.join(root, "07_delivery/reviews"), { recursive: true });
     fs.writeFileSync(path.join(root, "07_delivery/reviews/repair-queue.json"), JSON.stringify({ items: [{ repair_id: "RP-1", status: "approved" }] }));
     fs.writeFileSync(path.join(root, "07_delivery/reviews/post-generation-gate.json"), JSON.stringify({ shots: { S001: { shot_id: "S001", status: "pending_human" } } }));
     const problems = qualityGateProblems(root, "publish");
-    assert.equal(problems.length, 2);
+    assert.equal(problems.length, 1);
     assert.ok(problems.some((item) => item.includes("RP-1")));
-    assert.ok(problems.some((item) => item.includes("S001")));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -88,21 +87,7 @@ test("ordinary issue tracking does not require a repair-only post-generation led
     assert.equal(problems.some((item) => /台账缺失/.test(item)), false);
     const state = buildProjectQualityState(root);
     assert.equal(state.quality.quality_engine_active, true);
-    assert.equal(state.quality.post_generation_ledger_available, false);
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-test("accepted post-generation evidence becomes invalid when the video bytes change", () => {
-  const root = fixture();
-  try {
-    fs.mkdirSync(path.join(root, "07_delivery/reviews"), { recursive: true });
-    fs.writeFileSync(path.join(root, "07_delivery/film.mp4"), "video-v1");
-    fs.writeFileSync(path.join(root, "07_delivery/reviews/issue-ledger.json"), JSON.stringify({ schema_version: 1, issues: [] }));
-    fs.writeFileSync(path.join(root, "07_delivery/reviews/post-generation-gate.json"), JSON.stringify({ schema_version: 1, shots: {
-      S001: { shot_id: "S001", video: "07_delivery/film.mp4", video_sha256: "old-digest", status: "accepted" },
-    } }));
-    const problems = qualityGateProblems(root, "publish");
-    assert.ok(problems.some((item) => /内容发生变化/.test(item)));
+    assert.deepEqual(state.quality.episodes, []);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

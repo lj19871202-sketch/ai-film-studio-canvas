@@ -18,8 +18,8 @@ function hashFile(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-export function reviewedVisualOf(project, shotId) {
-  for (const ext of ["mp4", "mov", "webm", "mkv"]) {
+export function reviewedVisualOf(project, shotId, frameOnly = false) {
+  for (const ext of frameOnly ? [] : ["mp4", "mov", "webm", "mkv"]) {
     const relative = `06_video/clips/${shotId}.${ext}`;
     const file = path.resolve(project, relative);
     if (fs.existsSync(file)) return { file: relative, sha256: hashFile(file) };
@@ -29,6 +29,7 @@ export function reviewedVisualOf(project, shotId) {
 }
 
 export function mustHitProblems(project, shots) {
+  const frameOnly = readJson(path.join(project, "00_producer/project.json"))?.channels?.route === "A";
   const report = readJson(path.join(project, "04_storyboard/must-hit.json"));
   const problems = [];
   const rows = new Map((report?.shots || []).map((row) => [String(row.shot_id), row]));
@@ -45,7 +46,7 @@ export function mustHitProblems(project, shots) {
       problems.push(`${id}：MUST-HIT 已改过，旧验收失效；重新运行 audit_must_hit.mjs。`);
       continue;
     }
-    const current = reviewedVisualOf(project, id);
+    const current = reviewedVisualOf(project, id, frameOnly);
     if (!current.file || row.visual_file !== current.file || row.visual_sha256 !== current.sha256) {
       problems.push(`${id}：首帧或片段在 MUST-HIT 验收后发生变化，必须重新验收。`);
       continue;

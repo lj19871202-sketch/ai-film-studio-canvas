@@ -67,7 +67,7 @@ test("只有经过证据确认的修复才能关闭问题，回归会重新打�
   recordRepairOutcome(ledger, { issueId: tracked.issue_id, repairId: "RP-1", actor: "operator", outcome: "applied" });
   assert.equal(tracked.status, "open");
   assert.throws(() => recordRepairOutcome(ledger, { issueId: tracked.issue_id, repairId: "RP-1", actor: "operator", outcome: "verified_resolved", takeId: "take-2", note: "复审确认问题消失" }), /必须提供完整的生成后复审报告/);
-  const verification = { report: { review_id: "POST-2", post_generation: { shot_id: "S001", video: "takes/take-2.mp4", video_sha256: "a".repeat(64) }, human_acceptance: { status: "accepted", accepted_by: "reviewer", accepted_at: new Date().toISOString() }, issues: [] }, reportSha256: "b".repeat(64), videoSha256: "a".repeat(64) };
+  const verification = { report: { report_id: "R-2", shot_id: "S001", video_sha256: "a".repeat(64), issues: [] }, decision: { result: "pass", by: "reviewer", at: new Date().toISOString() }, reportSha256: "b".repeat(64), videoSha256: "a".repeat(64) };
   recordRepairOutcome(ledger, { issueId: tracked.issue_id, repairId: "RP-1", actor: "operator", outcome: "verified_resolved", takeId: "take-2", note: "复审确认问题消失", evidence: [{ file: "take-2.mp4", sha256: "abc" }], verification });
   assert.equal(tracked.status, "resolved");
   recordRepairOutcome(ledger, { issueId: tracked.issue_id, repairId: "RP-2", actor: "operator", outcome: "regression" });

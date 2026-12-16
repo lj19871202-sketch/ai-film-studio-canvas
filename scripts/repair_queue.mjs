@@ -2,6 +2,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
+import { checkReport, loadIndex } from "./lib/batch-acceptance.mjs";
+import { planReview } from "./lib/quality-media.mjs";
 import {
   buildRepairQueue,
   repairQueueProblems,
@@ -13,8 +15,7 @@ if (args.help || !args.project || args.project === true) {
 
 把结构化审核报告变成“最小修复方案队列”。批准只批准方案，不授权生成。
 
-  --build               从 07_delivery/reviews/reports/*.json 重建队列
-  --report <路径>       指定审核报告（可重复用逗号分隔）
+  --build [--episode E01]  仅从统一验收索引的当前有效报告重建队列
   --list                查看队列
   --show <repair_id>    查看单个问题的证据、根因、原方案与审批状态
   --approve <repair_id> 人工批准方案，必须同时给 --by
@@ -32,7 +33,6 @@ if (args.help || !args.project || args.project === true) {
 
 const project = path.resolve(String(args.project));
 const file = path.join(project, "07_delivery/reviews/repair-queue.json");
-const reportsDir = path.join(project, "07_delivery/reviews/reports");
 
 function readJson(target, fallback = null) {
   try {
@@ -50,33 +50,28 @@ function writeJson(target, value) {
 }
 
 function loadReports() {
-  const explicit = args.report
-    ? String(args.report).split(",").map((item) => item.trim()).filter(Boolean)
-    : [];
-  const files = explicit.length
-    ? explicit.map((item) => path.resolve(project, item))
-    : fs.existsSync(reportsDir)
-      ? fs.readdirSync(reportsDir).filter((name) => name.endsWith(".json")).map((name) => path.join(reportsDir, name))
-      : [];
-  return files.map((target) => readJson(target)).filter(Boolean);
+  if (args.report) throw new Error("不再接受外部报告，请先执行统一审核");
+  const state = loadIndex(project);
+  if (!state) return [];
+  return planReview(project, args.episode ? new Set([args.episode]) : null).rows.map(input => {
+    const ep = state.episodes[input.episode];
+    const row = ep?.rows.find(r => r.shot_id === input.shot_id);
+    if (!row || ep.screening_pending) throw new Error(`${input.episode} 尚未完成初筛`);
+    return checkReport(project, input, row);
+  });
 }
 
 function mergeExisting(next, previous) {
-  const byKey = new Map(
-    (previous?.items || []).map((item) => [`${item.shot_id}|${item.issue_type}|${item.root_cause}`, item]),
-  );
+  const key = item => JSON.stringify([item.shot_id, item.issue_type, item.root_cause]);
+  const byKey = new Map((previous?.items || []).map(item => [key(item), item]));
   for (const item of next.items) {
-    const old = byKey.get(`${item.shot_id}|${item.issue_type}|${item.root_cause}`);
-    if (!old || !["approved", "rejected"].includes(old.status)) continue;
-    item.status = old.status;
-    item.plan_version = old.plan_version;
-    item.action = old.action;
-    item.plan_history = old.plan_history;
-    item.approved_by = old.approved_by;
-    item.approved_at = old.approved_at;
-    item.rejected_by = old.rejected_by;
-    item.rejected_at = old.rejected_at;
-    item.reject_reason = old.reject_reason;
+    const old = byKey.get(key(item));
+    byKey.delete(key(item));
+    // 同一问题新报告须重新审批，同一报告重建则保留原修复 ID 和审批。
+    if (old && old.report_id === item.report_id) Object.assign(item, old);
+  }
+  for (const old of byKey.values()) {
+    if (!["completed", "cancelled", "rejected"].includes(old.status)) next.items.push(old);
   }
   return next;
 }
@@ -84,9 +79,11 @@ function mergeExisting(next, previous) {
 let queue = readJson(file, { version: 1, generated_at: null, items: [] });
 
 if (args.build) {
-  const reports = loadReports();
+  let reports;
+  try { reports = loadReports(); }
+  catch (error) { console.error(`修复队列未更新：${error.message}`); process.exit(2); }
   if (!reports.length) {
-    console.error("没有可用的审核报告；先运行 post_generation_review.mjs 或写入 07_delivery/reviews/reports/。");
+    console.error("没有可用的审核报告，请先完成 videos 统一审核。");
     process.exit(2);
   }
   queue = mergeExisting(buildRepairQueue(reports), queue);

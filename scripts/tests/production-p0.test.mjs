@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 import { channelContractOf, storyboardDigestOf } from "../lib/channel-gate.mjs";
 import { CONTENT_REVIEW_ITEMS, contentAcceptanceFileOf, contentAcceptanceProblems, masterContentAcceptanceProblems } from "../lib/content-acceptance.mjs";
 import { findFfmpeg } from "../lib/ffmpeg.mjs";
+import { runScreening } from "../lib/quality-runner.mjs";
+import { recordHuman } from "../lib/batch-acceptance.mjs";
+import { mockReview, humanInput } from "./quality-fixture.mjs";
 import { AUDIO_REVIEW_ITEMS } from "../lib/audio-qc.mjs";
 import { searchStyles } from "../lib/style-library.mjs";
 import { confirmStyle } from "../lib/style-gate.mjs";
@@ -29,6 +32,7 @@ function makeProject(route = "A") {
   confirmStyle(root, searchStyles("", 1)[0]);
   const config = {
     brief_status: "confirmed",
+    aspect: "16:9", resolution: "720P", width: 1280, height: 720,
     channel_status: "confirmed",
     channels: {
       route,
@@ -87,11 +91,18 @@ function makeClip(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const result = spawnSync(findFfmpeg(), [
     "-y", "-hide_banner", "-loglevel", "error",
-    "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30",
+    "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24",
     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
     "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", file,
   ], { encoding: "utf8", windowsHide: true });
   assert.equal(result.status, 0, result.stderr);
+}
+
+async function approveClips(root, ids) {
+  write(root, "06_video/video-tasks.json", { tasks: ids.map(shot_id => ({ shot_id, status: "success", prompt: "测试片段" })) });
+  const result = await runScreening(root, { review: mockReview });
+  assert.deepEqual(result.errors, []);
+  for (const ep of result.episodes) assert.ok(recordHuman(root, humanInput(ep)).ready);
 }
 
 try {
@@ -114,7 +125,11 @@ try {
     shots: [{ shot_id: "S001", source: "06_video/clips/S001.mp4", duration: 2 }],
   });
   const rendered = run("render_film.mjs", routeA, ["--dry-run"]);
-  assert.equal(rendered.status, 0, rendered.stderr);
+  assert.equal(rendered.status, 2, rendered.stderr);
+  assert.match(rendered.stderr, /缺少统一视频验收/);
+  makeClip(path.join(routeA, "06_video/clips/S001.mp4"));
+  await approveClips(routeA, ["S001"]);
+  assert.equal(run("render_film.mjs", routeA, ["--dry-run"]).status, 0);
   const brokenSeal = JSON.parse(fs.readFileSync(path.join(routeA, "04_storyboard/storyboard.json"), "utf8"));
   delete brokenSeal.channel_contract;
   write(routeA, "04_storyboard/storyboard.json", brokenSeal);
@@ -136,6 +151,7 @@ try {
   const acceptance = makeProject();
   makeClip(path.join(acceptance, "06_video/clips/S001.mp4"));
   write(acceptance, "05_assets/frames/S001.png", "test-frame-v1");
+  await approveClips(acceptance, ["S001"]);
   write(acceptance, "06_edit/timeline.json", {
     width: 320,
     height: 240,
@@ -219,6 +235,7 @@ try {
   write(seriesAuto, "04_storyboard/.canvas-sync.json", seriesSync);
   makeClip(path.join(seriesAuto, "06_video/clips/S001.mp4"));
   makeClip(path.join(seriesAuto, "06_video/clips/S002.mp4"));
+  await approveClips(seriesAuto, ["S001", "S002"]);
   const seriesAutoResult = run("auto_film.mjs", seriesAuto, ["--no-derivatives", "--allow-silent"]);
   assert.equal(seriesAutoResult.status, 0, `${seriesAutoResult.stdout}\n${seriesAutoResult.stderr}`);
   assert.match(seriesAutoResult.stdout, /内容验收未完成/);

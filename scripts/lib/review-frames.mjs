@@ -4,8 +4,7 @@ import path from "node:path";
 import { ensureDir, probeDuration, run } from "./ffmpeg.mjs";
 
 /**
- * 为审核上下文抽取起/中/落三帧。
- * 只写 07_delivery/reviews/contexts/<shot>/frames/，不覆盖成片或正式首帧。
+ * 按实际可用片段的起点和时长抽取证据，保留原片时间码。
  */
 
 export function reviewFrameDir(project, shotId) {
@@ -23,24 +22,25 @@ export function extractReviewFrames({
   ffmpeg,
   ffprobe,
   percents = [10, 50, 90],
+  duration = 0,
+  offset = 0,
+  outDir = reviewFrameDir(project, shotId),
 }) {
   if (!video || !fs.existsSync(video)) {
     return { frames: [], error: "视频不存在，未抽帧" };
   }
-  let duration = 0;
   try {
-    duration = probeDuration(video, ffprobe);
+    duration ||= probeDuration(video, ffprobe);
   } catch (error) {
     return { frames: [], error: `读取视频时长失败：${error.message}` };
   }
   if (!Number.isFinite(duration) || duration <= 0) {
     return { frames: [], error: "视频时长无效，未抽帧" };
   }
-  const outDir = reviewFrameDir(project, shotId);
   ensureDir(outDir);
   const frames = [];
   for (const percent of percents) {
-    const at = Number(((duration * percent) / 100).toFixed(3));
+    const at = Number((offset + (duration * percent) / 100).toFixed(3));
     const target = path.join(outDir, `frame-${String(percent).padStart(2, "0")}.jpg`);
     fs.rmSync(target, { force: true });
     run(
