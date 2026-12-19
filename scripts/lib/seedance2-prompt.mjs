@@ -547,9 +547,11 @@ function buildSeedance2Fl2vaZhPrompt({
     "首尾帧对齐：",
     ...uniqueLines(alignment),
     "",
+    "素材锚定：",
     ...(uniqueLines(anchors).length
-      ? ["素材锚定：", ...uniqueLines(anchors), ""]
-      : []),
+      ? uniqueLines(anchors)
+      : ["无额外上传素材，按分镜事实生成。"]),
+    "",
     ...(styleLocked ? ["风格锁定：", style.positive, ""] : []),
     "场景锚定：",
     sceneAnchor,

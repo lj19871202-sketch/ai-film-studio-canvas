@@ -176,6 +176,8 @@
 
 `text` 只放实际朗读内容；`performance` 是导演指令，不进入 TTS 正文。多音字、数字、专名在 `pronunciation` 字段标注。`voice` 是 Windows SAPI 音色名；接云端音频 API 时用 `voice_id`（或用 `--voice-map` 按角色映射），不要把 SAPI 名称直接当 API 音色 ID。
 
+每句含正文的台词必须有唯一 `line_id`。分镜以 `dialogue_ids`（单句可用兼容字段 `line_id`）绑定台词；每句必须且只能绑定一个镜头，引用不存在的 ID、跨镜重复、集数不一致都会在分镜审计中硬阻断。`script.json` 的 `shot_id` 仅作提示，不替代分镜绑定。
+
 系列项目按集分文件：
 
 ```

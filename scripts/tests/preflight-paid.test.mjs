@@ -107,7 +107,11 @@ function makeProject({ shots, channels = {}, textStrategy = "post" }) {
   );
   for (const [rel, data] of [
     ["01_story/structure-check.json", { passed: true, errors: [] }],
-    ["04_storyboard/shot-prompt-plan.json", { storyboard_digest: storyboardDigestOf({ shots }), script_digest: scriptDigestOf({ lines: [] }) }],
+    ["04_storyboard/shot-prompt-plan.json", {
+      storyboard_digest: storyboardDigestOf({ shots }),
+      script_digest: scriptDigestOf({ lines: [] }),
+      dialogue_coverage: { passed: true, errors: [], script_digest: scriptDigestOf({ lines: [] }), storyboard_digest: storyboardDigestOf({ shots }) },
+    }],
     ["04_storyboard/continuity-plan.json", { total_shots: shots.length, storyboard_digest: storyboardDigestOf({ shots }), errors: [] }],
   ]) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });

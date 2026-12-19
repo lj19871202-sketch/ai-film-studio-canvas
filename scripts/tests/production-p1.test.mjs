@@ -44,7 +44,10 @@ function makeProject() {
   write(root, "04_storyboard/storyboard.json", board);
   write(root, "01_story/structure-check.json", { passed: true, errors: [] });
   write(root, "02_script/script.json", { lines: [] });
-  write(root, "04_storyboard/shot-prompt-plan.json", { storyboard_digest: storyboardDigestOf(board), script_digest: scriptDigestOf({ lines: [] }) });
+  write(root, "04_storyboard/shot-prompt-plan.json", {
+    storyboard_digest: storyboardDigestOf(board), script_digest: scriptDigestOf({ lines: [] }),
+    dialogue_coverage: { passed: true, errors: [], script_digest: scriptDigestOf({ lines: [] }), storyboard_digest: storyboardDigestOf(board) },
+  });
   write(root, "04_storyboard/continuity-plan.json", { total_shots: board.shots.length, storyboard_digest: storyboardDigestOf(board), errors: [] });
   write(root, "toonflow/assets/BOARD-ALL/content.md", "# BOARD · ALL\n");
   write(root, "04_storyboard/.canvas-sync.json", {

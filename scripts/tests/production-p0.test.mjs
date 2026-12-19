@@ -54,7 +54,10 @@ function makeProject(route = "A") {
     storyboard_digest: storyboardDigestOf(board),
   };
   write(root, "04_storyboard/storyboard.json", board);
-  write(root, "04_storyboard/shot-prompt-plan.json", { errors: [], storyboard_digest: storyboardDigestOf(board), script_digest: scriptDigestOf({ lines: [] }) });
+  write(root, "04_storyboard/shot-prompt-plan.json", {
+    errors: [], storyboard_digest: storyboardDigestOf(board), script_digest: scriptDigestOf({ lines: [] }),
+    dialogue_coverage: { passed: true, errors: [], script_digest: scriptDigestOf({ lines: [] }), storyboard_digest: storyboardDigestOf(board) },
+  });
   write(root, "04_storyboard/continuity-plan.json", {
     total_shots: board.shots.length,
     storyboard_digest: storyboardDigestOf(board),
@@ -216,6 +219,7 @@ try {
     summary: { shots_with_hard_issues: 0 },
     storyboard_digest: storyboardDigestOf(seriesBoard),
     script_digest: scriptDigestOf({ lines: [] }),
+    dialogue_coverage: { passed: true, errors: [], script_digest: scriptDigestOf({ lines: [] }), storyboard_digest: storyboardDigestOf(seriesBoard) },
   });
   write(seriesAuto, "04_storyboard/continuity-plan.json", {
     total_shots: 2,

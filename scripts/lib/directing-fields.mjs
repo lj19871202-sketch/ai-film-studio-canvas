@@ -22,6 +22,8 @@ export const DIRECTING_LIMITS = {
   framing: 40,
   lighting: 40,
   performance: 60,
+  non_speaker_mouth_state: 60,
+  listener_reaction: 60,
   sound: 40,
 };
 
@@ -53,10 +55,10 @@ export function validateDirecting(shot = {}) {
   const errors = [];
   const warnings = [];
   const id = shot.shot_id || "(未命名镜头)";
-  const raw = shot.directing;
-  if (raw === undefined || raw === null) {
+  const rawValue = shot.directing;
+  const raw = rawValue ?? {};
+  if (rawValue === undefined || rawValue === null) {
     warnings.push(`${id}：没有 directing，导演层只有全片规则兜底`);
-    return { errors, warnings };
   }
   if (typeof raw !== "object" || Array.isArray(raw)) {
     errors.push(`${id}：directing 必须是对象，不能是字符串或数组`);
@@ -84,11 +86,15 @@ export function validateDirecting(shot = {}) {
   }
   const hasDialogue =
     (Array.isArray(shot.dialogue_ids) && shot.dialogue_ids.length > 0) ||
-    Boolean(text(shot.line_id));
+    (Array.isArray(shot.dialogue_id) && shot.dialogue_id.length > 0) ||
+    Boolean(text(shot.line_id || shot.dialogue_id));
   if (hasDialogue && !text(raw.performance)) {
-    warnings.push(
+    errors.push(
       `${id}：有台词但没有 directing.performance；补眼神落点、手部动作或停顿，否则只剩念词`,
     );
+  }
+  if (hasDialogue && Array.isArray(shot.characters) && shot.characters.length > 1 && !text(raw.non_speaker_mouth_state)) {
+    errors.push(`${id}：多人镜头有台词但缺少 directing.non_speaker_mouth_state；明确非说话者闭嘴或只作无声反应。`);
   }
   if (role === "establish" && Number(shot.duration) < 2) {
     warnings.push(
@@ -114,6 +120,8 @@ export function directingPromptLines(directing) {
     d.framing ? `构图：${d.framing}` : "",
     d.lighting ? `光线：${d.lighting}` : "",
     d.performance ? `表演：${d.performance}` : "",
+    d.non_speaker_mouth_state ? `非说话者口型：${d.non_speaker_mouth_state}` : "",
+    d.listener_reaction ? `听者反应：${d.listener_reaction}` : "",
     d.sound ? `声音：${d.sound}` : "",
   ].filter(Boolean);
 }
@@ -127,6 +135,8 @@ export function directingFrameLines(directing) {
     d.framing ? `构图：${d.framing}` : "",
     d.lighting ? `光线：${d.lighting}` : "",
     d.performance ? `表演：${d.performance}` : "",
+    d.non_speaker_mouth_state ? `非说话者口型：${d.non_speaker_mouth_state}` : "",
+    d.listener_reaction ? `听者反应：${d.listener_reaction}` : "",
   ].filter(Boolean);
 }
 

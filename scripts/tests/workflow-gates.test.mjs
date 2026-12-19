@@ -35,6 +35,12 @@ function makeProject() {
   return { root, config };
 }
 
+function coverageFor(board, script = { lines: [] }) {
+  const scriptDigest = scriptDigestOf(script);
+  const storyboardDigest = storyboardDigestOf(board);
+  return { passed: true, errors: [], script_digest: scriptDigest, storyboard_digest: storyboardDigest };
+}
+
 function adaptationPlan(source) {
   return {
     source: { path: source, digest: adaptationSourceDigest(source), files: [{ path: source }] },
@@ -96,14 +102,39 @@ try {
   write(valid.root, "04_storyboard/shot-prompt-plan.json", {
     storyboard_digest: storyboardDigestOf(validBoard),
     script_digest: scriptDigestOf({ lines: [] }),
+    dialogue_coverage: coverageFor(validBoard),
   });
   assert.deepEqual(creationGateProblems(valid.root, valid.config).problems, []);
   write(valid.root, "04_storyboard/shot-prompt-plan.json", {
+    storyboard_digest: storyboardDigestOf(validBoard),
     script_digest: scriptDigestOf({ lines: [] }),
+  });
+  assert.match(creationGateProblems(valid.root, valid.config).problems.join("\n"), /缺少 dialogue_coverage/);
+  write(valid.root, "04_storyboard/shot-prompt-plan.json", {
+    storyboard_digest: storyboardDigestOf(validBoard),
+    script_digest: scriptDigestOf({ lines: [] }),
+    dialogue_coverage: { ...coverageFor(validBoard), passed: false, errors: ["覆盖失败"] },
+  });
+  assert.match(creationGateProblems(valid.root, valid.config).problems.join("\n"), /台词覆盖未通过/);
+  write(valid.root, "04_storyboard/shot-prompt-plan.json", {
+    storyboard_digest: storyboardDigestOf(validBoard),
+    script_digest: scriptDigestOf({ lines: [] }),
+    dialogue_coverage: { ...coverageFor(validBoard), storyboard_digest: "stale" },
+  });
+  assert.match(creationGateProblems(valid.root, valid.config).problems.join("\n"), /覆盖报告摘要与当前分镜复审摘要不一致/);
+  write(valid.root, "04_storyboard/shot-prompt-plan.json", {
+    storyboard_digest: storyboardDigestOf(validBoard),
+    script_digest: scriptDigestOf({ lines: [] }),
+    dialogue_coverage: coverageFor(validBoard),
+  });
+  write(valid.root, "04_storyboard/shot-prompt-plan.json", {
+    script_digest: scriptDigestOf({ lines: [] }),
+    dialogue_coverage: coverageFor(validBoard),
   });
   assert.match(creationGateProblems(valid.root, valid.config).problems.join("\n"), /分镜在复审后发生变化/);
   write(valid.root, "04_storyboard/shot-prompt-plan.json", {
     storyboard_digest: storyboardDigestOf(validBoard),
+    dialogue_coverage: coverageFor(validBoard),
   });
   assert.match(creationGateProblems(valid.root, valid.config).problems.join("\n"), /缺少剧本摘要/);
 

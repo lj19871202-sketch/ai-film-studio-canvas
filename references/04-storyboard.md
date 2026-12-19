@@ -96,7 +96,7 @@ node $s/sync_canvas.mjs --project $project --pull
 | mid_state | 否 | 动作过半时应达到的状态；≥8 秒镜头建议写 |
 | action_beats | 否 | 本镜动作节拍数；不写时由 `plan_shot_prompts.mjs` 从 `action` 文本估算 |
 | camera_move | 是 | 固定/推/拉/摇/移/跟 |
-| directing | 建议 | 导演字段：`shot_role` / `focus` / `framing` / `lighting` / `performance` / `sound`，见「导演字段」 |
+| directing | 有对白镜头必填关键项 | 导演字段：`shot_role` / `focus` / `framing` / `lighting` / `performance` / `non_speaker_mouth_state` / `listener_reaction` / `sound`，见「导演字段」 |
 | references | 建议 | 单镜参考绑定：`[{id,kind,use}]`，顺序即上传顺序；写了就是完整白名单，见「单镜参考绑定」 |
 | must_hit | 建议 | 逐镜 MUST-HIT：观众必须看见的 1–3 个事实，生成后逐项验收 |
 | end_state | 是 | 结束姿态、位置、道具、视线 |
@@ -119,7 +119,7 @@ node $s/sync_canvas.mjs --project $project --pull
 
 ## 导演字段
 
-动作字段只回答“发生什么”，`shot.directing` 回答“怎么拍”。六个子字段全部可选，但写了就会原样进入 FL2VA 与 Ref2VA 的视频提示词；不写就只有全片规则兜底。
+动作字段只回答“发生什么”，`shot.directing` 回答“怎么拍”。一般字段可选，但有台词的镜头必须有 `performance`；多人镜头必须写清非说话者口型；长对白还必须给出听者反应或过肩/听者视角。字段会进入 FL2VA 与 Ref2VA 的视频提示词。
 
 | 子字段 | 上限 | 写什么 | 例子 |
 | --- | --- | --- | --- |
@@ -128,13 +128,17 @@ node $s/sync_canvas.mjs --project $project --pull
 | `framing` | 40 字 | 构图、留白、前景、轴线关系 | `三分构图，人物居右，左侧留牌桌纵深；前景酒杯虚化` |
 | `lighting` | 40 字 | 本镜相对全片光线的变化：方向、软硬、明暗比 | `窗侧冷光作主光，桌面暖灯补脸，明暗比 4:1` |
 | `performance` | 60 字 | 眼神落点、手部动作、呼吸与停顿 | `视线落在牌桌不抬眼；翻面前停半拍，指节发白` |
+| `non_speaker_mouth_state` | 60 字 | 多人镜头中非说话者的嘴部状态 | `陈重闭唇，只用眼神追随对方的手` |
+| `listener_reaction` | 60 字 | 长对白中可见的听者反应；也可在 `framing` 声明过肩/听者视角 | `对白后半段切在听者肩后，听者捏紧杯沿但不张嘴` |
 | `sound` | 40 字 | 环境声、动作声、静默点 | `压低的人声与牌桌摩擦；翻面瞬间抽掉环境声` |
 
 写法：
 
 - `focus` 一镜只写一个重心。“她的手和窗外的雨”等于没有重心。
 - `lighting` 只写和全片不同的部分；全片光线已在 `visual-bible.style.lighting`，不要每镜重抄。
-- 有台词的镜头必须写 `performance`，否则模型只会让角色张嘴。
+- 有台词的镜头缺 `performance` 会硬阻断；它必须描述可见表演而不只是情绪词。
+- 多人镜头缺 `non_speaker_mouth_state` 会硬阻断，避免非说话者被模型擅自安排开口。
+- 多句或正文合计超过 45 字的长对白，必须写 `listener_reaction`，或在 `framing` 明确过肩/听者视角。
 - 特写/大特写必须写 `focus`，否则模型会自己挑一个细节放大。
 - `shot_role` 用来人工检查组内节奏：一段里不能只有 `establish`，也不能连续三镜 `payoff`。
 - `sound` 不要求视频模型出声也有用：它决定后期配音与音效的落点。
@@ -384,7 +388,7 @@ S004 ref2va action-gap new-composition + link.gap
 | `reference_video_max_seconds` | Ref2VA 尾段参考的截取秒数，与 `toonflow_bridge.mjs --ref2va-tail-seconds` 同源，默认 3 秒；仅当模型声明 `videoReference` 时有值，仅参考图模型为 `null`，不截尾段 |
 | `strong_first_frame` | FL2VA 的首帧槽位（`endFrameOptional` / `singleImage` / `startEndRequired`）；为 `null` 表示该模型不能钉强首帧，不能排尾帧接力 |
 
-写完分镜先跑 `plan_shot_prompts.mjs`：它只读分镜，逐镜核对时长、节拍数、衔接方式与路线是否匹配，输出 `04_storyboard/shot-prompt-plan.json` 与 `.md`。硬冲突退出码 2；建议项不阻断。确认后再跑 `plan_continuity.mjs`。
+写完分镜先跑 `plan_shot_prompts.mjs`：它只读分镜，逐镜核对时长、节拍数、衔接方式、导演字段与路线是否匹配，并核对每句台词恰好绑定一个镜头，输出 `04_storyboard/shot-prompt-plan.json` 与 `.md`。覆盖报告绑定当前剧本和分镜摘要；缺报告、未通过或摘要过期都不能进入后续创作闸门。硬冲突退出码 2；建议项不阻断。确认后再跑 `plan_continuity.mjs`。
 
 `refine_storyboard.mjs` 把可确定的修正输出为 `04_storyboard/storyboard-refinement.json`，不直接改原分镜。候选稿记录 `changes`（原值、新值、规则、原因）和 `unresolved`（仍需导演决策）；默认不写原分镜，也不代替人工创作审阅。确认后：
 

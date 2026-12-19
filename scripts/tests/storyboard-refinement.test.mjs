@@ -51,6 +51,7 @@ try {
     assert.deepEqual(refineStoryboard(board, audit).board.shots[1].link, link);
   }
   const audited = run("plan_shot_prompts.mjs");
+  assert.equal(read("04_storyboard/shot-prompt-plan.json").dialogue_coverage.passed, true, "实际分镜审计写出覆盖结果");
   const nextEpisode = { ...shots[0], shot_id: "S003", episode_id: 2 };
   const across = refineStoryboard({ shots: [shots[0], nextEpisode] }, { shots: [shots[0], nextEpisode] });
   assert.deepEqual(across.board.shots[1].link, nextEpisode.link);

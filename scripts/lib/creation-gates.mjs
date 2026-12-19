@@ -115,6 +115,17 @@ export function creationGateProblems(project, config = null) {
     if (review.storyboard_digest !== shotsDigest) {
       problems.push("分镜在复审后发生变化：重跑 plan_shot_prompts.mjs，不能沿用旧报告。");
     }
+    const coverage = review.dialogue_coverage;
+    if (!coverage || typeof coverage !== "object") {
+      problems.push("分镜复审报告缺少 dialogue_coverage：重跑 plan_shot_prompts.mjs 完成台词覆盖核验。");
+    } else if (coverage.passed !== true) {
+      problems.push(`台词覆盖未通过（${Array.isArray(coverage.errors) ? coverage.errors.length : 0} 条冲突）：先修正台词与分镜绑定，再重跑 plan_shot_prompts.mjs。`);
+    } else if (
+      coverage.script_digest !== review.script_digest ||
+      coverage.storyboard_digest !== review.storyboard_digest
+    ) {
+      problems.push("台词覆盖报告摘要与当前分镜复审摘要不一致：重跑 plan_shot_prompts.mjs。");
+    }
   }
 
   const inputMode = String(cfg.input_mode || "auto").trim().toLowerCase();

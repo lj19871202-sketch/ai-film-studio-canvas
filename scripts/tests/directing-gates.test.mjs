@@ -7,6 +7,7 @@ import {
   segmentsNeedingContract,
 } from "../lib/directing-gates.mjs";
 import { storyboardDigestOf } from "../lib/channel-gate.mjs";
+import { directingPromptLines, validateDirecting } from "../lib/directing-fields.mjs";
 
 function makeProject({ gates = true, segmentPlan = null, continuity = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "directing-gates-"));
@@ -55,6 +56,11 @@ function shotsOf({ segmentId = "SEG01", perShot = 8, count = 2, extra = {} } = {
     ...extra,
   }));
 }
+
+assert.match(validateDirecting({ dialogue_ids: ["L001"] }).errors.join("\n"), /directing.performance/);
+assert.match(validateDirecting({ dialogue_ids: ["L001"], characters: ["C01", "C02"], directing: { performance: "看向对方" } }).errors.join("\n"), /non_speaker_mouth_state/);
+assert.deepEqual(validateDirecting({ dialogue_ids: ["L001"], characters: ["C01", "C02"], directing: { performance: "看向对方", non_speaker_mouth_state: "另一人闭唇" } }).errors, []);
+assert.ok(directingPromptLines({ non_speaker_mouth_state: "闭唇", listener_reaction: "对方捏紧杯沿" }).some((line) => line.includes("听者反应")));
 
 // 1. 15 秒阈值：两镜各 8 秒需要合同，两镜各 6 秒不需要。
 assert.equal(segmentsNeedingContract(shotsOf({ perShot: 8, count: 2 })).length, 1);

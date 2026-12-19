@@ -116,7 +116,10 @@ function makeProject({ route = "B" } = {}) {
   for (const [rel, data] of [
     ["01_story/structure-check.json", { passed: true, errors: [] }],
     ["02_script/script.json", { lines: [] }],
-    ["04_storyboard/shot-prompt-plan.json", { errors: [], storyboard_digest: storyboardDigestOf(board), script_digest: scriptDigestOf({ lines: [] }) }],
+    ["04_storyboard/shot-prompt-plan.json", {
+      errors: [], storyboard_digest: storyboardDigestOf(board), script_digest: scriptDigestOf({ lines: [] }),
+      dialogue_coverage: { passed: true, errors: [], script_digest: scriptDigestOf({ lines: [] }), storyboard_digest: storyboardDigestOf(board) },
+    }],
     ["04_storyboard/continuity-plan.json", { total_shots: shots.length, storyboard_digest: storyboardDigestOf(board), channel_status: "confirmed", errors: [] }],
   ]) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });

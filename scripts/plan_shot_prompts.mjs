@@ -12,6 +12,7 @@ import { directingCoverage, validateDirecting } from "./lib/directing-fields.mjs
 import { normalizeMustHit, validateMustHit } from "./lib/shot-contract.mjs";
 import { findFrameFile } from "./lib/timeline.mjs";
 import { dialogueIdsOf, validateLipSync } from "./lib/lip-sync.mjs";
+import { dialogueCoverageOf } from "./lib/dialogue-coverage.mjs";
 import {
   channelConfirmed,
   channelContractOf,
@@ -95,6 +96,7 @@ if (!args.draft) {
 }
 const script = readJson(path.join(project, "02_script/script.json"), { lines: [] });
 const scriptDigest = scriptDigestOf(script);
+const dialogueCoverage = dialogueCoverageOf(script, readJson(boardFile, null));
 const scriptLines = new Map(
   ((Array.isArray(script) ? script : script.lines) || [])
     .filter((line) => line?.line_id)
@@ -142,6 +144,7 @@ const projectIssues = [
     record("output-spec-mismatch", message),
   ),
   ...promptSpec.blocking.map((item) => record("prompt-spec", item.message)),
+  ...dialogueCoverage.errors.map((message) => record("dialogue-coverage", message)),
 ];
 const outFile = path.resolve(
   project,
@@ -161,6 +164,11 @@ if (profileRoute === "C") {
     channel_contract_digest: channelContractOf(config, project).digest,
     storyboard_digest: storyboardDigestOf(board),
     script_digest: scriptDigest,
+    dialogue_coverage: {
+      ...dialogueCoverage,
+      script_digest: scriptDigest,
+      storyboard_digest: storyboardDigestOf(board),
+    },
     output_spec: outputSpec,
     platform_guidance: platformPrompt(config),
     project_issues: projectIssues,
@@ -408,6 +416,20 @@ const reportShots = shots.map((shot, index) => {
   for (const message of lipCheck.warnings) {
     suggestions.push(record("lip-sync-craft", message));
   }
+  const dialogueLength = spokenLines.reduce((total, line) => total + String(line.text || "").length, 0);
+  const longDialogue = spokenLines.length > 1 || dialogueLength > 45;
+  if (longDialogue) {
+    const directing = shot.directing || {};
+    const listenerFraming = /过肩|听者|反应镜头|OTS|over[- ]the[- ]shoulder|listener/i.test(
+      `${directing.framing || ""} ${directing.listener_reaction || ""}`,
+    );
+    if (!listenerFraming) {
+      issues.push(record(
+        "long-dialogue-reaction-missing",
+        `${shotId}：长对白缺少可见听者反应或过肩/听者视角声明；补 directing.listener_reaction 或在 framing 中明确视角。`,
+      ));
+    }
+  }
   if (
     projectHasMustHit &&
     (shot.must_hit === undefined || shot.must_hit === null)
@@ -653,6 +675,11 @@ const payload = {
   channel_contract_digest: channelContractOf(config, project).digest,
   storyboard_digest: storyboardDigestOf(board),
   script_digest: scriptDigest,
+  dialogue_coverage: {
+    ...dialogueCoverage,
+    script_digest: scriptDigest,
+    storyboard_digest: storyboardDigestOf(board),
+  },
   output_spec: outputSpec,
   platform_guidance: platformPrompt(config),
   project_issues: projectIssues,
@@ -688,6 +715,7 @@ const md = `# 分镜提示词审计
 - 配置提醒：${profileWarnings.length ? profileWarnings.join("；") : "无"}
 - 镜头：${payload.summary.shots} 个；有硬问题 ${payload.summary.shots_with_hard_issues} 个；建议 ${payload.summary.suggestions} 条
 - 导演字段：${payload.summary.shots_with_directing}/${payload.summary.shots} 个镜头写了 directing
+- 台词覆盖：${payload.dialogue_coverage.covered_lines}/${payload.dialogue_coverage.total_lines} 句；${payload.dialogue_coverage.passed ? "通过" : `未通过（${payload.dialogue_coverage.errors.length} 条冲突）`}
 - MUST-HIT：${payload.summary.shots_with_must_hit}/${payload.summary.shots} 个镜头写了逐镜验收清单
 - 节拍数为规划估算（每 5 秒 1 个、封顶 6），不是模型保证
 

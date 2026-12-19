@@ -21,8 +21,9 @@ import {
   readPromptSpecRegistry,
   resolvePromptSpec,
 } from "./model-prompt-specs.mjs";
+import { promptContractProblems } from "./prompt-contract.mjs";
 
-export const PROMPT_ADAPTER_VERSION = "model-aware-v2";
+export const PROMPT_ADAPTER_VERSION = "model-aware-v3";
 
 const specOf = (model) =>
   model?.spec || [model?.providerId, model?.modelId].filter(Boolean).join("/") || "unknown";
@@ -470,6 +471,20 @@ function finalizePrompt(prompt, profile, { submit = null } = {}) {
     : pair
       ? pair.en
       : prompt;
+  const contractLanguage = submit && submit !== "mixed"
+    ? submit
+    : pair
+      ? "en"
+      : profile?.language || "en";
+  const contractProblems = promptContractProblems(profile, judged, {
+    language: contractLanguage,
+  });
+  if (contractProblems.length) {
+    throw Object.assign(
+      new Error(`提示词不符合 ${profile.id} 的线路合同：\n${contractProblems.map((item) => `- ${item}`).join("\n")}`),
+      { code: 2 },
+    );
+  }
   const length = [...judged].length;
   if (Number.isInteger(profile?.max_chars) && profile.max_chars > 0 && length > profile.max_chars) {
     throw Object.assign(
