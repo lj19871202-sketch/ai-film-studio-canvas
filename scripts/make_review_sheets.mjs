@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { episodeScope } from "./lib/episode-scope.mjs";
+import { findFrameFile } from "./lib/timeline.mjs";
 import path from "node:path";
 import { findFfmpeg, parseArgs } from "./lib/ffmpeg.mjs";
 import {
@@ -77,7 +79,9 @@ const cellHeight = positiveInteger(args["cell-height"], 240, "cell-height");
 
 let items = [];
 if (args.input) {
-  const files = imageFilesUnder(path.resolve(project, String(args.input)));
+  const scope = episodeScope(project, args.episode);
+  const files = scope ? scope.shots.map(shot => findFrameFile(project, shot.shot_id)?.absolute).filter(Boolean)
+    : imageFilesUnder(path.resolve(project, String(args.input)));
   items = files.map((file) => ({
     file,
     label: path.basename(file),

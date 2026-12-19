@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { digest, readJson } from "./canvas-runtime.mjs";
+import { seriesScopes } from "./episode-scope.mjs";
 
 const file = (project, relative) => path.join(project, relative);
 const normalized = (value) => String(value || "").replaceAll("\\", "/");
@@ -9,11 +10,11 @@ function readObject(project, relative, fallback = {}) {
   return readJson(file(project, relative), fallback);
 }
 
-function dialogueLines(project) {
+function dialogueLines(project, scope) {
   const lines = new Set();
   const directFiles = [];
   const board = readObject(project, "04_storyboard/storyboard.json", { shots: [] });
-  for (const shot of (Array.isArray(board) ? board : board.shots) || []) {
+  for (const shot of scope?.shots || (Array.isArray(board) ? board : board.shots) || []) {
     if (shot.native_dialogue === true) continue;
     if (shot.voice_file) directFiles.push(String(shot.voice_file));
     const ids = shot.line_id
@@ -25,7 +26,10 @@ function dialogueLines(project) {
           : [];
     for (const id of ids) if (id) lines.add(String(id));
   }
-  for (const line of board.dialogue || []) if (line?.source) directFiles.push(String(line.source));
+  for (const line of board.dialogue || []) {
+    if (scope && line?.episode_id != null && Number(line.episode_id) !== Number(scope.id.slice(1))) continue;
+    if (line?.source) directFiles.push(String(line.source));
+  }
   return { lineIds: [...lines].sort(), directFiles };
 }
 
@@ -48,10 +52,10 @@ export function resolveVoiceFile(project, lineId, manifest = null) {
   return null;
 }
 
-export function audioReadiness(project) {
+export function audioReadiness(project, scope = null) {
   const scriptFile = file(project, "02_script/script.json");
   const scriptSha256 = fs.existsSync(scriptFile) ? digest(fs.readFileSync(scriptFile)) : null;
-  const { lineIds, directFiles } = dialogueLines(project);
+  const { lineIds, directFiles } = dialogueLines(project, scope);
   if (!lineIds.length && !directFiles.length) {
     return { needed: false, problems: [], fingerprint: digest({ scriptSha256, lines: [], files: [] }), files: [] };
   }
@@ -96,7 +100,7 @@ export function audioReadiness(project) {
   }
   const fingerprint = digest({
     scriptSha256,
-    storyboardSha256: fs.existsSync(file(project, "04_storyboard/storyboard.json"))
+    storyboardSha256: scope ? digest([scope.id, scope.shots]) : fs.existsSync(file(project, "04_storyboard/storyboard.json"))
       ? digest(fs.readFileSync(file(project, "04_storyboard/storyboard.json")))
       : null,
     files,
@@ -104,10 +108,16 @@ export function audioReadiness(project) {
   return { needed: true, problems, fingerprint, files };
 }
 
-export function voiceAcceptanceProblems(project) {
-  const readiness = audioReadiness(project);
+export function voiceAcceptanceProblems(project, scope = null) {
+  const readiness = audioReadiness(project, scope);
   if (!readiness.needed) return [];
-  const record = readObject(project, "05_audio/voice-acceptance.json", null);
+  const global = readObject(project, "05_audio/voice-acceptance.json", null);
+  const record = scope ? readObject(project, `05_audio/voice-acceptance/${scope.id}.json`, null) : global;
+  if (scope && global?.note && global.confirmed_at && global.subject_sha256 === audioReadiness(project).fingerprint) return readiness.problems;
+  if (!scope && !readiness.problems.length && global?.subject_sha256 !== readiness.fingerprint &&
+      readObject(project, "00_producer/canvas-workflow.json")?.episodes) {
+    return [...seriesScopes(project).values()].flatMap(unit => voiceAcceptanceProblems(project, unit).map(problem => `${unit.id}：${problem}`));
+  }
   const problems = [...readiness.problems];
   if (!record) return [...problems, "缺少配音整批试听确认；运行 voice_acceptance.mjs --approve --note \"<试听依据>\"。"];
   if (record.subject_sha256 !== readiness.fingerprint) problems.push("配音试听确认已过期：剧本、分镜或音频文件发生变化，需重新试听。");

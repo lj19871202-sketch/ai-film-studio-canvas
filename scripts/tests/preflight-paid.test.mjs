@@ -19,7 +19,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.resolve(here, "../preflight_paid.mjs");
 const roots = [];
 
-function makeProject({ shots, channels = {}, textStrategy = "post" }) {
+function makeProject({ shots, channels = {}, textStrategy = "post", episodes }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-film-preflight-"));
   roots.push(root);
   confirmStyle(root, searchStyles("", 1)[0]);
@@ -31,6 +31,7 @@ function makeProject({ shots, channels = {}, textStrategy = "post" }) {
     JSON.stringify(
       {
         channel_status: "confirmed",
+        episodes,
         brief_status: "confirmed",
         segment_link_mode: "ref2va",
         text_strategy: textStrategy,
@@ -117,13 +118,18 @@ function makeProject({ shots, channels = {}, textStrategy = "post" }) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), JSON.stringify(data));
   }
-  const content = path.join(root, "toonflow/assets/BOARD-ALL/content.md");
-  fs.mkdirSync(path.dirname(content), { recursive: true });
-  fs.writeFileSync(content, "# BOARD · ALL\n");
+  const keys = new Set(shots.map(item => item.episode_id ? `E${String(item.episode_id).padStart(2, "0")}` : "ALL"));
+  const nodes = [...keys].map(key => {
+    const relative = `assets/BOARD-${key}/content.md`;
+    const content = path.join(root, "toonflow", relative);
+    fs.mkdirSync(path.dirname(content), { recursive: true });
+    fs.writeFileSync(content, `# BOARD · ${key}\n`);
+    return { kind: "board", key, label: `BOARD · ${key}`, node_id: `BOARD-${key}`, content_path: relative, mtime_ms: fs.statSync(content).mtimeMs };
+  });
   fs.writeFileSync(path.join(root, "04_storyboard/.canvas-sync.json"), JSON.stringify({
     workspace: "toonflow",
     storyboard_shots_hash: hashShots({ shots }),
-    nodes: [{ kind: "board", key: "ALL", label: "BOARD · ALL", node_id: "BOARD-ALL", content_path: "assets/BOARD-ALL/content.md", mtime_ms: fs.statSync(content).mtimeMs }],
+    nodes,
   }));
   return root;
 }
@@ -154,6 +160,21 @@ try {
   const okRun = run(ok);
   assert.equal(okRun.status, 0, okRun.stderr);
   assert.match(okRun.stdout, /预检通过/);
+
+  const series = makeProject({ episodes: 2, shots: [shot({ episode_id: 1 }), shot({ episode_id: 2, shot_id: "S002" })] });
+  const otherTask = { shot_id: "S002", status: "submitted", task_id: "prior-task", attempt_no: 2 };
+  const ledgerFile = path.join(series, "06_video/video-tasks.json");
+  fs.mkdirSync(path.dirname(ledgerFile), { recursive: true });
+  fs.writeFileSync(ledgerFile, JSON.stringify({ tasks: [otherTask] }));
+  fs.mkdirSync(path.join(series, "05_assets/frames"), { recursive: true });
+  fs.writeFileSync(path.join(series, "05_assets/frames/S001.png"), "frame");
+  const first = spawnSync(process.execPath, [path.resolve(here, "../prepare_video_tasks.mjs"), "--project", series, "--episode", "E01"], { encoding: "utf8" });
+  assert.equal(first.status, 0, first.stderr);
+  const ledger = JSON.parse(fs.readFileSync(ledgerFile));
+  assert.equal(ledger.tasks[0].frame_ready, true);
+  assert.deepEqual(ledger.tasks[1], otherTask);
+  const paidCheck = run(series, ["--episode", "E01", "--stage", "videos", "--shots", "S001"]);
+  assert.equal(paidCheck.status, 0, paidCheck.stderr);
 
   for (const mode of ["image-relay", "video-continuation", "action-gap"]) {
     const project = makeProject({ channels: { video_model: "test/reference" }, shots: [shot({ scene_id: "L01" }), shot({

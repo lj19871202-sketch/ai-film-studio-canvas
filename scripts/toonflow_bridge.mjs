@@ -107,6 +107,8 @@ import {
 import { aspectFromDimensions, imageSizeFor, normalizeResolution, outputSpecProblems, platformPrompt, ratioSupportProblem, videoRatioSupportProblem } from "./lib/output-spec.mjs";
 import { adaptFramePrompt, adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelPromptProfile, ref2vaLimits, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
 import { hashFile } from "./lib/evidence.mjs";
+import { episodeScope, scopedShotIds } from "./lib/episode-scope.mjs";
+import { WorkflowState } from "./lib/workflow-state.mjs";
 import {
   promptLanguagePolicy,
   promptLanguageRecord,
@@ -403,6 +405,8 @@ const voiceManifest = readJson(
   null,
 );
 
+const episode = episodeScope(project, args.episode);
+if (episode) args.shots = scopedShotIds(episode, args.shots).join(",");
 const only = args.shots
   ? new Set(String(args.shots).split(",").map((item) => item.trim()).filter(Boolean))
   : null;
@@ -480,14 +484,19 @@ if (dryRunConfig && allowPaid) {
 }
 // 付费前预检：只读本地文件，不连 Toonflow。忘了单独跑也不会漏；
 // 确认预检本身误报时才可加 --skip-preflight。
-if (allowPaid && !args["skip-preflight"]) {
+if (allowPaid && !bridgeReadOnly && (episode || readJson(path.join(project, "00_producer/canvas-workflow.json"), {})?.episodes)) {
+  const workflow = new WorkflowState(project, null, { readOnly: true, episode: episode?.id });
+  workflow.assertReady(args["frames-only"] ? "frames" : "videos");
+}
+if (allowPaid && (episode || !args["skip-preflight"])) {
   const preflightScript = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
     "preflight_paid.mjs",
   );
   const preflight = spawnSync(
     process.execPath,
-    [preflightScript, "--project", project, "--stage", args["frames-only"] ? "frames" : "videos"],
+    [preflightScript, "--project", project, "--stage", args["frames-only"] ? "frames" : "videos",
+      ...(episode ? ["--episode", episode.id, "--shots", args.shots] : [])],
     { encoding: "utf8", windowsHide: true },
   );
   if (preflight.stdout) process.stdout.write(preflight.stdout);
@@ -628,6 +637,7 @@ const KNOWN_FLAGS = new Set([
   "allow-stale-clip",
   "dry-run-config",
   "shots",
+  "episode",
   "segment",
   "max-shots",
   "handle",
@@ -1191,6 +1201,11 @@ const selected = shots.filter(
     (!only || only.has(shot.shot_id)) &&
     (!onlySegments || onlySegments.has(String(shot.segment_id ?? "").trim())),
 );
+const boardPositions = episode ? new Map(shots.map((shot, index) => [shot.shot_id, index])) : null;
+function shotPosition(shotId, index) {
+  const position = boardPositions?.get(shotId) ?? index;
+  return { baseX: 120 + (position % 2) * 900, baseY: 80 + Math.floor(position / 2) * 420 };
+}
 if (!args["list-models"] && selected.length === 0) {
   console.error("没有匹配的镜头。");
   process.exit(1);
@@ -2233,7 +2248,7 @@ let generated = 0;
  * 同时建同名参考节点时会互相覆盖。视频阶段有尾帧依赖，永不并发。
  */
 async function runFramesOnly() {
-  const items = selected.map((shot, index) => ({ shot, index }));
+  const items = selected.map((shot, index) => ({ shot, index })).filter(({ shot }) => !episode?.relays.has(shot.shot_id));
   const activeJobs = new Set();
 
   const processFrameJob = async (job) => {
@@ -2303,10 +2318,7 @@ async function runFramesOnly() {
   // 并发建节点会互相覆盖，所以这一步必须单线程。
   for (const { shot, index } of items) {
     const { shotId, frameRel, frameAbs, exists: hasFrameFile } = frameOf(shot, index);
-    const row = Math.floor(index / 2);
-    const col = index % 2;
-    const baseX = 120 + col * 900;
-    const baseY = 80 + row * 420;
+    const { baseX, baseY } = shotPosition(shotId, index);
     let hasFrame = hasFrameFile;
     const staleFrameRetained = hasFrameFile;
     let frameConfigured = false;
@@ -2432,10 +2444,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   const { shotId, frameRel, frameAbs, exists: hasFrameFile } = frameOf(shot, index);
   const outputRel = `06_video/clips/${shotId}.mp4`;
   const outputAbs = path.resolve(project, outputRel);
-  const row = Math.floor(index / 2);
-  const col = index % 2;
-  const baseX = 120 + col * 900;
-  const baseY = 80 + row * 420;
+  const { baseX, baseY } = shotPosition(shotId, index);
 
   // 旧片段不能只看“文件存在”就复用：分镜提示词、模型或时长变了，
   // 画面已经不代表当前镜头。台账有指纹时按指纹比对；旧台账没有指纹
@@ -2760,12 +2769,14 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     }
   }
 
+  const deferredFrame = episode?.relays.has(shotId);
+  if (deferredFrame && !outputUsage.imageRelay) throw new Error(shotId + " 接力能力已变化，需要重新核对首帧。");
   let hasFrame = hasFrameFile;
   let frameConfigured = false;
   let frameReferences = [];
   // 已经拿到上一镜尾帧时，不再为这一镜生成计划首帧，避免白花一次生图费用。
   const needFrame =
-    (forceFrames || !hasFrameFile) && (!tailSource || ref2vaRequested);
+    !deferredFrame && (forceFrames || !hasFrameFile) && (!tailSource || ref2vaRequested);
   if (needFrame && !noFrameGen && IMAGE_GEN_TYPE) {
     // 首帧也是付费生成，必须计入同一上限，否则 --max-shots 会被绕过。
     if (allowPaid && generated >= maxShots) {
@@ -2973,13 +2984,13 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     }
     const audioRoom = Math.max(0, promptProfile.limits.audio ?? 0);
     const frameSeed = [
-      startFrame
+      startFrame || deferredFrame
         ? {
             kind: "frame",
             id: shotId,
             name: outputUsage.imageRelay ? "上一镜可用段末帧" : "计划首帧",
             fromShotId: outputUsage.imageRelay ? previousShot.shot_id : null,
-            rel: startFrame.relative.replaceAll("\\", "/"),
+            rel: (startFrame?.relative || episode.relays.get(shotId).file).replaceAll("\\", "/"),
             instruction: "只作构图与状态锚点，不自动等于强首帧。",
           }
         : null,
@@ -3135,7 +3146,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   let ref2vaVideoNodes = [];
   let ref2vaAudioNodes = [];
   if (isRef2va) {
-    if (ref2vaImages?.references?.length) {
+    if (ref2vaImages?.references?.length && !(deferredFrame && !tailSource)) {
       for (const [index, reference] of ref2vaImages.references.entries()) {
         const shared = sharedReferenceLabel(project, reference.id, reference.rel, reference.kind || "frame");
         const nodeId = await ensureSharedReferenceNode(IMAGE_TYPE, shared, {
@@ -3477,11 +3488,13 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     segment_link_mode: segmentLinkMode,
     start_frame_source: startFrame?.source || null,
     planned_frame_file: frameRel.replaceAll("\\", "/"),
+    ...(episode && hasFrameFile ? { source_frame_sha256: hashFile(frameAbs) } : {}),
     tail_frame_from: tailRequested ? previousShot.shot_id : null,
     upstream_sha256: upstreamSha256,
     planned_fingerprint: clip_fingerprint,
     previous_output_reason: outputUsage.reason,
     tail_frame_file: tailRequested ? tailSource?.tailRel || null : null,
+    ...(deferredFrame && tailSource ? { tail_frame_sha256: hashFile(tailSource.tailAbs) } : {}),
     tail_frame_time: tailRequested ? tailSource?.tailTime ?? null : null,
     tail_status: tailStatus,
     reference_video_from: ref2vaRequested ? previousShot.shot_id : null,

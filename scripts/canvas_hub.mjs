@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { episodeScope } from "./lib/episode-scope.mjs";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { findFfprobe, parseArgs, probeDuration } from "./lib/ffmpeg.mjs";
 
@@ -13,9 +14,10 @@ if (args.help || !args.project) {
   process.exit(args.project ? 0 : 1);
 }
 const project = path.resolve(String(args.project));
+const scope = episodeScope(project, args.episode);
 const runtime = new CanvasRuntime({ project, skillDir });
-const workspace = path.join(project, "toonflow");
 const target = await runtime.openCanvas();
+const workspace = runtime.state.canvas.workspace;
 const config = readJson(path.join(project, "00_producer/project.json"), {});
 
 if (args["sync-delivery"]) {
@@ -26,16 +28,19 @@ if (args["sync-delivery"]) {
   const imageType = types.find((item) => item.label === "图片" || item.type.endsWith("imageNode"))?.type;
   if (!videoType || !audioType || !textType || !imageType) throw new Error("当前画布缺少视频、音频、文本或图片节点。");
   const created = [];
+  const offset = scope ? (Number(scope.id.slice(1)) - 1) * 640 : 0;
+  const prefix = scope ? scope.id + " · " : "";
+  const folder = scope ? "07_delivery/episodes/" + scope.id : "07_delivery";
   const copy = (source, relative) => {
     const destination = path.join(workspace, relative);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     if (!fs.existsSync(destination) || !fs.readFileSync(source).equals(fs.readFileSync(destination))) fs.copyFileSync(source, destination);
     return relative.replaceAll("\\", "/");
   };
-  const deliveryFiles = fs.readdirSync(path.join(project, "07_delivery"), { withFileTypes: true })
+  const deliveryFiles = scope ? [{ name: scope.id + ".mp4" }, ...["publish-kit.md", "subtitles.srt", "subtitles.ass", "qc-report.md", "audio-qc.json", "content-acceptance.json"].map(name => ({ name: "episodes/" + scope.id + "/" + name }))] : fs.readdirSync(path.join(project, "07_delivery"), { withFileTypes: true })
     .filter((entry) => entry.isFile() && /\.(mp4|srt|jpe?g|png|md)$/i.test(entry.name));
   const episodeDir = path.join(project, "07_delivery/episodes");
-  if (fs.existsSync(episodeDir)) {
+  if (!scope && fs.existsSync(episodeDir)) {
     for (const episode of fs.readdirSync(episodeDir, { withFileTypes: true })) {
       if (!episode.isDirectory()) continue;
       for (const entry of fs.readdirSync(path.join(episodeDir, episode.name), { withFileTypes: true })) {
@@ -53,12 +58,12 @@ if (args["sync-delivery"]) {
       continue;
     }
     const relative = copy(source, `07_delivery/${file}`);
-    const id = await runtime.ensureNode(videoType, `DELIVERY · ${file}`, { x: 2400, y: created.length * 480 }, target);
+    const id = await runtime.ensureNode(videoType, `DELIVERY · ${file}`, { x: 2400, y: offset + created.length * 480 }, target);
     await runtime.nodeTool(id, "node:setVideo", { path: relative, mimeType: "video/mp4" }, target);
     created.push({ kind: "video", file, path: relative, nodeId: id });
   }
   const voiceDir = path.join(project, "05_audio/voice");
-  if (fs.existsSync(voiceDir)) {
+  if (!scope && fs.existsSync(voiceDir)) {
     const voices = fs.readdirSync(voiceDir).filter((file) => file.endsWith(".mp3"));
     for (const [index, file] of voices.entries()) {
       const relative = copy(path.join(voiceDir, file), `05_audio/voice/${file}`);
@@ -67,8 +72,7 @@ if (args["sync-delivery"]) {
       created.push({ kind: "audio", file, nodeId: id });
     }
   }
-  runtime.state.deliveryNodes = created;
-  const qcFiles = [
+  const qcFiles = scope ? [[folder + "/qc-report.md", folder + "/content-acceptance.json"]] : [
     ["07_delivery/qc-report.md", "07_delivery/content-acceptance.json"],
     ...(fs.existsSync(episodeDir) ? fs.readdirSync(episodeDir, { withFileTypes: true }) : [])
       .filter((entry) => entry.isDirectory())
@@ -79,10 +83,10 @@ if (args["sync-delivery"]) {
     const acceptance = readJson(path.join(project, content), {});
     return `# ${report}\n${fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "技术质检尚未完成。"}\n\n## 内容验收\n${JSON.stringify(acceptance, null, 2)}`;
   }).join("\n\n");
-  const qcId = await runtime.ensureNode(textType, "QC · 技术与内容验收", { x: 2400, y: -500 }, target);
+  const qcId = await runtime.ensureNode(textType, prefix + "QC · 技术与内容验收", { x: scope ? 3600 : 2400, y: scope ? offset : -500 }, target);
   await runtime.nodeTool(qcId, "node:setText", { text: qcText }, target);
   const reviewIndex = path.join(project, "07_delivery/review/ai/index.md");
-  const sheetFiles = fs.existsSync(reviewIndex)
+  const sheetFiles = !scope && fs.existsSync(reviewIndex)
     ? [...fs.readFileSync(reviewIndex, "utf8").matchAll(/!\[[^\]]*\]\(([^)]+\.(?:jpg|png))\)/gi)].map((match) => path.resolve(path.dirname(reviewIndex), match[1]))
     : [];
   for (const [index, source] of [...new Set(sheetFiles)].entries()) {
@@ -92,18 +96,22 @@ if (args["sync-delivery"]) {
     await runtime.nodeTool(id, "node:setImage", { path: relative, mimeType: source.endsWith(".png") ? "image/png" : "image/jpeg" }, target);
     created.push({ kind: "review", file: relative, nodeId: id });
   }
-  const cover = path.join(project, "07_delivery/cover.jpg");
+  const cover = path.join(project, folder, "cover.jpg");
   if (fs.existsSync(cover)) {
-    const relative = copy(cover, "07_delivery/cover.jpg");
-    const id = await runtime.ensureNode(imageType, "DELIVERY · 封面", { x: 3000, y: -500 }, target);
+    const relative = copy(cover, folder + "/cover.jpg");
+    const id = await runtime.ensureNode(imageType, prefix + "DELIVERY · 封面", { x: 3000, y: scope ? offset : -500 }, target);
     await runtime.nodeTool(id, "node:setImage", { path: relative, mimeType: "image/jpeg" }, target);
     created.push({ kind: "cover", file: relative, nodeId: id });
   }
   for (const entry of created.filter((item) => item.kind === "video")) {
     entry.duration = probeDuration(path.join(workspace, entry.path), findFfprobe());
   }
+  runtime.state.deliveryNodes = scope ? [
+    ...(runtime.state.deliveryNodes || []).filter(entry => entry.episode !== scope.id && entry.file !== scope.id + ".mp4"),
+    ...created.map(entry => ({ ...entry, episode: scope.id })),
+  ] : created;
   runtime.save();
-  console.log(`交付与配音已镜像到同一画布：${created.length} 个节点。`);
+  console.log(prefix + "已同步到主画布，交付记录 " + created.length + " 条。");
   process.exit(0);
 }
 

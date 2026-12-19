@@ -25,7 +25,10 @@ rl.on("line", (line) => {
   if (message.method === "tools/call") {
     const name = message.params?.name;
     const args = message.params?.arguments || {};
-    const result = name === "canvas.list"
+    const result = name === "addNode" ? { node: { id: args.label } }
+      : name === "getCanvas" ? { canvases: [{ id: "board-1", name: "ai-film-studio-canvas" }],
+        availableNodeTypes: ["textNode", "audioNode", "imageNode", "videoNode"].map(type => ({ type })) }
+      : name === "canvas.list"
       ? { canvases: [{ id: "board-1", name: "ai-film-studio-canvas" }] }
       : name === "canvas.nodes"
       ? { nodes: [{ id: "n1", label: "STORY", type: "text" }], hasMore: false }

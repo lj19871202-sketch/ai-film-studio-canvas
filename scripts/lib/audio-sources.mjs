@@ -19,7 +19,7 @@ function audioFiles(root) {
   return files;
 }
 
-function boardAudio(project) {
+function boardAudio(project, scope = null) {
   const board = readJson(path.join(project, "04_storyboard/storyboard.json"), { shots: [] });
   const shots = (Array.isArray(board) ? board : board.shots) || [];
   const declared = new Map([["music", new Set()], ["sfx", new Set()]]);
@@ -42,24 +42,26 @@ function boardAudio(project) {
     }
     declared.get(kind).add(relative);
   };
-  for (const shot of shots) {
+  for (const shot of scope?.shots || shots) {
     if (shot.music) add("music", shot.music, shot.shot_id);
     const sfx = Array.isArray(shot.sfx) ? shot.sfx : shot.sfx ? [shot.sfx] : [];
     for (const item of sfx) add("sfx", item, shot.shot_id);
   }
   if (!Array.isArray(board)) {
     if (board.music) add("music", board.music, "全片");
-    for (const item of board.sfx || []) add("sfx", item, "全片");
+    for (const item of board.sfx || []) {
+      if (!scope || item.episode_id === undefined || Number(item.episode_id) === Number(scope.id.slice(1))) add("sfx", item, "全片");
+    }
   }
   return { declared, problems };
 }
 
-export function audioSourceProblems(project) {
+export function audioSourceProblems(project, scope = null) {
   const projectFile = path.join(project, "00_producer/project.json");
   const config = readJson(projectFile, {});
-  const board = boardAudio(project);
+  const board = boardAudio(project, scope);
   const needLedger = board.declared.get("music").size > 0 || board.declared.get("sfx").size > 0;
-  if (!needLedger) return [];
+  if (!needLedger) return board.problems;
 
   const ledger = readJson(path.join(project, "05_audio/audio-sources.json"), null);
   const problems = [...board.problems];

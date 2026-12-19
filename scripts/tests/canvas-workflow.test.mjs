@@ -41,7 +41,7 @@ assert.match(
 );
 assert.match(
   workflowSource,
-  /if \(id === "frames"\)[\s\S]*?const problems = stageProblems\(project, id\)[\s\S]*?awaiting_approval/,
+  /if \(id === "frames"\)[\s\S]*?const problems = stageProblems\(project, id, \{ scope, pendingMarks: Boolean\(scope\) \}\)[\s\S]*?awaiting_approval/,
   "首帧结束前必须复核 MUST-HIT 与首帧证据，缺图不能进入人工验收",
 );
 assert.match(

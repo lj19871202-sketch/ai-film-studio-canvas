@@ -61,6 +61,19 @@ assert.equal(report.shots[0].stale_frame, null);
 report = audit("--mark", "S001=pass", "--note", "当前版本已核对");
 assert.equal(report.shots[0].status, "pass");
 
+write("00_producer/project.json", { channels: { route: "A" } });
+write("04_storyboard/frame-approval.json", { result: "pass", confirmed_at: "2026-11-01", note: "fixture",
+  shots: { S001: { file: report.shots[0].visual_file, sha256: report.shots[0].visual_sha256 } } });
+report.shots[0].visual_file = "06_video/clips/S001.mp4";
+report.shots[0].visual_sha256 = "old-video";
+write("04_storyboard/must-hit.json", report);
+assert.equal(audit("--check-history").prior_frame_matches, 1);
+assert.deepEqual(readJson("04_storyboard/must-hit.json"), report);
+const corrected = audit().shots[0];
+assert.equal(corrected.status, "pending");
+assert.equal(corrected.prior_video_review.sha256, "old-video");
+assert.equal(corrected.checked_at, null);
+
 const bridgeSource = fs.readFileSync(path.join(scripts, "toonflow_bridge.mjs"), "utf8");
 assert.match(
   bridgeSource,

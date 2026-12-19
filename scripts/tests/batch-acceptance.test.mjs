@@ -5,7 +5,10 @@ import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { WorkflowState, WORKFLOW_STAGES } from "../lib/workflow-state.mjs";
+import { episodeScope } from "../lib/episode-scope.mjs";
+import { CONTENT_REVIEW_ITEMS } from "../lib/content-acceptance.mjs";
+import { AUDIO_REVIEW_ITEMS } from "../lib/audio-qc.mjs";
+import { WorkflowState, WORKFLOW_STAGES, deliveryUnits, stageProblems } from "../lib/workflow-state.mjs";
 import { createJob, loadJob, updateJob } from "../lib/job.mjs";
 import { discoverMediaBinaries, run } from "../lib/ffmpeg.mjs";
 import { planReview, hash, mediaEvidence, read, write } from "../lib/quality-media.mjs";
@@ -13,6 +16,7 @@ import { batchProblems, loadIndex, recordHuman, sampleIds, verdict, verifiedRepa
 import { qualityGateProblems } from "../lib/quality-gate.mjs";
 import { runScreening } from "../lib/quality-runner.mjs";
 import { mockReview, humanInput } from "./quality-fixture.mjs";
+import { digest } from "../lib/canvas-runtime.mjs";
 
 const media = discoverMediaBinaries();
 process.env.CODEX_BIN = path.join(os.tmpdir(), "film-test-no-codex");
@@ -36,11 +40,175 @@ function fixture(t, count = 6, episodes = 2) {
   return { root, shots, tasks, clip, screen };
 }
 
+test("低风险空镜按段抽检，样本失败转整段复核，接力只接受真实上游", context => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "frame-policy-"));
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const shots = Array.from({ length: 9 }, (_, index) => ({ shot_id: "S" + (index + 1), episode_id: 1,
+    segment_id: "segment", scene_id: "park", action: "树叶摇动", shot_size: "远景" }));
+  shots[6].must_hit = ["树叶上的露珠"];
+  shots[7].link = { mode: "image-relay", from: "S7", anchor: "new-composition" };
+  shots[8].link = { ...shots[7].link, from: "S8" };
+  shots[8].high_risk = true;
+  write(root, "00_producer/project.json", { episodes: 2, channels: { route: "A", video_model: "demo/reference" }, segment_link_mode: "ref2va" });
+  write(root, "04_storyboard/storyboard.json", { shots: [...shots, { ...shots[7], shot_id: "S10", episode_id: 2 }] });
+  const scopeOf = () => episodeScope(root, "E01");
+  assert.equal(scopeOf().relays.size, 0);
+  write(root, "00_producer/channel-plan.json", { video: { models: [{ spec: "demo/reference", modes: ["imageReference:1"] }] } });
+  const scope = scopeOf();
+  assert.deepEqual([...scope.relays.keys()], ["S8"]);
+  assert.equal(episodeScope(root, "E02").relays.size, 0);
+  write(root, "05_assets/park.png", "park");
+  const tasks = shots.filter(shot => shot.shot_id !== "S8").map(({ shot_id }) => {
+    const frame_file = "05_assets/frames/" + shot_id + ".png";
+    write(root, frame_file, shot_id);
+    return { shot_id, frame_file, frame_ready: true, references: [{ kind: "location", id: "park", file: "05_assets/park.png" }] };
+  });
+  write(root, "05_assets/frame-tasks.json", { tasks });
+  const audit = (...args) => {
+    const result = cli(root, "audit_must_hit", "--episode", "E01", ...args);
+    assert.equal(result.status, 0, result.stderr);
+    return read(root, "04_storyboard/must-hit.json").shots;
+  };
+  const workflow = new WorkflowState(root);
+  for (const stage of WORKFLOW_STAGES.slice(0, 8)) {
+    workflow.start(stage.id);
+    workflow.finish(stage.id, "passed", stage.manual ? { approval: { note: "fixture" } } : {});
+  }
+  const local = new WorkflowState(root, null, { episode: scope.id });
+  local.start("frames");
+  audit();
+  local.finish("frames", "awaiting_approval");
+  const rows = audit("--sample");
+  assert.deepEqual(rows.map(row => row.status), ["pending", "pending", "sampled", "sampled", "sampled", "pending", "pending", "relay", "pending"]);
+  assert.equal(rows[3].sample.anchor, "S2");
+  assert.throws(() => local.approve("frames", "fixture"), /验收状态/);
+  audit("--mark", "S1=pass,S2=pass,S6=pass,S7=pass,S9=pass");
+  local.approve("frames", "fixture");
+  assert.equal(local.inspect().next, "videos");
+  assert.equal(read(root, "04_storyboard/frame-approval/E01.json").samples.filter(row => row.status === "sampled").length, 3);
+  write(root, "05_assets/park.png", "changed");
+  assert.equal(local.inspect().stages.frames.status, "stale");
+  write(root, "05_assets/park.png", "park");
+  local.start("frames");
+  local.finish("frames", "awaiting_approval");
+  const failed = audit("--mark", "S1=pass,S2=fail,S6=pass,S7=pass,S9=pass");
+  assert.equal(failed[2].status, "pending");
+  audit("--mark", "S2=pass");
+  assert.throws(() => local.approve("frames", "fixture"), /验收状态/);
+  audit("--mark", "S3=pass,S4=pass,S5=pass");
+  local.approve("frames", "fixture");
+  assert.equal(local.inspect().next, "videos");
+  const problems = () => stageProblems(root, "videos", { scope }).filter(problem => problem.startsWith("S8："));
+  const relay = scope.relays.get("S8");
+  write(root, relay.file, "tail");
+  write(root, "06_video/clips/S7.mp4", "clip7");
+  write(root, "06_video/clips/S8.mp4", "clip8");
+  const sha = file => digest(fs.readFileSync(path.resolve(root, file)));
+  write(root, taskFile, { tasks: [{ shot_id: "S7", status: "success" }, { shot_id: "S8", status: "success", tail_frame_from: "S7",
+    upstream_sha256: sha("06_video/clips/S7.mp4"), tail_frame_file: relay.file, tail_frame_sha256: sha(relay.file), image_reference_files: [relay.file] }] });
+  assert.deepEqual(problems(), []);
+  write(root, relay.file, "changed");
+  assert.match(problems().join(), /尾帧/);
+  write(root, "05_assets/frames/S3.png", "changed");
+  assert.equal(local.inspect().stages.frames.status, "stale");
+});
+
 test("中低风险按集稳定抽检，分开向上取整", () => {
   const rows = Array.from({ length: 40 }, (_, i) => ({ shot_id: `S${i}`, level: i < 20 ? "medium" : "low" }));
   const sample = sampleIds(rows, "E01");
   assert.equal(sample.length, 7);
   assert.deepEqual(sample, sampleIds(rows.reverse(), "E01"));
+});
+
+mediaTest("分集首帧、视频审批与全剧汇总隔离，未就绪的下一集不阻塞上一集", async context => {
+  const { root, screen, clip, tasks } = fixture(context, 1, 2);
+  write(root, "00_producer/project.json", { ...config, episodes: 2 });
+  write(root, "00_producer/canvas-selection.json", { source: "registry", provider: "toonflow", workspace: "toonflow", board: "ai-film-studio-canvas", applied_at: new Date().toISOString() });
+  const frames = path.join(root, "05_assets/frames");
+  fs.mkdirSync(frames, { recursive: true });
+  const clips = fs.readFileSync(clip("S2"));
+  fs.unlinkSync(clip("S2"));
+  const shared = new WorkflowState(root);
+  for (const stage of WORKFLOW_STAGES.slice(0, 8)) {
+    shared.start(stage.id);
+    shared.finish(stage.id, "passed", stage.manual ? { approval: { note: "fixture" } } : {});
+  }
+  const inspect = episode => new WorkflowState(root, null, { episode, readOnly: true }).inspect();
+  const runEpisode = (episode, ...args) => cli(root, "canvas_workflow", "--episode", episode, ...args);
+  assert.equal(runEpisode("E02", "--stage", "videos", "--foreground").status, 2);
+  assert.equal(runEpisode("E01", "--stage", "frames", "--shots", "S2", "--foreground").status, 2);
+  assert.equal(runEpisode("E01", "--stage", "frames", "--concurrency", "9", "--foreground").status, 2);
+  assert.equal(runEpisode("E03", "--check").status, 2);
+  const frameTasks = [];
+  for (const [index, task] of tasks.entries()) {
+    const episode = `E0${index + 1}`;
+    const id = task.shot_id;
+    if (index === 1) fs.writeFileSync(clip(id), clips);
+    const frame = path.join(frames, `${id}.png`);
+    run(media.ffmpeg, ["-v", "error", "-i", clip(id), "-frames:v", "1", frame]);
+    frameTasks.push({ shot_id: id, frame_ready: true, frame_file: `05_assets/frames/${id}.png` });
+    write(root, "05_assets/frame-tasks.json", { tasks: frameTasks });
+    const audit = runEpisode(episode, "--stage", "frames", "--foreground");
+    assert.equal(audit.status, 2, audit.stderr);
+    assert.equal(inspect(episode).stages.frames.status, "awaiting_approval", audit.stderr);
+    assert.ok(fs.existsSync(path.join(root, `05_assets/review/ai/${episode}/index.md`)));
+    const mark = cli(root, "audit_must_hit", "--episode", episode, "--mark", `${id}=pass`);
+    assert.equal(mark.status, 0, mark.stderr);
+    const approved = runEpisode(episode, "--approve", "frames", "--note", "测试核对");
+    assert.equal(approved.status, 0, approved.stderr);
+    assert.equal(inspect(episode).next, "videos");
+    assert.equal(read(root, `04_storyboard/frame-approval/${episode}.json`).shots[id].sha256, digest(fs.readFileSync(frame)));
+    const result = await screen({ episode });
+    assert.deepEqual(result.errors, []);
+    recordHuman(root, humanInput(result.episodes[0]));
+    const accepted = runEpisode(episode, "--stage", "videos", "--foreground");
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(inspect(episode).stages.videos.status, "passed");
+    if (index === 0) {
+      assert.equal(inspect().stages.render.status, "blocked");
+      assert.equal(inspect().stages.videos.completed, 1);
+      assert.equal(inspect("E02").stages.videos.status, "blocked");
+      assert.equal(inspect(episode).next, "render");
+      assert.equal(runEpisode(episode, "--stage", "publish", "--foreground").status, 2);
+      const delivery = new WorkflowState(root, null, { episode });
+      const unit = deliveryUnits(root, delivery.scope)[0];
+      const options = ["--film", unit.film, "--timeline", unit.timeline, "--qc", unit.qc];
+      delivery.start("render");
+      write(root, unit.timeline, { shots: [{ shot_id: id, source: "06_video/clips/S1.mp4", duration: 1, source_in: 0 }] });
+      fs.copyFileSync(clip(id), path.join(root, unit.film));
+      write(root, unit.qc, { checks: [{ ok: true }] });
+      assert.deepEqual(stageProblems(root, "render", { scope: delivery.scope }), []);
+      delivery.finish("render", "passed");
+      delivery.start("review");
+      delivery.finish("review", "awaiting_approval");
+      assert.throws(() => delivery.approve("review", "fixture"), /缺少内容验收/);
+      for (const [file, items] of [["review_content", CONTENT_REVIEW_ITEMS], ["review_audio", AUDIO_REVIEW_ITEMS]]) {
+        const marked = cli(root, file, ...options, "--mark", items.map(([key]) => key + "=pass").join(","), "--note", "fixture");
+        assert.equal(marked.status, 0, marked.stderr);
+      }
+      delivery.approve("review", "fixture");
+      delivery.start("publish");
+      write(root, unit.kit, "kit");
+      const cover = "07_delivery/episodes/E01/cover.jpg";
+      write(root, cover, "cover");
+      delivery.finish("publish", "awaiting_approval");
+      delivery.approve("publish", "fixture");
+      assert.equal(inspect(episode).next, null);
+      assert.equal(inspect().stages.publish.completed, 1);
+      write(root, cover, "changed");
+      assert.equal(inspect(episode).next, "publish");
+      write(root, cover, "cover");
+      assert.equal(inspect(episode).next, null);
+      assert.equal(runEpisode("E02", "--stage", "render", "--foreground").status, 2);
+    }
+  }
+  assert.equal(inspect().next, "render");
+  assert.equal(inspect("E01").next, null);
+  fs.writeFileSync(path.join(frames, "S2.png"), "X2");
+  assert.equal(inspect("E02").stages.frames.status, "stale");
+  assert.equal(inspect("E01").stages.videos.status, "passed");
+  assert.equal(inspect().stages.render.status, "blocked");
+  assert.equal(cli(root, "canvas_workflow", "--stage", "videos", "--foreground").status, 2);
 });
 
 mediaTest("旧版批审按摘要一次性迁入，旧自动放行与旧配置不生效", async t => {

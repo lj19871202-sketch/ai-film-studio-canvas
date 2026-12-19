@@ -14,7 +14,7 @@ import {
 } from "./lib/ffmpeg.mjs";
 import { loadTimeline } from "./lib/timeline.mjs";
 import { isRouteB, sampleGateProblems } from "./lib/route-b-sample.mjs";
-import { writeAutoProfile } from "./lib/auto-profile.mjs";
+import { detectProjectProfile, writeAutoProfile } from "./lib/auto-profile.mjs";
 import { missingRouteAClips, productionGateProblems } from "./lib/production-gate.mjs";
 import { qualityGateProblems } from "./lib/quality-gate.mjs";
 
@@ -48,7 +48,7 @@ for (const flag of ["timeline", "output", "srt", "ass", "report", "preset", "crf
   }
 }
 const project = path.resolve(args.project || ".");
-const autoProfile = writeAutoProfile(project);
+const autoProfile = /timeline-E\d+\.json$/i.test(args.timeline || "") ? detectProjectProfile(project) : writeAutoProfile(project);
 if (autoProfile) {
   console.log(`片型自动识别：${autoProfile.label}（依据：${autoProfile.basis.join("；")}）`);
 }
@@ -64,7 +64,8 @@ const isFeatureTimeline =
   timelineRel === "06_edit/timeline.json" ||
   /^06_edit\/timeline-E[A-Za-z0-9]+\.json$/.test(timelineRel);
 if (isFeatureTimeline) {
-  const gate = productionGateProblems(project, { context: "正式渲染" });
+  const episode = /^06_edit\/timeline-E(\d+)\.json$/.exec(timelineRel);
+  const gate = productionGateProblems(project, { context: "正式渲染", episode: episode ? Number(episode[1]) : null });
   if (String(gate.config.channels?.route || "").toUpperCase() === "A") {
     const missingClips = missingRouteAClips(project, gate.shots);
     if (missingClips.length) {

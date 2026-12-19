@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持内置浏览器或 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "2.0.0"
+  version: "2.2.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -157,7 +157,7 @@ node $s/canvas_registry.mjs --apply --project $p
 
 `ai-film-studio` 的旧桥接每阶段建立独立连接并重复读取状态。本技能通过 `canvas_workflow.mjs` 启动本地共享会话，子进程复用同一个 MCP 客户端；`canvas-runtime.json` 只保存画布绑定与底层任务缓存。模型清单只在当前进程内缓存，不跨机器、跨进程复用。
 
-首帧免费干跑只配置节点与参考，不写空联系表。配置结果写入 `05_assets/frame-tasks.json`，缺图时阶段停在 `00_producer/frame-config.json` 并列出待生成镜头；必须另行取得首帧付费授权，实际出图并完成联系表与逐镜验收后才可审批。
+首帧免费干跑只配置节点与参考，不写空联系表。配置结果写入 `05_assets/frame-tasks.json`，缺图时阶段停在 `00_producer/frame-config.json` 并列出待生成镜头。首帧付费生成单独授权。默认出图后看联系表逐镜验收。路线 A 分集模式按下文处理低风险空镜抽检和单图接力。
 
 `00_producer/canvas-workflow.json` 是唯一的 13 阶段状态台账，依次为 `intake → spec → channels → style → script → storyboard → canvas → assets → frames → videos → render → review → publish`。每次只执行第一个未通过阶段；未通过前置时退出码 2，不能用 `--prepare`、`--deliver` 或 `--stage` 越级。`pending/running/failed/awaiting_approval/awaiting_ui/stale/passed/blocked` 分别表达未开始、执行中、失败、待人工、待界面提交、已失效、通过和被前置阻断。旧版 `canvas-runtime.json` 中的 `publish/deliver=passed` 不会升级为本流程通过。
 
@@ -177,7 +177,7 @@ node $s/canvas_registry.mjs --apply --project $p
 
 目录输入按递归文件 SHA 计算，目录内改图也会使审批失效。资产审批记录当前清单中的逐资产文件 SHA；首帧审批同时绑定分镜与全部首帧。只有全部校验通过后才写独立审批与阶段通过，不保留“文件已通过、阶段未通过”的半成品记录。纯本地前置阶段不启动画布 MCP；`--prepare` / `--deliver` 逐阶段推进，只校验当前阶段的真实前置。
 
-系列项目按 `E01/E02...` 分别校验时间线、成片、技术 QC、七项内容验收、声音专项验收和发布包；每集验收分别写入 `07_delivery/episodes/EXX/content-acceptance.json` 与 `audio-qc.json`，全部集通过后才允许发布。`--combine-series` 的正式合集仍使用 `06_edit/timeline.json`、`07_delivery/film.mp4` 和主交付目录的验收记录；`06_edit/timeline-master.json` 只用于逐集完成后的衍生母版，不能替代逐集 QC 与内容验收。
+系列项目按 `E01/E02...` 分别校验时间线、成片、技术 QC、七项内容验收、声音专项验收和发布包。每集验收分别写入 `07_delivery/episodes/EXX/content-acceptance.json` 与 `audio-qc.json`。路线 A 可按集独立确认交付，整剧发布要求全部集通过。`--combine-series` 的正式合集仍使用 `06_edit/timeline.json`、`07_delivery/film.mp4` 和主交付目录的验收记录。`06_edit/timeline-master.json` 只用于逐集完成后的衍生母版，不能替代逐集 QC 与内容验收。
 
 同一画布的现有创作/生成节点由原技能的成熟脚本创建和维护；新增的 `canvas_hub.mjs --sync-delivery` 将配音与成片镜像到同一画布。它们共享连接，不是第二条独立工作流。
 
@@ -342,6 +342,24 @@ node $s/audit_rights.mjs --project $p --approve --note "<用户决定与发布�
 台词里提到英雄名可以单独记录为“提及”，不强制改写；若用户要求台词保真，优先保留台词、只把视觉造型改为原创致敬。模型因相似性防护拒绝生成时，不得靠反复重试或换措辞绕过，应修改造型或取得用户的新决定。
 
 ### 2. 资产与首帧
+
+#### 路线 A 系列生产
+
+新建路线 A 多集项目优先按集生产。整剧共用立项、画幅、模型、风格、剧本、分镜、主画布和资产验收。先把全剧分镜发到同一画布，确认每集有分镜、`episode_id` 是从 1 起的正整数且 `shot_id` 全剧唯一。先完成 E01 的视频审核再扩大批次。历史项目默认沿用整剧入口，切换前先对账旧界面计划，逐集重新核对首帧；不要把历史总签字拆成逐集授权。
+
+`--episode E01` 覆盖第 9 至 13 阶段。`00_producer/canvas-workflow.json` 的 `episodes` 记录各集进度。每次先查 `--check --episode E01`，整剧 `--check` 汇总各集。同一项目一次只运行一个写任务。首次按集启动 render 后，后续交付均带集号。历史整剧交付可继续沿用整剧入口。
+
+1. `canvas_workflow.mjs --project $p --stage frames --episode E01 --detach`。首帧齐全且任务就绪时本地出联系表，不重新建节点。MCP 生图有本批明确授权后才加 `--allow-paid --budget-note "<授权依据>" --max-shots <上限>`，可按渠道允许的并发加 `--concurrency 2`（1–8，默认 1）。定向返工同时给 `--shots <本集镜号>` 与 `--force-frames`。
+2. 看 `05_assets/review/ai/E01/index.md`，默认全检。用户选用抽检时先运行 `audit_must_hit.mjs --project $p --episode E01 --sample --json`。仅同段、同场景、同景别、同参考图的连续低风险空镜，每四镜看第一镜。集首尾、人物、对白、MUST-HIT、转场、风险镜头与缺证据镜头逐镜看。只对实际看过的镜头用 `--mark "S001=pass,S002=fail" --note "<依据>"` 登记。样本失败则同组转全检。`sampled` 记录对应样本和参考摘要，样本通过才可覆盖。核对后用 `canvas_workflow.mjs --project $p --episode E01 --approve frames --note "<本集人工确认>"`，审批写入 `04_storyboard/frame-approval/E01.json`。历史记录用 `--check-history` 只读核对。
+3. 有后期对白先完成配音，`voice_acceptance.mjs --project $p --episode E01 --approve --note "<试听依据>"`。整剧有效的试听记录也可用。`canvas_workflow.mjs --project $p --episode E01 --stage videos --detach` 按本集执行；MCP 生成需独立付费授权，复审不带付费参数。批审、失败上限、重试与修复审批仍按原规则。
+4. 网页和独立应用的 `ui_generation.mjs` 每条操作（包括查询、授权、预留、回填、重试）都带同一 `--episode E01`。计划和授权在 `00_producer/episodes/E01/`，不要重建未对账的批次。`--job-resume` 本身不传集号，自动沿用原批次范围。已进入分集模式后，不用整剧 `--prepare` 推进首帧，不用 `--deliver` 代替分集视频复审。
+
+5. `canvas_workflow.mjs --project $p --episode E01 --stage render --detach` 渲染本集并执行技术 QC、接缝审计。随后 `--stage review --detach`，看片、听音。用 `review_content.mjs` 和 `review_audio.mjs` 逐项登记，均带 `--project $p --film 07_delivery/E01.mp4 --timeline 06_edit/timeline-E01.json --qc 07_delivery/episodes/E01/qc-report.json`。完成后在工作流用同一集号 `--approve review --note "<验收依据>"`。
+6. 同一集号执行 `--stage publish --detach` 生成发布包并回填主画布，人工核对标题、封面、字幕与清单后再 `--approve publish --note "<确认依据>"`。单集通过只代表本集交付完成。
+
+分集 Ref2VA 已确认图片能力，分镜明确写 `image-relay`、`new-composition` 和同集同场景紧邻上镜 `from` 时，如无指定或已有独立首帧、MUST-HIT 或显式高风险，自动省去本镜独立出图。`relay` 记录接力计划。视频阶段必须等上镜成功，抽取可用段末帧，校验唯一图片槽、尾帧和上镜片段摘要，再完成视频审核和接缝复核。普通重锚、视频延续和 FL2VA 仍准备独立首帧。
+
+以下整剧命令适用于未启用分集的项目。
 
 首帧未验收不得批量生成视频。默认只配置、不计费；用户已明确付费额度/批量时才加 `--allow-paid --budget-note "<批次与授权>"`。
 

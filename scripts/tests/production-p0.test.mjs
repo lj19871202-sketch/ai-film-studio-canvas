@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { channelContractOf, storyboardDigestOf } from "../lib/channel-gate.mjs";
 import { CONTENT_REVIEW_ITEMS, contentAcceptanceFileOf, contentAcceptanceProblems, masterContentAcceptanceProblems } from "../lib/content-acceptance.mjs";
 import { findFfmpeg } from "../lib/ffmpeg.mjs";
+import { WorkflowState, WORKFLOW_STAGES } from "../lib/workflow-state.mjs";
 import { runScreening } from "../lib/quality-runner.mjs";
 import { recordHuman } from "../lib/batch-acceptance.mjs";
 import { mockReview, humanInput } from "./quality-fixture.mjs";
@@ -238,6 +239,60 @@ try {
   ];
   write(seriesAuto, "04_storyboard/.canvas-sync.json", seriesSync);
   makeClip(path.join(seriesAuto, "06_video/clips/S001.mp4"));
+  const early = fs.mkdtempSync(path.join(os.tmpdir(), "early-delivery-"));
+  roots.push(early);
+  fs.cpSync(seriesAuto, early, { recursive: true });
+  const canvas = { provider: "stdio-canvas", workspace: "toonflow", board: "ai-film-studio-canvas",
+    mcp: { transport: "stdio", allowCommand: true, command: process.execPath, args: [path.join(scripts, "tests/fixtures/mcp-stdio-canvas.mjs")] } };
+  write(early, "00_producer/project.json", { ...seriesConfig, canvas });
+  write(early, "00_producer/canvas-selection.json", { source: "registry", provider: canvas.provider, workspace: "toonflow", board: "ai-film-studio-canvas", applied_at: new Date().toISOString() });
+  write(early, "06_video/video-tasks.json", { tasks: [{ shot_id: "S001", status: "success", prompt: "测试片段" }] });
+  write(early, "05_assets/frames/S001.png", "fixture");
+  const screened = await runScreening(early, { episode: "E01", review: mockReview });
+  assert.deepEqual(screened.errors, []);
+  recordHuman(early, humanInput(screened.episodes[0]));
+  const shared = new WorkflowState(early);
+  for (const stage of WORKFLOW_STAGES.slice(0, 8)) {
+    shared.start(stage.id);
+    shared.finish(stage.id, "passed", stage.manual ? { approval: { note: "fixture" } } : {});
+  }
+  const local = new WorkflowState(early, null, { episode: "E01" });
+  local.start("frames");
+  write(early, "05_assets/frame-tasks.json", { tasks: [{ shot_id: "S001", frame_ready: true, frame_file: "05_assets/frames/S001.png" }] });
+  assert.equal(run("audit_must_hit.mjs", early, ["--episode", "E01"]).status, 0);
+  local.finish("frames", "awaiting_approval");
+  local.approve("frames", "fixture");
+  local.start("videos");
+  local.finish("videos", "passed");
+  assert.equal(local.inspect().next, "render", local.inspect().stages.videos.reason);
+  const execute = (...args) => run("canvas_workflow.mjs", early, ["--episode", "E01", "--foreground", ...args]);
+  const renderedEarly = execute("--stage", "render", "--allow-silent");
+  assert.equal(renderedEarly.status, 0, renderedEarly.stdout + renderedEarly.stderr);
+  const dir = "07_delivery/episodes/E01";
+  for (const file of ["E01.mp4", "episodes/E01/qc-report.json", "episodes/E01/subtitles.srt"]) assert.ok(fs.existsSync(path.join(early, "07_delivery", file)), file);
+  assert.ok(!fs.existsSync(path.join(early, "07_delivery/E02.mp4")));
+  assert.ok(!fs.existsSync(path.join(early, dir, "publish-kit.md")));
+  const review = execute("--stage", "review");
+  assert.equal(review.status, 2, review.stdout + review.stderr);
+  const unitArgs = ["--film", "07_delivery/E01.mp4", "--timeline", "06_edit/timeline-E01.json", "--qc", dir + "/qc-report.json"];
+  for (const [script, items] of [["review_content.mjs", CONTENT_REVIEW_ITEMS], ["review_audio.mjs", AUDIO_REVIEW_ITEMS]]) {
+    const marked = run(script, early, [...unitArgs, "--mark", items.map(([key]) => key + "=pass").join(","), "--note", "fixture"]);
+    assert.equal(marked.status, 0, marked.stderr);
+  }
+  const signed = execute("--approve", "review", "--note", "fixture");
+  assert.equal(signed.status, 0, signed.stderr);
+  write(early, "00_producer/canvas-runtime.json", { deliveryNodes: [{ episode: "E02", file: "E02.mp4" }] });
+  const earlyKit = execute("--stage", "publish");
+  assert.equal(earlyKit.status, 2, earlyKit.stdout + earlyKit.stderr);
+  const published = execute("--approve", "publish", "--note", "fixture");
+  assert.equal(published.status, 0, published.stderr + earlyKit.stdout + earlyKit.stderr);
+  const nodes = JSON.parse(fs.readFileSync(path.join(early, "00_producer/canvas-runtime.json"))).deliveryNodes;
+  assert.ok(nodes.some(entry => entry.file === "E02.mp4"));
+  assert.ok(nodes.some(entry => entry.episode === "E01" && entry.file === "E01.mp4"));
+  assert.ok(!fs.existsSync(path.join(early, "toonflow/07_delivery/film.mp4")));
+  assert.ok(fs.existsSync(path.join(early, dir, "publish-kit.md")));
+  assert.ok(fs.existsSync(path.join(early, dir, "cover.jpg")));
+  assert.ok(!fs.existsSync(path.join(early, "07_delivery/episodes/E02")));
   makeClip(path.join(seriesAuto, "06_video/clips/S002.mp4"));
   await approveClips(seriesAuto, ["S001", "S002"]);
   const seriesAutoResult = run("auto_film.mjs", seriesAuto, ["--no-derivatives", "--allow-silent"]);

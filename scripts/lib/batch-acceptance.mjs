@@ -224,13 +224,13 @@ export function verifiedRepair(root, shotId) {
   return { report: read(root, row.report), decision, reportSha256: row.report_sha256, videoSha256: row.video_sha256 };
 }
 
-export function batchProblems(root, timeline = null) {
+export function batchProblems(root, timeline = null, scope = null) {
   try {
     if (!batchEnabled(root)) return [];
     const state = loadIndex(root);
     if (!state) return ["缺少统一视频验收，请继续 videos 阶段"];
     const target = /timeline-E(\d+)\.json$/i.exec(timeline || "");
-    const filter = target ? new Set([`E${String(Number(target[1])).padStart(2, "0")}`]) : null;
+    const filter = scope ? new Set([scope.id]) : target ? new Set([`E${String(Number(target[1])).padStart(2, "0")}`]) : null;
     const plan = planReview(root, filter);
     if (!plan.rows.length) throw new Error("分集不存在");
     if (timeline) {

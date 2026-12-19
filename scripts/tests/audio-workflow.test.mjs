@@ -11,6 +11,7 @@ import { resolveShotAudioReferences } from "../lib/audio-reference.mjs";
 import { audioSourceProblems, writeAudioSourceLedger } from "../lib/audio-sources.mjs";
 import { audioQcProblems } from "../lib/audio-qc.mjs";
 import { stageFingerprint } from "../lib/workflow-state.mjs";
+import { episodeScope } from "../lib/episode-scope.mjs";
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "film-audio-workflow-"));
@@ -88,6 +89,24 @@ try {
   assert.equal(refreshReview.status, 0, refreshReview.stderr);
   const audioQc = JSON.parse(fs.readFileSync(path.join(root, "07_delivery/audio-qc.json"), "utf8"));
   assert.ok(Object.values(audioQc.checks).every((check) => check.status === "na"), "重跑不能把有效 na 验收重置为 pending");
+  write("00_producer/project.json", { episodes: 2, channels: { route: "A" } });
+  write("00_producer/canvas-workflow.json", { episodes: {} });
+  write("04_storyboard/storyboard.json", { shots: [
+    { shot_id: "S001", episode_id: 1, voice_file: "05_audio/voice/L001.wav" },
+    { shot_id: "S002", episode_id: 2, voice_file: "05_audio/voice/L002.wav" },
+  ] });
+  const sign = episode => spawnSync(process.execPath, [path.join(scripts, "voice_acceptance.mjs"), "--project", root,
+    "--episode", episode, "--approve", "--note", "分集试听测试"], { encoding: "utf8" });
+  assert.equal(sign("E01").status, 0);
+  assert.equal(sign("E02").status, 2);
+  assert.deepEqual(voiceAcceptanceProblems(root, episodeScope(root, "E01")), []);
+  assert.ok(voiceAcceptanceProblems(root).length);
+  write("05_audio/voice/L002.wav", "second");
+  assert.equal(sign("E02").status, 0);
+  assert.deepEqual(voiceAcceptanceProblems(root), []);
+  write("05_audio/voice/L002.wav", "edited");
+  assert.ok(voiceAcceptanceProblems(root).length);
+  assert.deepEqual(voiceAcceptanceProblems(root, episodeScope(root, "E01")), []);
   console.log("audio-workflow.test：全部通过");
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

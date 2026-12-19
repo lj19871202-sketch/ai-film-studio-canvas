@@ -18,6 +18,8 @@ import {
   uiApprovalProblems,
 } from "../lib/ui-generation.mjs";
 import { beginGeneration, updateGeneration } from "../lib/generation-journal.mjs";
+import { WorkflowState, WORKFLOW_STAGES } from "../lib/workflow-state.mjs";
+import { digest } from "../lib/canvas-runtime.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const skillDir = path.resolve(here, "..", "..");
@@ -619,6 +621,45 @@ try {
   assert.equal(currentVideoPlan.tasks.length, 0, "已落盘且未过期的视频不应重复提交");
 
   const retryProject = path.join(root, "retry-project");
+  const series = path.join(root, "series");
+  const save = (file, data) => {
+    const target = path.join(series, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, typeof data === "string" ? data : JSON.stringify(data));
+  };
+  const options = JSON.parse(fs.readFileSync(path.join(sourceProject, "00_producer/project.json")));
+  save("00_producer/project.json", { ...options, episodes: 2, channels: { route: "A" } });
+  const shots = [{ shot_id: "S001", episode_id: 1 }, { shot_id: "S002", episode_id: 2 }];
+  save("04_storyboard/storyboard.json", { shots });
+  save("06_video/video-tasks.json", { tasks: shots.map(shot => ({ ...shot, status: "configured", prompt: shot.shot_id })) });
+  const frames = shots.map(({ shot_id }) => ({ shot_id, frame_ready: true, frame_file: `05_assets/frames/${shot_id}.png` }));
+  save("05_assets/frame-tasks.json", { tasks: frames });
+  save("04_storyboard/must-hit.json", { shots: frames.map(frame => ({ ...frame, status: "no-checklist", visual_file: frame.frame_file, visual_sha256: digest(frame.shot_id) })) });
+  for (const frame of frames) save(frame.frame_file, frame.shot_id);
+  save("evidence.png", "test");
+  const shared = new WorkflowState(series);
+  for (const stage of WORKFLOW_STAGES.slice(0, 8)) {
+    shared.start(stage.id);
+    shared.finish(stage.id, "passed", stage.manual ? { approval: { note: "fixture" } } : {});
+  }
+  for (const [index, episode] of ["E01", "E02"].entries()) {
+    const workflow = new WorkflowState(series, null, { episode });
+    workflow.start("frames");
+    workflow.finish("frames", "awaiting_approval");
+    workflow.approve("frames", "测试");
+    workflow.start("videos");
+    const plan = await buildUiPlan({ project: series, stage: "videos", episode, skillDir });
+    assert.deepEqual(plan.tasks.map(task => task.shot_id), [shots[index].shot_id]);
+    workflow.finish("videos", "awaiting_ui");
+    beginUiGeneration({ project: series, episode, fromUser: true, budgetNote: "测试" });
+    if (!index) markUiTask({ project: series, episode, id: "S001", status: "submitting", evidence: "evidence.png" });
+  }
+  assert.equal(readUiPlan(series, "E01").tasks[0].status, "submitting");
+  assert.equal(readUiPlan(series, "E02").tasks[0].status, "pending_ui_submit");
+  assert.throws(() => markUiTask({ project: series, episode: "E02", id: "S001", status: "submitting", evidence: "evidence.png" }), /找不到任务/);
+  save("05_assets/frames/S002.png", "changed");
+  assert.throws(() => markUiTask({ project: series, episode: "E02", id: "S002", status: "submitting", evidence: "evidence.png" }), /前置阶段/);
+  assert.deepEqual(uiApprovalProblems(series, readUiPlan(series, "E01")), []);
   fs.mkdirSync(path.join(retryProject, "00_producer"), { recursive: true });
   fs.writeFileSync(path.join(retryProject, "00_producer/project.json"), JSON.stringify({
     title: "视频重试预算测试",

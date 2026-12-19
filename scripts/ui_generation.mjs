@@ -2,6 +2,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "./lib/ffmpeg.mjs";
+import { episodeScope, lockEpisodeCommand } from "./lib/episode-scope.mjs";
 import {
   GENERATION_SOURCE_INTAKE,
   approveUiVideoRetry,
@@ -32,6 +33,7 @@ if (args.help) {
                                         视频达到生成上限后，人工批准一次额外生成
   --reconcile [--stage <阶段>]          从画布节点回填已完成的媒体并更新台账
   --status                              只读查看计划进度
+  --episode E01                         分集生产所有操作须带同一集号
 
 计划文件：00_producer/ui-generation-plan.json
 授权文件：00_producer/ui-generation-approval.json
@@ -114,10 +116,14 @@ function targetText(target) {
 }
 
 try {
+  const scope = episodeScope(project, args.episode);
+  const episode = scope?.id;
+  if (scope && (args.plan || args.begin || args.mark || args.reconcile || args["approve-retry"])) lockEpisodeCommand(project, "ui-generation");
+  if (scope && args["approve-retry"] && !scope.ids.has(args["approve-retry"])) throw new Error("重试镜号不属于本集。");
   if (args.plan) {
     const stage = String(args.stage || "").trim();
     if (!stage) throw new Error("--plan 需要 --stage assets|frames|videos");
-    const plan = await buildUiPlan({ project, stage, skillDir });
+    const plan = await buildUiPlan({ project, stage, skillDir, episode, shots: args.shots, maxShots: args["max-shots"] });
     if (args.json) console.log(JSON.stringify(plan, null, 2));
     else {
       console.log(`已生成界面生成计划：${plan.tasks.length} 个节点。`);
@@ -149,6 +155,7 @@ try {
   } else if (args.begin) {
     if (!args["allow-paid"]) throw new Error("--begin 需要 --allow-paid，表示用户已授权本轮界面提交计费。");
     const approval = beginUiGeneration({
+      episode,
       project,
       stage: args.stage ? String(args.stage) : "",
       budgetNote: args["budget-note"],
@@ -158,6 +165,7 @@ try {
   } else if (args.mark) {
     const status = String(args.status || "").trim();
     const task = markUiTask({
+      episode,
       project,
       id: String(args.mark),
       status,
@@ -179,6 +187,7 @@ try {
     );
   } else if (args.reconcile) {
     const result = await reconcileUiGeneration({
+      episode,
       project,
       stage: args.stage ? String(args.stage) : "",
       skillDir,
@@ -187,7 +196,7 @@ try {
     else console.log(`回填完成：就绪 ${result.ready}/${result.total}，待完成 ${result.pending}，失败 ${result.failed}。`);
     if (result.pending > 0 || result.failed > 0) process.exitCode = 3;
   } else {
-    const plan = readUiPlan(project);
+    const plan = readUiPlan(project, episode);
     if (args.json) console.log(JSON.stringify({ plan, problems: uiPlanProblems(plan) }, null, 2));
     else printStatus(plan, project);
   }

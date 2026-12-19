@@ -5,6 +5,8 @@ import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { normalizeMustHit } from "./lib/shot-contract.mjs";
 import { findFrameFile } from "./lib/timeline.mjs";
 import { reviewedVisualOf } from "./lib/shot-quality.mjs";
+import { frameSamples } from "./lib/frame-sampling.mjs";
+import { episodeScope, lockEpisodeCommand, scopedShotIds } from "./lib/episode-scope.mjs";
 
 /**
  * MUST-HIT 逐镜验收。
@@ -21,6 +23,9 @@ if (args.help) {
   --board <相对路径>   分镜文件，默认 04_storyboard/storyboard.json
   --out <相对路径>     报告文件，默认 04_storyboard/must-hit.json
   --mark "S001=pass,S002=fail"   记录验收结论
+  --episode E01     仅复核本集并合并其他集已有记录
+  --sample          本集低风险同参考空镜每四镜抽一镜，其他镜逐镜登记
+  --check-history   只读核对旧视频绑定与首帧审批，不写入结论
   --note <文字>        给本次标记附一句说明
   --strict             有 pending 或 fail 时退出码 2
   --json               终端只输出 JSON
@@ -36,6 +41,9 @@ if (!args.project || args.project === true) {
 }
 
 const project = path.resolve(String(args.project));
+const scope = episodeScope(project, args.episode);
+if (args.sample && !scope) throw new Error("--sample 需要 --episode E01 等集号。");
+if (scope && !args["check-history"]) lockEpisodeCommand(project, "frames");
 const configFile = path.join(project, "00_producer/project.json");
 const frameOnly = fs.existsSync(configFile) && JSON.parse(fs.readFileSync(configFile, "utf8").replace(/^\uFEFF/, ""))?.channels?.route === "A";
 const boardFile = path.resolve(project, args.board || "04_storyboard/storyboard.json");
@@ -51,7 +59,8 @@ function readJson(file, fallback) {
 }
 
 const board = readJson(boardFile, null);
-const shots = (Array.isArray(board) ? board : board?.shots) || [];
+const allShots = (Array.isArray(board) ? board : board?.shots) || [];
+const shots = scope?.shots || allShots;
 if (shots.length === 0) {
   console.error("storyboard.json 没有镜头。");
   process.exit(1);
@@ -78,10 +87,18 @@ if (typeof args.mark === "string") {
     marks.set(id, status);
   }
 }
+if (scope && marks.size) scopedShotIds(scope, [...marks.keys()].join(","));
+const signed = readJson(path.join(project, "04_storyboard/frame-approval.json"), null);
+const history = [];
 
 const rows = shots.map((shot, index) => {
   const shotId = String(shot.shot_id || `S${String(index + 1).padStart(3, "0")}`);
   const items = normalizeMustHit(shot);
+  const relay = scope?.relays.get(shotId);
+  if (relay) {
+    if (marks.has(shotId)) throw new Error(shotId + " 使用上镜尾帧，待视频阶段验证，不可标为独立首帧通过。");
+    return { shot_id: shotId, must_hit: [], status: "relay", relay, frame_ready: false, visual_file: null, visual_sha256: null };
+  }
   const frame = findFrameFile(project, shotId)?.relative || null;
   const clipRel = `06_video/clips/${shotId}.mp4`;
   const clip = fs.existsSync(path.resolve(project, clipRel)) ? clipRel : null;
@@ -92,21 +109,29 @@ const rows = shots.map((shot, index) => {
   const visualReady = (!frameOnly && Boolean(clip)) || frameReady;
   const old = previousById.get(shotId);
   const visual = reviewedVisualOf(project, shotId, frameOnly);
+  const changed = old && (old.visual_file !== visual.file || old.visual_sha256 !== visual.sha256);
+  const legacyVideo = frameOnly && /\.(mp4|mov|webm|mkv)$/i.test(old?.visual_file || "");
+  if (changed) {
+    const prior = signed?.shots?.[shotId];
+    history.push({ shot_id: shotId, previous: old.visual_file, current: visual.file,
+      kind: legacyVideo ? "video-binding" : "changed-frame",
+      prior_frame_match: Boolean(frameReady && signed?.result === "pass" && signed.confirmed_at && signed.note && prior?.file === visual.file && prior.sha256 === visual.sha256) });
+  }
   let status = old?.status || "pending";
   // 清单改过就必须重新验收，不能沿用上一次的 pass。
   if (old && JSON.stringify(old.must_hit || []) !== JSON.stringify(items)) {
     status = "pending";
   }
-  if (old && (old.visual_file !== visual.file || old.visual_sha256 !== visual.sha256)) {
+  if (changed) {
     status = "pending";
   }
   if (items.length > 0 && !visualReady) status = "pending";
-  if (items.length === 0) status = "no-checklist";
+  if (items.length === 0 && !(scope && ["pass", "fail"].includes(status))) status = "no-checklist";
   if (marks.has(shotId)) {
     const requested = marks.get(shotId);
     status = requested === "pass" && !visualReady ? "pending" : requested;
   }
-  const note = marks.has(shotId) && typeof args.note === "string" ? args.note : old?.note || "";
+  const note = marks.has(shotId) && typeof args.note === "string" ? args.note : changed ? "" : old?.note || "";
   return {
     shot_id: shotId,
     must_hit: items,
@@ -117,42 +142,71 @@ const rows = shots.map((shot, index) => {
     visual_file: visual.file,
     visual_sha256: visual.sha256,
     status,
-    checked_at: marks.has(shotId) ? new Date().toISOString() : old?.checked_at || null,
+    checked_at: marks.has(shotId) ? new Date().toISOString() : changed ? null : old?.checked_at || null,
+    ...(legacyVideo ? { prior_video_review: { file: old.visual_file, sha256: old.visual_sha256, status: old.status, note: old.note, checked_at: old.checked_at } }
+      : old?.prior_video_review ? { prior_video_review: old.prior_video_review } : {}),
     note,
   };
 });
 
-const summary = {
-  total: rows.length,
-  pass: rows.filter((row) => row.status === "pass").length,
-  fail: rows.filter((row) => row.status === "fail").length,
-  pending: rows.filter((row) => row.status === "pending").length,
-  skip: rows.filter((row) => row.status === "skip").length,
-  no_checklist: rows.filter((row) => row.status === "no-checklist").length,
-};
+if (args["check-history"]) {
+  console.log(JSON.stringify({ total: rows.length, mismatched: history.length, prior_frame_matches: history.filter(row => row.prior_frame_match).length, history }, null, 2));
+  process.exit(0);
+}
+if (scope && (args.sample || rows.some(row => previousById.get(row.shot_id)?.sample))) {
+  const checks = new Map(rows.map(row => [row.shot_id, { ...row, sample: previousById.get(row.shot_id)?.sample }]));
+  const plan = frameSamples(project, scope, frameTasks, checks);
+  for (const row of rows) {
+    if (row.relay) continue;
+    const sample = plan.get(row.shot_id);
+    if (sample) row.sample = sample;
+    if (!row.frame_ready || !row.visual_sha256) row.status = "pending";
+    else if (!["pass", "fail"].includes(row.status)) {
+      row.status = sample && sample.anchor !== row.shot_id ? "sampled" : "pending";
+    }
+  }
+}
+function summarize(rows) {
+  return {
+    total: rows.length,
+    pass: rows.filter((row) => row.status === "pass").length,
+    fail: rows.filter((row) => row.status === "fail").length,
+    pending: rows.filter((row) => row.status === "pending").length,
+    skip: rows.filter((row) => row.status === "skip").length,
+    sampled: rows.filter(row => row.status === "sampled").length,
+    relay: rows.filter(row => row.status === "relay").length,
+    no_checklist: rows.filter((row) => row.status === "no-checklist").length,
+  };
+}
+const summary = summarize(rows);
+const merged = new Map(previousById);
+for (const row of rows) merged.set(row.shot_id, row);
+const allRows = scope ? allShots.map(shot => merged.get(shot.shot_id)).filter(Boolean) : rows;
 const payload = {
   generated_at: new Date().toISOString(),
   project,
   board: path.relative(project, boardFile).replaceAll("\\", "/"),
-  summary,
-  shots: rows,
+  summary: summarize(allRows),
+  shots: allRows,
 };
 ensureDir(path.dirname(outFile));
-fs.writeFileSync(outFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+const temp = `${outFile}.${process.pid}.tmp`;
+fs.writeFileSync(temp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+fs.renameSync(temp, outFile);
 
-const MARK = { pass: "通过", fail: "失败", pending: "待验收", skip: "跳过", "no-checklist": "无清单" };
+const MARK = { relay: "待视频接力", sampled: "由样本覆盖", pass: "通过", fail: "失败", pending: "待验收", skip: "跳过", "no-checklist": "无清单" };
 const md = `# MUST-HIT 逐镜验收
 
 - 生成时间：${payload.generated_at}
 - 项目：\`${project}\`
-- 镜头：${summary.total} 个；通过 ${summary.pass}；失败 ${summary.fail}；待验收 ${summary.pending}；无清单 ${summary.no_checklist}
+- 镜头：${summary.total} 个；通过 ${summary.pass}；失败 ${summary.fail}；待验收 ${summary.pending}；无清单 ${summary.no_checklist}；抽检覆盖 ${summary.sampled}；接力 ${summary.relay}
 
 | 镜头 | 状态 | 清单 | 首帧 | 片段 |
 |---|---|---|---|---|
 ${rows
   .map(
     (row) =>
-      `| ${row.shot_id} | ${MARK[row.status]} | ${row.must_hit.length} | ${row.frame_ready ? "有" : "缺"} | ${row.clip ? "有" : "缺"} |`,
+      `| ${row.shot_id} | ${MARK[row.status]} ${row.sample?.anchor || row.relay?.from || ""} | ${row.must_hit.length} | ${row.frame_ready ? "有" : "缺"} | ${row.clip ? "有" : "缺"} |`,
   )
   .join("\n")}
 
@@ -172,16 +226,16 @@ ${row.note ? `- 备注：${row.note}` : ""}`,
 
 * 验收记录用 \`--mark "S001=pass,S002=fail"\` 写回；agent 必须先看首帧或片段，再打标。
 `;
-const mdFile = outFile.replace(/\.json$/i, ".md");
+const mdFile = outFile.replace(/\.json$/i, scope ? `-${scope.id}.md` : ".md");
 fs.writeFileSync(mdFile, md, "utf8");
 
 if (args.json) {
-  console.log(JSON.stringify(payload, null, 2));
+  console.log(JSON.stringify({ ...payload, summary, shots: rows }, null, 2));
 } else {
   console.log(`验收清单：${outFile}`);
   console.log(`可读报告：${mdFile}`);
   console.log(
-    `镜头 ${summary.total} 个；通过 ${summary.pass}；失败 ${summary.fail}；待验收 ${summary.pending}；无清单 ${summary.no_checklist}`,
+    `镜头 ${summary.total} 个；通过 ${summary.pass}；失败 ${summary.fail}；待验收 ${summary.pending}；无清单 ${summary.no_checklist}；抽检覆盖 ${summary.sampled}；接力 ${summary.relay}`,
   );
   for (const row of rows) {
     const mark = row.status === "pass" ? "✓" : row.status === "fail" ? "✗" : "·";

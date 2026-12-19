@@ -5,6 +5,8 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { CanvasRuntime, readJson } from "./lib/canvas-runtime.mjs";
 import { parseArgs } from "./lib/ffmpeg.mjs";
+import { episodeScope, scopedShotIds } from "./lib/episode-scope.mjs";
+import { findFrameFile } from "./lib/timeline.mjs";
 import { WORKFLOW_STAGES, WorkflowState, stageProblems, deliveryUnits } from "./lib/workflow-state.mjs";
 import { batchEnabled, stateFile } from "./lib/batch-acceptance.mjs";
 import { qualityGateProblems } from "./lib/quality-gate.mjs";
@@ -43,6 +45,8 @@ if (args.help || !args.project) {
   node scripts/canvas_workflow.mjs --project <项目> --check
   node scripts/canvas_workflow.mjs --project <项目> [--stage <阶段>]
   node scripts/canvas_workflow.mjs --project <项目> --approve <阶段> --note "<人工依据>"
+  node scripts/canvas_workflow.mjs --project <系列> --episode E01 --stage frames --concurrency 2 --detach
+  路线 A 的 --check、--stage frames|videos|render|review|publish 和 --approve frames|review|publish 支持 --episode E01。
   node scripts/canvas_workflow.mjs --project <项目> --stage <阶段> --detach [--allow-paid]
   node scripts/canvas_workflow.mjs --project <项目> --stage <阶段> --foreground
   node scripts/canvas_workflow.mjs --project <项目> --job-status [批次ID]
@@ -64,6 +68,30 @@ generation_submit=computer-use 时，assets/frames/videos 只配置并停在 awa
 }
 
 const project = path.resolve(String(args.project));
+function reject(message) {
+  console.error(message);
+  process.exit(2);
+}
+if (Object.keys(args).some(key => key.startsWith("episode="))) reject("请使用 --episode E01。");
+let scope;
+try {
+  scope = episodeScope(project, args.episode);
+  if (scope && !args.check && !["frames", "videos", "render", "review", "publish"].includes(args.stage || args.approve)) reject("分集生产请指定 frames 至 publish 的单个阶段。");
+  if (scope && ["render", "review", "publish"].includes(args.stage || args.approve) && (args.shots || args["max-shots"])) reject("分集交付必须覆盖本集全部镜头。");
+  if (scope && (args.prepare || args.deliver || args["job-resume"])) reject("分集执行一次一个阶段，恢复批次自动沿用原集号。");
+  if (scope && ["frames", "videos"].includes(args.stage || args.approve)) args.shots = scopedShotIds(scope, args.shots).join(",");
+} catch (error) { reject(error.message); }
+const episodeArgs = scope ? ["--episode", scope.id] : [];
+const scopeFlag = scope ? ` --episode ${scope.id}` : "";
+const producerDir = scope ? `00_producer/episodes/${scope.id}` : "00_producer";
+const frameConfigPath = `${producerDir}/frame-config.json`;
+const uiPlanPath = `${producerDir}/ui-generation-plan.json`;
+const videoArgs = [...episodeArgs, ...(args.shots ? ["--shots", String(args.shots)] : []),
+  ...(args["max-shots"] ? ["--max-shots", String(args["max-shots"])] : [])];
+const uiArgs = scope ? videoArgs : [];
+const concurrency = Number(args.concurrency ?? 1);
+if (args.concurrency != null && (args.stage !== "frames" || args.concurrency === true || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8)) reject("首帧并发请使用 --stage frames --concurrency 1–8。");
+if (args["max-shots"] != null && !/^[1-9]\d*$/.test(String(args["max-shots"]))) reject("--max-shots 必须为正整数。");
 const tasksFile = path.join(project, "05_assets/asset-tasks.json");
 const CANVAS_STAGES = new Set(["canvas", "assets", "frames", "videos", "render", "review", "publish"]);
 
@@ -144,8 +172,10 @@ function launchJob(id, stage, { resume = false } = {}) {
   if (args.resume) childArgs.push("--resume");
   if (stage === "assets" && args["resume-assets"]) childArgs.push("--resume-assets");
   if (args["max-assets"]) childArgs.push("--max-assets", String(args["max-assets"]));
-  if (args.shots) childArgs.push("--shots", String(args.shots));
-  if (args["max-shots"]) childArgs.push("--max-shots", String(args["max-shots"]));
+  for (const key of ["episode", "shots", "max-shots", "concurrency"]) {
+    const value = source.args?.[key];
+    if (value != null) childArgs.push(`--${key}`, String(value));
+  }
   if (args["force-frames"]) childArgs.push("--force-frames");
   if (args.timeout) childArgs.push("--timeout", String(args.timeout));
   if (args["image-model"]) childArgs.push("--image-model", String(args["image-model"]));
@@ -172,7 +202,7 @@ if (args.detach) {
     console.error("--detach 一次只执行一个阶段；请改用 --stage <阶段>，不要与 --prepare/--deliver/--approve/--check 同用。");
     process.exit(1);
   }
-  const probe = new WorkflowState(project, null, { readOnly: true });
+  const probe = new WorkflowState(project, null, { readOnly: true, episode: scope?.id });
   const stage = args.stage ? String(args.stage) : probe.inspect().next;
   if (!stage || !WORKFLOW_STAGES.some((item) => item.id === stage)) {
     console.error(`未知阶段 ${stage || "(空)"}。`);
@@ -184,6 +214,9 @@ if (args.detach) {
       console.error("当前项目未授权付费；请先通过 new_project.mjs --brief 确认 budget。");
       process.exit(2);
     }
+  }
+  if (scope || (probe.state.episodes && (probe.episodeDelivery || ["frames", "videos"].includes(stage)))) {
+    try { probe.assertReady(stage); } catch (error) { reject(error.message); }
   }
   assertCanvasSelection(stage);
   guardActiveJob(project);
@@ -238,7 +271,6 @@ if (args["job-resume"]) {
   process.exit(0);
 }
 
-const workflow = new WorkflowState(project, null, { readOnly: Boolean(args.check) });
 const activeJob = args["run-job"] ? loadJob(project, String(args["run-job"])) : null;
 if (activeJob && activeJob.batch_id !== process.env.AI_FILM_JOB_ID) guardActiveJob(project, activeJob.stage);
 const LONG_STAGES = new Set(["canvas", "assets", "frames", "videos", "render", "review", "publish"]);
@@ -250,28 +282,20 @@ if (activeJob && args.stage && String(args.stage) !== activeJob.stage) {
   console.error(`批次 ${activeJob.batch_id} 属于 ${activeJob.stage}，与 --stage ${args.stage} 不一致。`);
   process.exit(1);
 }
+if (activeJob && (activeJob.args?.episode !== scope?.id || (scope && activeJob.args.shots !== args.shots))) reject("后台任务集号或镜号与原批次不一致。");
 
 if (args.check) {
+  const workflow = new WorkflowState(project, null, { readOnly: true, episode: scope?.id });
   console.log(JSON.stringify({ project, canvas_selection_problems: canvasSelectionProblems(project), canvas_credential_problems: canvasCredentialProblems(project), ...workflow.inspect() }, null, 2));
   process.exit(0);
 }
-
-const workflowView = workflow.inspect();
-const resumeReview = (!activeJob || activeJob.stage === "videos") && workflowView.next === "videos" && batchEnabled(project) && !stageProblems(project, "videos").length;
-const deliverStages = [...(resumeReview ? ["videos"] : []), "render", "review", "publish"];
-const deliverStart = deliverStages.findIndex((id) => workflowView.stages[id].status !== "passed");
-const planned = activeJob ? [activeJob.stage]
-  : args.stage ? [String(args.stage)]
-    : args.prepare ? ["canvas", "assets", "frames", ...(args["generate-video"] ? ["videos"] : [])]
-      : args.deliver ? deliverStages.slice(deliverStart < 0 ? deliverStages.length : deliverStart)
-        : [workflowView.next].filter(Boolean);
 
 // 同一项目同一时刻只允许一个执行入口。--detach / --job-resume 的父进程
 // 只负责启动子进程，由子进程拿锁；前台、--approve 和 --run-job 都在这里拿。
 let projectLockToken = null;
 try {
   const lock = acquireProjectLock(project, {
-    stage: activeJob?.stage || planned[0] || "workflow",
+    stage: activeJob?.stage || args.stage || args.approve || "workflow",
     batchId: activeJob?.batch_id || null,
   });
   projectLockToken = lock.token;
@@ -283,6 +307,7 @@ try {
   process.exit(error.code || 2);
 }
 
+const workflow = new WorkflowState(project, null, { episode: scope?.id });
 if (args.approve) {
   try {
     const id = String(args.approve);
@@ -291,12 +316,22 @@ if (args.approve) {
     process.exit(0);
   } catch (error) { console.error(error.message); process.exit(error.code || 1); }
 }
+const workflowView = workflow.inspect();
+const resumeReview = (!activeJob || activeJob.stage === "videos") && workflowView.next === "videos" && batchEnabled(project) && !stageProblems(project, "videos", { scope }).length;
+const deliverStages = [...(resumeReview ? ["videos"] : []), "render", "review", "publish"];
+const deliverStart = deliverStages.findIndex((id) => workflowView.stages[id].status !== "passed");
+const planned = activeJob ? [activeJob.stage]
+  : args.stage ? [String(args.stage)]
+    : args.prepare ? ["canvas", "assets", "frames", ...(args["generate-video"] ? ["videos"] : [])]
+      : args.deliver ? deliverStages.slice(deliverStart < 0 ? deliverStages.length : deliverStart)
+        : [workflowView.next].filter(Boolean);
 function selectedStages() {
   return planned;
 }
 for (const id of selectedStages()) if (!workflowView.stages[id]) { console.error(`未知阶段 ${id}`); process.exit(1); }
 const firstStage = selectedStages()[0];
 if (firstStage) {
+  if (!scope && workflow.state.episodes && (["frames", "videos"].includes(firstStage) || workflow.episodeDelivery && ["render", "review", "publish"].includes(firstStage))) reject("当前系列已按集生产，请指定 --episode E01 等集号。");
   const stage = workflowView.stages[firstStage];
   if (stage.status === "blocked") { console.error(`${firstStage} 不能执行：${stage.reason}`); process.exit(2); }
   if (args.deliver && !resumeReview && ["awaiting_approval", "awaiting_ui"].includes(stage.status)) {
@@ -385,18 +420,19 @@ function assetCounts() {
 }
 
 function frameCounts() {
-  const tasks = readJson(path.join(project, "05_assets/frame-tasks.json"), {}).tasks;
+  const allTasks = readJson(path.join(project, "05_assets/frame-tasks.json"), {}).tasks;
+  const tasks = scope ? allTasks?.filter(task => scope.ids.has(task.shot_id) && !scope.relays.has(task.shot_id)) : allTasks;
   if (!Array.isArray(tasks) || tasks.length === 0) return null;
   const ready = tasks.filter((task) => task.frame_ready === true);
   const failed = tasks.filter((task) => task.status === "frame-missing");
   const blocked = tasks.filter((task) => task.status === "blocked");
   return {
-    total: tasks.length,
+    total: scope?.ids.size || tasks.length,
     generated: ready.length,
-    skipped: 0,
+    skipped: scope?.relays.size || 0,
     failed: failed.length,
     timeout: 0,
-    pending: tasks.length - ready.length - failed.length,
+    pending: (scope?.ids.size || tasks.length) - (scope?.relays.size || 0) - ready.length - failed.length,
     anomalies: [...failed, ...blocked].slice(0, 20).map((task) => ({
       id: task.shot_id,
       kind: task.status === "blocked" ? "blocked" : "frame-missing",
@@ -409,7 +445,7 @@ function buildSummary(stageId, stageState, error) {
   const counts = stageId === "assets" ? assetCounts() : null;
   const frames = stageId === "frames" ? frameCounts() : null;
   const frameConfig = stageId === "frames" && stageState?.configuration_pending
-    ? readJson(path.join(project, "00_producer/frame-config.json"), {})
+    ? readJson(path.join(project, frameConfigPath), {})
     : null;
   const status = frameConfig ? "configured" : error ? "failed"
     : stageState?.status === "passed" ? "passed"
@@ -432,7 +468,7 @@ function buildSummary(stageId, stageState, error) {
     : status === "awaiting_approval"
       ? `人工确认：node scripts/canvas_workflow.mjs --project <项目> --approve ${stageId} --note "<依据>"`
       : status === "awaiting_ui"
-        ? `Computer Use：核对 00_producer/ui-generation-plan.json；取得用户授权后运行 ui_generation.mjs --begin --stage ${stageId} --allow-paid --from-user --budget-note "<额度>"，按计划点击并逐项 --mark --evidence；完成后运行 ui_generation.mjs --reconcile --stage ${stageId}，再重跑本阶段。`
+        ? `Computer Use：核对 ${uiPlanPath}；取得用户授权后运行 ui_generation.mjs --begin --stage ${stageId} --allow-paid --from-user --budget-note "<额度>"，按计划点击并逐项 --mark --evidence；完成后运行 ui_generation.mjs --reconcile --stage ${stageId}，再重跑本阶段。`
       : stageId === "assets"
         ? `继续：node scripts/canvas_workflow.mjs --project <项目> --job-resume ${activeJob?.batch_id || "<批次ID>"}`
         : `重跑：node scripts/canvas_workflow.mjs --project <项目> --stage ${stageId}`;
@@ -447,8 +483,8 @@ function buildSummary(stageId, stageState, error) {
     timeout: counts?.timeout ?? frames?.timeout ?? 0,
     pending: stageState?.quality?.pending ?? counts?.pending ?? frames?.pending ?? frameConfig?.pending?.length ?? 0,
     anomalies,
-    next,
-    report_path: stageState?.quality ? stateFile : stageId === "assets" ? "05_assets/asset-tasks.json" : stageState?.configuration_pending ? "00_producer/frame-config.json" : null,
+    next: scope ? `本集操作均带${scopeFlag}。${next}` : next,
+    report_path: stageState?.quality ? stateFile : stageId === "assets" ? "05_assets/asset-tasks.json" : stageState?.configuration_pending ? frameConfigPath : null,
   };
 }
 
@@ -494,6 +530,7 @@ async function publishRuntimeNode() {
     version: 2,
     canvas: target.canvasId,
     project: path.basename(project),
+    ...(scope ? { episode: scope.id } : {}),
     stages: Object.fromEntries(Object.entries(current.stages).map(([key, value]) => [key, value.status])),
     next: current.next,
     mediaTransport: "workspace-file-references",
@@ -504,12 +541,12 @@ async function publishRuntimeNode() {
 
 async function refreshUiPlan(stage) {
   jobPhase(`${stage}:ui-plan`);
-  await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", stage]);
-  const plan = readUiPlan(project);
+  await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", stage, ...uiArgs]);
+  const plan = readUiPlan(project, scope?.id);
   const problems = plan?.tasks?.length ? uiApprovalProblems(project, plan) : [];
   if (problems.length) {
     workflow.finish(stage, "awaiting_ui", {
-      evidence: "00_producer/ui-generation-plan.json",
+      evidence: uiPlanPath,
       reason: `界面计划已变化，需要重新授权：${problems.join("；")}`,
     });
     return null;
@@ -536,6 +573,7 @@ async function configureUiStage(stage) {
       "--project", project,
       "--frames-only",
       "--keep-frame-nodes",
+      ...episodeArgs,
       ...(args.shots ? ["--shots", String(args.shots)] : []),
       ...(args["max-shots"] ? ["--max-shots", String(args["max-shots"])] : []),
       ...(args["force-frames"] ? ["--force-frames"] : []),
@@ -544,8 +582,8 @@ async function configureUiStage(stage) {
   }
   if (stage === "videos") {
     jobPhase("videos:ui-configure");
-    await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
-    await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1"]);
+    await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1", ...episodeArgs]);
+    await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...videoArgs]);
   }
 }
 
@@ -553,28 +591,65 @@ async function refreshOrReconfigureUiPlan(stage) {
   try {
     return await refreshUiPlan(stage);
   } catch (error) {
+    if (scope) throw error;
     console.warn(`界面计划刷新失败，将按当前台账重建节点：${error.message}`);
     await configureUiStage(stage);
     return refreshUiPlan(stage);
   }
 }
 
+function readyForLocalFrameReview() {
+  if (!scope || args["force-frames"] || args["allow-paid"]) return false;
+  if (readUiPlan(project, scope.id)?.tasks.some(task => task.status !== "reconciled")) return false;
+  const tasks = readJson(path.join(project, "05_assets/frame-tasks.json"))?.tasks || [];
+  const byId = new Map(tasks.map(task => [task.shot_id, task]));
+  return scope.shots.every(shot => {
+    if (scope.relays.has(shot.shot_id)) return true;
+    const task = byId.get(shot.shot_id);
+    return task?.frame_ready === true && task.frame_file && task.frame_file === findFrameFile(project, shot.shot_id)?.relative;
+  });
+}
+
+async function reviewFrames() {
+  jobPhase("frames:sheets");
+  if (scope) await runtime.run("make_review_sheets.mjs", ["--project", project, "--input", "05_assets/frames", "--out", `05_assets/review/ai/${scope.id}`, ...episodeArgs]);
+  else await runtime.run("make_review_sheets.mjs", ["--project", project, "--input", "05_assets/frames", "--out", "05_assets/review/ai"]);
+  jobPhase("frames:audit");
+  await runtime.run("audit_must_hit.mjs", ["--project", project, ...episodeArgs]);
+}
+
 async function execute(id) {
   const previous = workflow.inspect().stages[id];
   const uiGenerationMode = uiGenerationModeFor(id);
+  if (scope) {
+    const legacy = readUiPlan(project);
+    if (legacy?.tasks.some(task => !["reconciled", "failed"].includes(task.status))) throw Object.assign(new Error("全剧界面计划尚未完成，先对账后再切换分集生产。"), { code: 2 });
+    const plan = readUiPlan(project, scope.id);
+    if (plan?.tasks.some(task => !["reconciled", "failed"].includes(task.status)) && (plan.stage !== id || !uiGenerationMode)) {
+      throw Object.assign(new Error(`${scope.id} 仍有待回填的 ${plan.stage} 计划，先完成对账。`), { code: 2 });
+    }
+  }
   workflow.start(id);
   try {
     if (id === "videos" && config.channels?.route !== "C") {
-      const problems = voiceAcceptanceProblems(project);
+      const problems = voiceAcceptanceProblems(project, scope);
       if (problems.length) throw Object.assign(new Error(`付费视频前声音闸门未通过：\n${problems.join("\n")}`), { code: 2 });
     }
     if (id === "render") {
-      const batch = qualityGateProblems(project);
+      const batch = qualityGateProblems(project, id, null, scope);
       if (batch.length) throw Object.assign(new Error(batch.join("\n")), { code: 2 });
-      const problems = [...voiceAcceptanceProblems(project), ...audioSourceProblems(project)];
+      const problems = [...voiceAcceptanceProblems(project, scope), ...audioSourceProblems(project, scope)];
       if (problems.length) throw Object.assign(new Error(`渲染前声音闸门未通过：\n${problems.join("\n")}`), { code: 2 });
     }
-    const reviewOnly = id === "videos" && batchEnabled(project) && !stageProblems(project, id).length;
+    const reviewOnly = id === "videos" && batchEnabled(project) && !stageProblems(project, id, { scope }).length;
+    if (id === "frames" && readyForLocalFrameReview()) {
+      await reviewFrames();
+      const problems = stageProblems(project, id, { scope, pendingMarks: true });
+      workflow.finish(id, problems.length ? "failed" : "awaiting_approval", {
+        evidence: `05_assets/review/ai/${scope.id}/index.md`, ...(problems.length ? { error: problems.join("\n") } : {}),
+      });
+      return;
+    }
     if (id === "videos" && !reviewOnly && (args.deliver || resumeReview || ["videos:review", "videos:media"].includes(activeJob?.phase))) throw Object.assign(new Error("视频输入变化，恢复审核不能提交生成，请先核对 videos"), { code: 2 });
     if (!reviewOnly) await assertCanvasContract(id);
     if (["intake", "spec", "channels", "style", "script", "storyboard"].includes(id)) {
@@ -631,7 +706,7 @@ async function execute(id) {
             const reconciled = await reconcileUiGeneration({ project, stage: "assets", skillDir });
             if (reconciled.pending > 0 || reconciled.failed > 0) {
               workflow.finish(id, "awaiting_ui", {
-                evidence: "00_producer/ui-generation-plan.json",
+                evidence: uiPlanPath,
                 reason: `Computer Use 提交未完成：待完成 ${reconciled.pending}，失败 ${reconciled.failed}。按计划提交后重新回填。`,
                 ui: reconciled,
               });
@@ -646,7 +721,7 @@ async function execute(id) {
               console.log("资产已齐全，无需 Computer Use 提交。");
             } else {
             workflow.finish(id, "awaiting_ui", {
-              evidence: "00_producer/ui-generation-plan.json",
+              evidence: uiPlanPath,
               reason: `已配置 ${plan?.tasks?.length || 0} 个资产节点，等待 Computer Use 在画布界面提交生成。`,
             });
             return;
@@ -709,15 +784,15 @@ async function execute(id) {
     if (id === "frames") {
       if (["A", "B"].includes(config.channels?.route)) {
         if (uiGenerationMode) {
-          const existingPlan = readUiPlan(project);
-          if (existingPlan?.stage === "frames") {
+          const existingPlan = readUiPlan(project, scope?.id);
+          if (existingPlan?.stage === "frames" && (!scope || existingPlan.tasks.some(task => task.status !== "reconciled"))) {
             const refreshed = await refreshOrReconfigureUiPlan("frames");
             if (!refreshed) return;
             jobPhase("frames:ui-reconcile");
-            const reconciled = await reconcileUiGeneration({ project, stage: "frames", skillDir });
+            const reconciled = await reconcileUiGeneration({ project, stage: "frames", skillDir, episode: scope?.id });
             if (reconciled.pending > 0 || reconciled.failed > 0) {
               workflow.finish(id, "awaiting_ui", {
-                evidence: "00_producer/ui-generation-plan.json",
+                evidence: uiPlanPath,
                 reason: `Computer Use 首帧提交未完成：待完成 ${reconciled.pending}，失败 ${reconciled.failed}。`,
                 ui: reconciled,
               });
@@ -726,13 +801,13 @@ async function execute(id) {
           } else {
             await configureUiStage("frames");
             jobPhase("frames:ui-plan");
-            await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "frames"]);
-            const plan = readUiPlan(project);
+            await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "frames", ...uiArgs]);
+            const plan = readUiPlan(project, scope?.id);
             if (!plan?.tasks?.length) {
               console.log("首帧已齐全，无需 Computer Use 提交。");
             } else {
             workflow.finish(id, "awaiting_ui", {
-              evidence: "00_producer/ui-generation-plan.json",
+              evidence: uiPlanPath,
               reason: `已配置 ${plan?.tasks?.length || 0} 个首帧节点，等待 Computer Use 在画布界面提交生成。`,
             });
             return;
@@ -744,12 +819,15 @@ async function execute(id) {
         await runtime.run("toonflow_bridge.mjs", [
           "--project", project,
           "--frames-only",
+          ...episodeArgs, "--concurrency", String(concurrency),
           ...(args.shots ? ["--shots", String(args.shots)] : []),
           ...(args["max-shots"] ? ["--max-shots", String(args["max-shots"])] : []),
           ...(args["force-frames"] ? ["--force-frames"] : []),
           ...paidArgs,
         ]);
-        const frameTasks = readJson(path.join(project, "05_assets/frame-tasks.json"), {}).tasks || [];
+        const allFrames = readJson(path.join(project, "05_assets/frame-tasks.json"), {}).tasks || [];
+        const byId = new Map(allFrames.map(task => [task.shot_id, task]));
+        const frameTasks = scope ? scope.shots.filter(shot => !scope.relays.has(shot.shot_id)).map(shot => byId.get(shot.shot_id) || { shot_id: shot.shot_id }) : allFrames;
         const pendingFrames = frameTasks.filter((task) => !task.frame_ready).map((task) => task.shot_id);
         if (pendingFrames.length) {
           const record = {
@@ -762,16 +840,14 @@ async function execute(id) {
             pending: pendingFrames,
             note: "首帧节点与参考已配置；缺图镜头须明确付费授权后生成，不能进入联系表或人工验收。",
           };
-          fs.writeFileSync(path.join(project, "00_producer/frame-config.json"), `${JSON.stringify(record, null, 2)}\n`);
+          fs.mkdirSync(path.join(project, producerDir), { recursive: true });
+          fs.writeFileSync(path.join(project, frameConfigPath), `${JSON.stringify(record, null, 2)}\n`);
           jobPhase("frames:configuration-ready", { total: record.total, pending: pendingFrames.length });
-          workflow.finish(id, "failed", { evidence: "00_producer/frame-config.json", configuration_pending: true, error: `首帧配置完成，待生成 ${pendingFrames.length} 张；尚未生成联系表，不能验收。` });
+          workflow.finish(id, "failed", { evidence: frameConfigPath, configuration_pending: true, error: `首帧配置完成，待生成 ${pendingFrames.length} 张；尚未生成联系表，不能验收。` });
           return;
         }
         }
-        jobPhase("frames:sheets");
-        await runtime.run("make_review_sheets.mjs", ["--project", project, "--input", "05_assets/frames", "--out", "05_assets/review/ai"]);
-        jobPhase("frames:audit");
-        await runtime.run("audit_must_hit.mjs", ["--project", project]);
+        await reviewFrames();
       }
       jobPhase("frames:inventory");
       try {
@@ -790,36 +866,36 @@ async function execute(id) {
       } catch (error) {
         console.warn(`首帧旧工位清理失败（不改变生成与验收结论，可稍后手动重跑）：${error.message}`);
       }
-      const problems = stageProblems(project, id);
+      const problems = stageProblems(project, id, { scope, pendingMarks: Boolean(scope) });
       workflow.finish(id, problems.length ? "failed" : "awaiting_approval", {
-        evidence: "04_storyboard/must-hit.json 与联系表；等待 frame-approval.json",
+        evidence: scope ? `04_storyboard/frame-approval/${scope.id}.json` : "04_storyboard/must-hit.json 与联系表；等待 frame-approval.json",
         ...(problems.length ? { error: problems.join("\n") } : {}),
       });
       return;
     }
     if (id === "review") {
       jobPhase("review:init");
-      for (const unit of deliveryUnits(project)) {
+      for (const unit of deliveryUnits(project, scope)) {
         try { await runtime.run("review_content.mjs", ["--project", project, "--film", unit.film, "--timeline", unit.timeline, "--qc", unit.qc, "--init"]); }
         catch (error) { if (error.code !== 2) throw error; }
         try { await runtime.run("review_audio.mjs", ["--project", project, "--film", unit.film, "--timeline", unit.timeline, "--qc", unit.qc]); }
         catch (error) { if (error.code !== 2) throw error; }
       }
-      workflow.finish(id, "awaiting_approval", { evidence: deliveryUnits(project).map((unit) => `${unit.id}：${unit.acceptance} + ${unit.audio_qc}`) });
+      workflow.finish(id, "awaiting_approval", { evidence: deliveryUnits(project, scope).map((unit) => `${unit.id}：${unit.acceptance} + ${unit.audio_qc}`) });
       return;
     }
     if (id === "videos") {
       if (config.channels?.route === "A") {
         if (!reviewOnly && uiGenerationMode) {
-          const existingPlan = readUiPlan(project);
-          if (existingPlan?.stage === "videos") {
+          const existingPlan = readUiPlan(project, scope?.id);
+          if (existingPlan?.stage === "videos" && (!scope || existingPlan.tasks.some(task => task.status !== "reconciled"))) {
             const refreshed = await refreshOrReconfigureUiPlan("videos");
             if (!refreshed) return;
             jobPhase("videos:ui-reconcile");
-            const reconciled = await reconcileUiGeneration({ project, stage: "videos", skillDir });
+            const reconciled = await reconcileUiGeneration({ project, stage: "videos", skillDir, episode: scope?.id });
             if (reconciled.pending > 0 || reconciled.failed > 0) {
               workflow.finish(id, "awaiting_ui", {
-                evidence: "00_producer/ui-generation-plan.json",
+                evidence: uiPlanPath,
                 reason: `Computer Use 视频提交未完成：待完成 ${reconciled.pending}，失败 ${reconciled.failed}。`,
                 ui: reconciled,
               });
@@ -828,13 +904,13 @@ async function execute(id) {
           } else {
             await configureUiStage("videos");
             jobPhase("videos:ui-plan");
-            await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "videos"]);
-            const plan = readUiPlan(project);
+            await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "videos", ...uiArgs]);
+            const plan = readUiPlan(project, scope?.id);
             if (!plan?.tasks?.length) {
               console.log("视频片段已齐全，无需 Computer Use 提交。");
             } else {
             workflow.finish(id, "awaiting_ui", {
-              evidence: "00_producer/ui-generation-plan.json",
+              evidence: uiPlanPath,
               reason: `已配置 ${plan?.tasks?.length || 0} 个视频节点，等待 Computer Use 在画布界面提交生成。`,
             });
             return;
@@ -844,22 +920,22 @@ async function execute(id) {
         if (!reviewOnly && !uiGenerationMode) {
           if (!args["allow-paid"]) throw Object.assign(new Error("视频生成须单独授权：重跑本阶段并传 --allow-paid --budget-note。"), { code: 2 });
           jobPhase("videos:tasks");
-          await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1"]);
+          await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1", ...episodeArgs]);
           jobPhase("videos:generate");
-          await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...paidArgs]);
+          await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...videoArgs, ...paidArgs]);
         }
       } else if (config.channels?.route === "B") {
         if (stageProblems(project, id).length) await runtime.run("auto_film.mjs", ["--project", project, "--b-sample", "--no-derivatives"]);
       } else if (config.channels?.route !== "C") {
         throw Object.assign(new Error(`未知视频制作路线：${config.channels?.route || "未设置"}`), { code: 2 });
       }
-      const problems = stageProblems(project, id);
+      const problems = stageProblems(project, id, { scope });
       if (!problems.length && config.channels?.route === "A") {
         jobPhase("videos:media");
-        const result = await runScreening(project, { progress: (phase, data) => jobPhase(`videos:${phase}`, data) });
+        const result = await runScreening(project, { episode: scope?.id, progress: (phase, data) => jobPhase(`videos:${phase}`, data) });
         const quality = { total: result.total, pending: result.episodes.reduce((n, ep) => n + ep.pending.length, 0),
           rejected: result.episodes.reduce((n, ep) => n + ep.rejected.length, 0), reused: result.reused };
-        const blockers = result.errors.length ? result.errors : qualityGateProblems(project);
+        const blockers = result.errors.length ? result.errors : qualityGateProblems(project, "videos", null, scope);
         const status = result.errors.length ? "failed" : blockers.length ? "awaiting_approval" : "passed";
         workflow.finish(id, status, { quality, evidence: stateFile, reason: blockers.join("\n"), ...(result.errors.length ? { error: blockers.join("\n") } : {}) });
         return;
@@ -870,8 +946,8 @@ async function execute(id) {
     }
     if (id === "render") {
       jobPhase("render:film");
-      await runtime.run("auto_film.mjs", ["--project", project, "--no-derivatives", ...(args["allow-silent"] ? ["--allow-silent"] : [])]);
-      const problems = stageProblems(project, id);
+      await runtime.run("auto_film.mjs", ["--project", project, ...episodeArgs, "--no-derivatives", ...(args["allow-silent"] ? ["--allow-silent"] : [])]);
+      const problems = stageProblems(project, id, { scope });
       workflow.finish(id, problems.length ? "failed" : "passed", { evidence: "当前 timeline、film 与 qc", ...(problems.length ? { error: problems.join("\n") } : {}) });
       return;
     }
@@ -879,11 +955,11 @@ async function execute(id) {
       jobPhase("publish:kit");
       // 发布阶段只生成发布包与画布交付节点，不重跑剪辑/QC。重跑会重置内容验收，
       // 还会让旧发布包在验收失效时继续通过。
-      for (const unit of deliveryUnits(project)) {
+      for (const unit of deliveryUnits(project, scope)) {
         const out = path.posix.dirname(unit.kit);
         const report = ["main", "master"].includes(unit.id) ? "06_edit/render-report.json" : `06_edit/render-report-${unit.id}.json`;
         await runtime.run("build_publish_kit.mjs", [
-          "--project", project,
+          "--project", project, ...episodeArgs,
           "--film", unit.film,
           "--timeline", unit.timeline,
           "--qc", unit.qc,
@@ -892,12 +968,13 @@ async function execute(id) {
           "--out", out,
         ]);
       }
-      await runtime.run("canvas_hub.mjs", ["--project", project, "--sync-delivery"]);
-      const problems = stageProblems(project, id);
+      await runtime.run("canvas_hub.mjs", ["--project", project, "--sync-delivery", ...episodeArgs]);
+      runtime.state.deliveryNodes = readJson(runtime.stateFile)?.deliveryNodes || [];
+      const problems = stageProblems(project, id, { scope });
       // 发布包是最后一道人工闸门：标题候选、封面取帧与平台清单必须有人看过，
       // 不能因为文件已生成就自动通过。
       workflow.finish(id, problems.length ? "failed" : "awaiting_approval", {
-        evidence: "07_delivery/publish-kit.md、cover.jpg 与单画布交付节点；等待人工确认",
+        evidence: deliveryUnits(project, scope).map(unit => unit.kit + "、cover.jpg 与单画布交付节点；等待人工确认"),
         ...(problems.length ? { error: problems.join("\n") } : {}),
       });
       try {
@@ -907,7 +984,7 @@ async function execute(id) {
       }
     }
   } catch (error) {
-    if (workflow.state.stages[id]?.status === "running") workflow.finish(id, "failed", { error: error.message });
+    if (workflow.executionStages[id]?.status === "running") workflow.finish(id, "failed", { error: error.message });
     throw error;
   }
 }
@@ -954,4 +1031,5 @@ try {
 } finally {
   if (jobTimer) clearInterval(jobTimer);
   await runtime?.close();
+  await runtime?.client.close?.();
 }

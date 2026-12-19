@@ -14,7 +14,7 @@ import { resolveVoiceFile } from "./lib/audio-readiness.mjs";
 import { readJson } from "./lib/canvas-runtime.mjs";
 import { findFrameFile, loadTimeline } from "./lib/timeline.mjs";
 import { missingRouteAClips, productionGateProblems } from "./lib/production-gate.mjs";
-import { writeAutoProfile } from "./lib/auto-profile.mjs";
+import { detectProjectProfile, writeAutoProfile } from "./lib/auto-profile.mjs";
 import {
   isRouteB,
   sampleGateProblems,
@@ -50,7 +50,7 @@ for (const flag of ["storyboard", "episode", "timeline", "output", "handle", "wi
   }
 }
 const project = path.resolve(args.project || ".");
-const autoProfile = writeAutoProfile(project);
+const autoProfile = args.episode ? detectProjectProfile(project) : writeAutoProfile(project);
 if (autoProfile) {
   console.log(`片型自动识别：${autoProfile.label}（依据：${autoProfile.basis.join("；")}）`);
 }
@@ -118,6 +118,7 @@ if (!timelinePreview) {
   const gate = productionGateProblems(project, {
     context: "构建正式时间线",
     boardFile: storyboardFile,
+    episode: episodeFilter,
   });
   for (const item of gate.warnings) console.warn(`提示：${item}`);
   if (String(gate.config.channels?.route || "").toUpperCase() === "A") {

@@ -17,9 +17,10 @@ import {
 } from "./lib/channel-gate.mjs";
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { enforceDirectingGates } from "./lib/directing-gates.mjs";
-import { writeAutoProfile } from "./lib/auto-profile.mjs";
+import { detectProjectProfile, writeAutoProfile } from "./lib/auto-profile.mjs";
 import { deliveryPlanOf } from "./lib/delivery-plan.mjs";
 import { audioReadiness, resolveVoiceFile, voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
+import { episodeScope } from "./lib/episode-scope.mjs";
 import { audioSourceProblems } from "./lib/audio-sources.mjs";
 import {
   isRouteB,
@@ -38,6 +39,7 @@ if (args.help) {
 
   --no-voice              跳过配音生成
   --keep-timeline         保留已有时间线，不强制重建
+  --episode E01           路线 A 只渲染指定集，沿用已验收的配音
   --per-episode           按集出片；系列项目默认如此
   --combine-series        系列项目显式合成一个合集
   --allow-silent          允许整片无台词
@@ -88,14 +90,16 @@ for (const flag of ["board", "script"]) {
 
 const project = path.resolve(String(args.project));
 // 每次一键成片都重新识别片型，避免立项后改过集数或内容类型仍沿用旧判断。
-const autoProfile = writeAutoProfile(project);
+const autoProfile = args.episode ? detectProjectProfile(project) : writeAutoProfile(project);
 if (autoProfile) {
   console.log(`片型自动识别：${autoProfile.label}（依据：${autoProfile.basis.join("；")}）`);
 }
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const boardFile = path.join(project, args.board || "04_storyboard/storyboard.json");
 const scriptFile = path.join(project, args.script || "02_script/script.json");
-const buildDerivatives = !args["no-derivatives"];
+const scope = episodeScope(project, args.episode);
+if (scope && args["combine-series"]) throw new Error("指定单集时不能同时合成合集。");
+const buildDerivatives = !scope && !args["no-derivatives"];
 
 // 先拦渠道再读分镜：否则“没分镜/没资产”的报错会盖住真正的阻塞原因。
 const entryConfig = (() => {
@@ -219,7 +223,8 @@ function timelineAudioCount(file) {
 }
 
 const board = readJson(boardFile, null);
-const shots = (Array.isArray(board) ? board : board?.shots) || [];
+const allShots = (Array.isArray(board) ? board : board?.shots) || [];
+const shots = scope?.shots || allShots;
 if (shots.length === 0) {
   console.error("storyboard.json 没有镜头。先写分镜，再运行 auto_film。");
   process.exit(1);
@@ -230,7 +235,7 @@ const channelRoute = String(channels.route || "").trim().toUpperCase();
 const hasVisualChannel =
   Boolean(channels.image_model) || channelRoute === "A";
 
-const directing = enforceDirectingGates(project, shots, { context: "自动成片" });
+const directing = enforceDirectingGates(project, allShots, { context: "自动成片" });
 for (const item of directing.warnings) console.warn(`提示：${item}`);
 if (directing.problems.length) {
   console.error(
@@ -456,7 +461,7 @@ if (nativeWithoutClip.length) {
       .join(", ")}。先补齐片段，或把 native_dialogue 改回 false。`,
   );
 }
-if (args["no-voice"]) {
+if (scope || args["no-voice"]) {
   console.log("已指定 --no-voice，跳过配音。");
   // --no-voice 只跳过“生成”，不解除分镜对已存在配音的依赖。缺音频时
   // build_timeline 会拒绝，这里提前说清是哪几句，避免跑到一半才失败。
@@ -514,7 +519,7 @@ const allowSilent = lines.length === 0 || allowSilentRequested;
 const pendingContentReview = [];
 const audioGateProblems = args["b-sample"]
   ? audioReadiness(project).problems
-  : [...voiceAcceptanceProblems(project), ...audioSourceProblems(project)];
+  : [...voiceAcceptanceProblems(project, scope), ...audioSourceProblems(project, scope)];
 if (audioGateProblems.length) {
   console.error(`${args["b-sample"] ? "样张声音就绪" : "声音就绪"}闸门未通过：\n${audioGateProblems.map((item) => `- ${item}`).join("\n")}`);
   process.exit(2);
@@ -642,6 +647,7 @@ if (perEpisode) {
       "--timeline", `06_edit/timeline-E${suffix}.json`,
       "--qc", `${episodeDir}/qc-report.json`,
     ]);
+    if (scope) continue;
     if (contentReady) {
       step("发布包", "build_publish_kit.mjs", [
         "--film",
@@ -769,7 +775,8 @@ if (perEpisode) {
     }
     const episodeDir = path.join(delivery, "episodes", `E${suffix}`);
     console.log(`  质检：${path.join(episodeDir, "qc-report.md")}`);
-    console.log(`  发布包：${pendingContentReview.includes(`E${suffix}`) ? "待内容验收通过后生成" : path.join(episodeDir, "publish-kit.md")}`);
+    if (scope) console.log("  发布包：完成本集内容和声音验收后执行 publish。");
+    else console.log(`  发布包：${pendingContentReview.includes(`E${suffix}`) ? "待内容验收通过后生成" : path.join(episodeDir, "publish-kit.md")}`);
   }
 } else {
   const report = readJson(path.join(project, "06_edit/render-report.json"), null);

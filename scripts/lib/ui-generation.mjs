@@ -12,6 +12,9 @@ import { syncAssetManifest } from "./asset-manifest.mjs";
 import { cropSceneGrid } from "./scene-grid.mjs";
 import { videoUpstreamIds } from "./video-concurrency.mjs";
 import { hashFile } from "./evidence.mjs";
+import { episodeScope, scopedShotIds } from "./episode-scope.mjs";
+import { WorkflowState } from "./workflow-state.mjs";
+import { voiceAcceptanceProblems } from "./audio-readiness.mjs";
 import { findFfprobe, probeDuration } from "./ffmpeg.mjs";
 import { extractTailClip, extractTailFrame, tailClipPath, tailFramePath, usableTailTime } from "./tail-frame.mjs";
 import { GRID_PRESETS } from "./style-library.mjs";
@@ -80,30 +83,54 @@ function writeJson(file, value) {
   fs.renameSync(temp, file);
 }
 
-export function uiPlanFile(project) {
-  return path.join(project, "00_producer/ui-generation-plan.json");
+function planDirectory(project, episode) {
+  if (!episode) return path.join(project, "00_producer");
+  if (!/^E\d{2,3}$/.test(episode)) throw new Error("界面计划集号无效。");
+  return path.join(project, "00_producer/episodes", episode);
 }
 
-export function uiApprovalFile(project) {
-  return path.join(project, "00_producer/ui-generation-approval.json");
+export function uiPlanFile(project, episode) {
+  return path.join(planDirectory(project, episode), "ui-generation-plan.json");
+}
+
+export function uiApprovalFile(project, episode) {
+  return path.join(planDirectory(project, episode), "ui-generation-approval.json");
 }
 
 export function uiEvidenceDir(project) {
   return path.join(project, "08_records/ui-generation/evidence");
 }
 
-function invalidateUiApproval(project) {
-  fs.rmSync(uiApprovalFile(project), { force: true });
+function invalidateUiApproval(project, episode) {
+  fs.rmSync(uiApprovalFile(project, episode), { force: true });
 }
 
-export function readUiPlan(project) {
-  return readJson(uiPlanFile(project), null);
+export function readUiPlan(project, episode) {
+  const plan = readJson(uiPlanFile(project, episode), null);
+  if (plan && (plan.episode || null) !== (episode || null)) throw new Error("界面计划与请求集号不一致。");
+  return plan;
+}
+
+function assertUiScope(project, plan) {
+  if (plan.stage === "assets") return;
+  if (!plan.episode && !readJson(path.join(project, "00_producer/canvas-workflow.json"), {})?.episodes) return;
+  const workflow = new WorkflowState(project, null, { readOnly: true, episode: plan.episode });
+  const current = workflow.assertReady(plan.stage);
+  const saved = workflow.executionStages[plan.stage];
+  if (saved?.status !== "awaiting_ui" || !["awaiting_ui", "stale"].includes(current.status)) throw new Error("本集未处于等待界面提交状态，请重新核对计划。");
+  if (current.status === "stale" && !plan.tasks.some(task => task.status === "reconciled")) throw new Error("本集计划输入已变化，须先重新核对。");
+  if (plan.tasks.some(task => !workflow.scope.ids.has(task.shot_id))) throw new Error("界面计划存在跨集任务。");
+  if (plan.stage === "videos") {
+    const problems = voiceAcceptanceProblems(project, workflow.scope);
+    if (problems.length) throw new Error(problems.join("\n"));
+  }
 }
 
 export function planDigest(plan) {
   return digest({
     version: plan.version,
     stage: plan.stage,
+    ...(plan.episode ? { episode: plan.episode } : {}),
     video_concurrency: plan.video_concurrency || null,
     canvas: plan.canvas,
     generation_source: plan.generation_source
@@ -174,7 +201,7 @@ export function uiPlanProblems(plan) {
 }
 
 export function uiApprovalProblems(project, plan) {
-  const approval = readJson(uiApprovalFile(project), null);
+  const approval = readJson(uiApprovalFile(project, plan.episode), null);
   if (!approval) {
     return ["缺少本轮界面付费授权：先运行 ui_generation.mjs --begin --allow-paid --from-user --budget-note \"<额度说明>\"。"];
   }
@@ -335,6 +362,7 @@ function unmetVideoDependencies(project, plan, task) {
     }
     const reference = current?.reference_video_file || current?.tail_frame_file;
     if (current?.upstream_sha256 !== sha || !reference || !mediaExists(project, reference) ||
+        (current.tail_frame_sha256 && hashFile(path.resolve(project, reference)) !== current.tail_frame_sha256) ||
         !task.reference_manifest?.entries?.some((item) => item.file === reference)) {
       problems.push(`${task.shot_id} 的接力素材尚未绑定当前 ${shotId}，先回填，再按 --shots ${task.shot_id} 重新配置并刷新计划。`);
     }
@@ -363,6 +391,9 @@ function bindPendingTail(project, task, tasks) {
   } else {
     extractTailFrame({ clip, out, time });
     task.tail_frame_file = file;
+    task.tail_frame_sha256 = hashFile(out);
+    if (task.video_route === "ref2va") task.image_reference_files = [file];
+    task.frame_ready = true;
     task.frame_file = file;
     task.tail_frame_time = time;
     task.start_frame_source = "previous-tail";
@@ -391,8 +422,13 @@ async function nodesByLabel(runtime, target) {
   };
 }
 
-export async function buildUiPlan({ project, stage, skillDir }) {
+export async function buildUiPlan({ project, stage, skillDir, episode, shots, maxShots }) {
   if (!UI_STAGES.includes(stage)) throw new Error(`--plan 的 --stage 只能是 ${UI_STAGES.join(" / ")}。`);
+  const scope = episodeScope(project, episode);
+  if (scope && stage === "assets") throw new Error("共享资产使用整剧计划。");
+  const selected = scope ? new Set(scopedShotIds(scope, shots)) : null;
+  if (scope && stage === "frames") for (const id of scope.relays.keys()) selected.delete(id);
+  if (maxShots != null && !/^[1-9]\d*$/.test(String(maxShots))) throw new Error("--max-shots 必须为正整数。");
   const canvas = canvasConfigOf(project);
   const source = generationSourceOf(project);
   if (!usesComputerUseGeneration(project)) {
@@ -437,7 +473,9 @@ export async function buildUiPlan({ project, stage, skillDir }) {
     : null;
   const ledger = readLedger(project, stage);
   if (!ledger.data) throw new Error(`找不到 ${stage} 台账：${path.relative(project, ledger.file)}。先运行对应的配置步骤。`);
-  const previous = readUiPlan(project);
+  const previous = readUiPlan(project, episode);
+  if (scope && previous?.tasks.some(task => !["reconciled", "failed"].includes(task.status) &&
+      (previous.stage !== stage || !selected.has(task.shot_id)))) throw new Error("本集尚有未完成任务，先回填原计划。");
   const projectConfig = readJson(path.join(project, "00_producer/project.json"), {});
   const videoConcurrency = stage === "videos"
     ? Number(projectConfig.budget?.video_concurrency ?? 2)
@@ -446,8 +484,26 @@ export async function buildUiPlan({ project, stage, skillDir }) {
     throw new Error("budget.video_concurrency 必须是 1–8 的整数。");
   }
   const activeBatch = stage === "videos" && previous?.stage === stage && previous.tasks?.some((item) => item.status !== "reconciled");
-  const pending = ledger.tasks.filter((task) => pendingOf(project, stage, task) ||
-    (activeBatch && previous.tasks.some((item) => item.shot_id === task.shot_id && item.status === "reconciled")));
+  const resume = scope && previous?.stage === stage && previous.tasks.some(task => task.status !== "reconciled");
+  const pending = resume ? previous.tasks.map(item => {
+    const task = ledger.tasks.find(row => row.shot_id === item.shot_id);
+    if (!task || !selected.has(task.shot_id)) throw new Error(`${item.id} 不在当前任务清单，先完成原计划对账。`);
+    return task;
+  }) : ledger.tasks.filter((task) => (!selected || selected.has(task.shot_id)) && (pendingOf(project, stage, task) ||
+    (activeBatch && previous.tasks.some((item) => item.shot_id === task.shot_id && item.status === "reconciled")))).slice(0, maxShots == null ? undefined : Number(maxShots));
+  function savePlan(plan) {
+    if (scope) {
+      plan.episode = scope.id;
+      for (const item of previous?.tasks || []) {
+        if (["submitting", "submitted", "unknown", "succeeded"].includes(item.status) &&
+            !plan.tasks.some(task => task.id === item.id && task.status === item.status)) throw new Error(`${item.id} 尚未对账，禁止覆盖。`);
+      }
+    }
+    plan.plan_sha256 = planDigest(plan);
+    if (planChanged(previous, plan)) invalidateUiApproval(project, episode);
+    writeJson(uiPlanFile(project, episode), plan);
+    return plan;
+  }
   if (!pending.length) {
     const plan = {
       version: 1,
@@ -465,10 +521,7 @@ export async function buildUiPlan({ project, stage, skillDir }) {
       created_at: new Date().toISOString(),
       tasks: [],
     };
-    plan.plan_sha256 = planDigest(plan);
-    if (planChanged(previous, plan)) invalidateUiApproval(project);
-    writeJson(uiPlanFile(project), plan);
-    return plan;
+    return savePlan(plan);
   }
   const runtime = new CanvasRuntime({ project, skillDir });
   try {
@@ -566,18 +619,16 @@ export async function buildUiPlan({ project, stage, skillDir }) {
       created_at: new Date().toISOString(),
       tasks,
     };
-    plan.plan_sha256 = planDigest(plan);
-    if (planChanged(previous, plan)) invalidateUiApproval(project);
-    writeJson(uiPlanFile(project), plan);
-    return plan;
+    return savePlan(plan);
   } finally {
     await runtime.close();
   }
 }
 
-export function beginUiGeneration({ project, stage, budgetNote, fromUser = false }) {
-  const plan = readUiPlan(project);
+export function beginUiGeneration({ project, stage, budgetNote, fromUser = false, episode }) {
+  const plan = readUiPlan(project, episode);
   if (!plan) throw new Error("还没有界面生成计划；先运行 ui_generation.mjs --plan。");
+  assertUiScope(project, plan);
   if (stage && plan.stage !== stage) throw new Error(`当前计划属于 ${plan.stage}，与 --stage ${stage} 不一致。`);
   if (!fromUser) throw new Error("界面提交属于付费动作，必须由用户确认后加 --from-user。");
   const note = String(budgetNote || "").trim();
@@ -586,11 +637,11 @@ export function beginUiGeneration({ project, stage, budgetNote, fromUser = false
   if (!isPaidAllowed(config.budget || {})) {
     throw new Error("当前项目未授权付费；先在立项 brief 中确认 budget.paid_allowed，再重新提交计划。");
   }
-  const existing = readJson(uiApprovalFile(project), null);
+  const existing = readJson(uiApprovalFile(project, episode), null);
   if (existing && uiApprovalProblems(project, plan).length === 0) {
     if (String(existing.budget_note || "") !== note) {
       const updated = { ...existing, budget_note: note, note_updated_at: new Date().toISOString() };
-      writeJson(uiApprovalFile(project), updated);
+      writeJson(uiApprovalFile(project, episode), updated);
       return updated;
     }
     return existing;
@@ -606,19 +657,20 @@ export function beginUiGeneration({ project, stage, budgetNote, fromUser = false
     budget_note: note,
     approved_at: new Date().toISOString(),
   };
-  writeJson(uiApprovalFile(project), approval);
+  writeJson(uiApprovalFile(project, episode), approval);
   return approval;
 }
 
-export function markUiTask({ project, id, status, note = "", evidence = "" }) {
+export function markUiTask({ project, id, status, note = "", evidence = "", episode }) {
   if (!UI_TASK_STATUSES.includes(status) || ["pending_ui_submit", "reconciled"].includes(status)) {
     throw new Error(`--status 只能是 submitting / submitted / succeeded / failed / unknown。`);
   }
   if (status !== "failed" && !String(evidence || "").trim()) {
     throw new Error(`--status ${status} 必须提供 --evidence <项目内截图>，证明本轮界面操作。`);
   }
-  const plan = readUiPlan(project);
+  const plan = readUiPlan(project, episode);
   if (!plan) throw new Error("还没有界面生成计划；先运行 ui_generation.mjs --plan。");
+  if (status === "submitting" || (plan.stage === "frames" && status === "submitted")) assertUiScope(project, plan);
   const task = (plan.tasks || []).find((item) => item.id === id || item.task_id === id || item.shot_id === id);
   if (!task) throw new Error(`计划中找不到任务 "${id}"。`);
   if (!["failed", "unknown"].includes(status)) {
@@ -704,7 +756,7 @@ export function markUiTask({ project, id, status, note = "", evidence = "" }) {
   });
   plan.updated_at = new Date().toISOString();
   plan.plan_sha256 = planDigest(plan);
-  writeJson(uiPlanFile(project), plan);
+  writeJson(uiPlanFile(project, episode), plan);
   return task;
 }
 
@@ -780,12 +832,12 @@ async function mediaFor(runtime, target, workspace, entry) {
   return { file: null, status: status?.status || "pending" };
 }
 
-export async function reconcileUiGeneration({ project, stage, skillDir }) {
-  const plan = readUiPlan(project);
+export async function reconcileUiGeneration({ project, stage, skillDir, episode }) {
+  const plan = readUiPlan(project, episode);
   if (!plan) throw new Error("还没有界面生成计划；先运行 ui_generation.mjs --plan。");
   if (stage && plan.stage !== stage) throw new Error(`当前计划属于 ${plan.stage}，与 --stage ${stage} 不一致。`);
   const needsWork = (plan.tasks || []).some((task) => task.status !== "reconciled");
-  const approval = readJson(uiApprovalFile(project), {});
+  const approval = readJson(uiApprovalFile(project, episode), {});
   const approvalProblems = needsWork ? uiApprovalProblems(project, plan) : [];
   if (approvalProblems.length) throw new Error(approvalProblems.join("\n"));
   const approvalAt = Date.parse(approval.approved_at || "");
@@ -929,13 +981,14 @@ export async function reconcileUiGeneration({ project, stage, skillDir }) {
     return next;
   });
   if (plan.stage === "videos" && plan.generation_source) {
-    for (const task of tasks) bindPendingTail(project, task, tasks);
+    const scope = episodeScope(project, episode);
+    for (const task of tasks) if (!scope || scope.ids.has(task.shot_id)) bindPendingTail(project, task, tasks);
   }
   writeLedger(project, plan.stage, ledger, tasks);
   if (plan.stage === "assets") syncAssetManifest({ project, tasks, quiet: true });
   plan.updated_at = new Date().toISOString();
   plan.plan_sha256 = planDigest(plan);
-  writeJson(uiPlanFile(project), plan);
-  if (plan.tasks?.length && pending === 0 && failed === 0) invalidateUiApproval(project);
+  writeJson(uiPlanFile(project, episode), plan);
+  if (plan.tasks?.length && pending === 0 && failed === 0) invalidateUiApproval(project, episode);
   return { stage: plan.stage, total: (plan.tasks || []).length, ready, pending, failed };
 }

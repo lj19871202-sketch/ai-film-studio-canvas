@@ -10,6 +10,7 @@ import {
 } from "./lib/lip-sync.mjs";
 import { resolveShotAudioReferences } from "./lib/audio-reference.mjs";
 import { voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
+import { episodeScope, scopedShotIds } from "./lib/episode-scope.mjs";
 import {
   audioReferenceLimit,
   imageReferenceLimit,
@@ -121,7 +122,9 @@ const wanted = args.shots
   : null;
 
 const errors = [];
-if (args.stage === "videos") errors.push(...voiceAcceptanceProblems(project));
+const scope = episodeScope(project, args.episode);
+if (scope) scopedShotIds(scope, args.shots);
+if (args.stage === "videos") errors.push(...voiceAcceptanceProblems(project, scope));
 const warnings = [];
 let ref2vaNoVideoRefCount = 0;
 const creation = creationGateProblems(project, config);
@@ -197,6 +200,7 @@ function spokenLinesOf(shot) {
 
 const linkLimits = ref2vaLimits(config, channelPlan);
 for (const [index, shot] of shots.entries()) {
+  if (scope && !scope.ids.has(shot.shot_id)) continue;
   const id = String(shot.shot_id || shot.id || "(未命名)");
   if (wanted && !wanted.has(id)) continue;
   const routeInfo = resolveShotVideoRoute(shot, segmentLinkMode);

@@ -6,7 +6,7 @@ import { creationGateProblems } from "./creation-gates.mjs";
 import { enforceDirectingGates } from "./directing-gates.mjs";
 import { mustHitProblems, referenceProblems } from "./shot-quality.mjs";
 
-export function productionGateProblems(project, { context = "正式生产", boardFile = null } = {}) {
+export function productionGateProblems(project, { context = "正式生产", boardFile = null, episode = null } = {}) {
   const problems = [];
   const warnings = [];
   const gate = channelGate(project);
@@ -27,7 +27,8 @@ export function productionGateProblems(project, { context = "正式生产", boar
     problems.push(`找不到或无法解析分镜：${path.relative(project, file)}`);
     return { problems, warnings, board: null, shots: [], config: gate.config };
   }
-  const shots = (Array.isArray(board) ? board : board.shots) || [];
+  const allShots = (Array.isArray(board) ? board : board.shots) || [];
+  const shots = episode === null ? allShots : allShots.filter(shot => Number(shot.episode_id ?? 1) === episode);
   if (!shots.length) problems.push("分镜没有镜头。");
   problems.push(...storyboardContractProblems(board, gate.config, project));
   const tasksFile = path.join(project, "06_video/video-tasks.json");
@@ -44,7 +45,7 @@ export function productionGateProblems(project, { context = "正式生产", boar
   problems.push(...referenceProblems(project, shots));
   // 路线 A 在统一视频审核中逐项核实 MUST-HIT，首帧记录仍独立留存。
   problems.push(...mustHitProblems(project, shots));
-  const directing = enforceDirectingGates(project, shots, { context });
+  const directing = enforceDirectingGates(project, allShots, { context });
   problems.push(...directing.problems);
   warnings.push(...directing.warnings);
   try {

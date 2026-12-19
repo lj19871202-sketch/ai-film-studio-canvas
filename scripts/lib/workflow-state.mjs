@@ -10,6 +10,7 @@ import { directingGateProblems } from "./directing-gates.mjs";
 import { canvasBoardState } from "./canvas-board.mjs";
 import { referenceProblems } from "./shot-quality.mjs";
 import { contentAcceptanceProblems } from "./content-acceptance.mjs";
+import { frameSamples } from "./frame-sampling.mjs";
 import { findFrameFile } from "./timeline.mjs";
 import { sampleGateProblems } from "./route-b-sample.mjs";
 import { deliveryPlanOf } from "./delivery-plan.mjs";
@@ -18,7 +19,9 @@ import { canvasSelectionProblems } from "./canvas-registry.mjs";
 import { readMediaReviews } from "./media-review.mjs";
 import { activeJobConflict, isProcessAlive, listJobs } from "./job.mjs";
 import { generationProblems } from "./generation-journal.mjs";
-import { voiceAcceptanceProblems } from "./audio-readiness.mjs";
+import { audioReadiness, voiceAcceptanceProblems } from "./audio-readiness.mjs";
+import { episodeScope, seriesScopes } from "./episode-scope.mjs";
+import { normalizeMustHit } from "./shot-contract.mjs";
 import { audioSourceProblems } from "./audio-sources.mjs";
 import { qualityGateProblems } from "./quality-gate.mjs";
 import { audioQcProblems } from "./audio-qc.mjs";
@@ -183,26 +186,28 @@ function assetEvidenceMatches(current, recorded) {
     saved.get(`${item.id}\u0000${item.file}`) === item.sha256
   );
 }
-export function deliveryUnits(project) {
+export function deliveryUnits(project, scope = null) {
+  if (scope) return [episodeUnit(scope.id)];
   const config = configOf(project);
   const plan = deliveryPlanOf({ config, shots: shotsOf(project) });
   if (plan.error) return [];
   if (!plan.per_episode) return [{ id: "main", film: "07_delivery/film.mp4", timeline: "06_edit/timeline.json", qc: "07_delivery/qc-report.json", acceptance: "07_delivery/content-acceptance.json", audio_qc: "07_delivery/audio-qc.json", kit: "07_delivery/publish-kit.md" }];
   const episodes = [...new Set(shotsOf(project).map((shot) => Number(shot.episode_id ?? 1)))].sort((a, b) => a - b);
-  return episodes.map((episode) => {
-    const id = `E${String(episode).padStart(2, "0")}`;
-    return { id, film: `07_delivery/${id}.mp4`, timeline: `06_edit/timeline-${id}.json`, qc: `07_delivery/episodes/${id}/qc-report.json`, acceptance: `07_delivery/episodes/${id}/content-acceptance.json`, audio_qc: `07_delivery/episodes/${id}/audio-qc.json`, kit: `07_delivery/episodes/${id}/publish-kit.md` };
-  });
+  return episodes.map(episode => episodeUnit(`E${String(episode).padStart(2, "0")}`));
 }
-const frameLocations = (project) => Object.fromEntries(shotsOf(project).map((shot, index) => {
+function episodeUnit(id) {
+  return { id, film: `07_delivery/${id}.mp4`, timeline: `06_edit/timeline-${id}.json`, qc: `07_delivery/episodes/${id}/qc-report.json`, acceptance: `07_delivery/episodes/${id}/content-acceptance.json`, audio_qc: `07_delivery/episodes/${id}/audio-qc.json`, kit: `07_delivery/episodes/${id}/publish-kit.md` };
+}
+const frameLocations = (project, scope) => Object.fromEntries((scope?.shots || shotsOf(project)).map((shot, index) => {
   const id = String(shot.shot_id || `S${String(index + 1).padStart(3, "0")}`);
+  if (scope?.relays.has(id)) return [id, { relay: scope.relays.get(id) }];
   const frame = findFrameFile(project, id);
   return [id, frame ? { file: frame.relative } : null];
 }));
-const frameEvidence = (project) => Object.fromEntries(
-  Object.entries(frameLocations(project)).map(([id, value]) => [
+const frameEvidence = (project, scope) => Object.fromEntries(
+  Object.entries(frameLocations(project, scope)).map(([id, value]) => [
     id,
-    value ? { ...value, sha256: hashFile(project, value.file) } : null,
+    value?.file ? { ...value, sha256: hashFile(project, value.file) } : value,
   ]),
 );
 const frameEvidenceDigest = (project, evidence) => digest({
@@ -219,7 +224,7 @@ function frameTaskProblems(project, evidence) {
       .map((task) => [String(task.shot_id), task]),
   );
   for (const [shot, current] of Object.entries(evidence)) {
-    if (!current) continue;
+    if (!current || current.relay) continue;
     const task = frameTasks.get(shot);
     if (!task) {
       problems.push(`${shot}：缺少首帧任务记录，不能用旧图代替本阶段完成。`);
@@ -254,7 +259,7 @@ export function stageInputs(project, id) {
     review: ["04_storyboard/storyboard.json", "05_audio", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json"],
     publish: ["00_producer/project.json", "05_audio", "06_edit/timeline.json", "07_delivery/film.mp4", "07_delivery/qc-report.json", "07_delivery/content-acceptance.json", "07_delivery/publish-kit.md"],
   }[id] || [];
-  if (id === "frames") return [...base, ...Object.values(frameEvidence(project)).filter(Boolean).map((item) => item.file)];
+  if (id === "frames") return [...base, ...Object.values(frameLocations(project)).filter(Boolean).map((item) => item.file)];
   if (id === "assets") return [...base, ...(config.channels?.route === "C" ? [] : ["05_assets/master", "05_assets/assets"])];
   if (id === "videos" && config.channels?.route === "C") {
     return [...base, ...shotsOf(project).map((shot) => footageFile(project, shot)).filter(Boolean)];
@@ -277,8 +282,11 @@ export function stageFingerprint(project, id, { pendingReviewAcceptance = false 
   return digest(inputs.map((relative) => [relative, relative === "00_producer/project.json" ? decisionHash(project) : hashFile(project, relative)]));
 }
 
-function compatibleInputFingerprint(project, id, previous, state, { pendingReviewAcceptance = false } = {}) {
-  const current = digest([stageFingerprint(project, id, { pendingReviewAcceptance }), dependencyFingerprint(project, id, state)]);
+function compatibleInputFingerprint(project, id, previous, state, { pendingReviewAcceptance = false, subjects } = {}) {
+  const subject = stageFingerprint(project, id, { pendingReviewAcceptance });
+  if (!pendingReviewAcceptance) subjects?.set(id, subject);
+  const upstream = dependencyFingerprint(project, id, state, subjects);
+  const current = digest([subject, upstream]);
   if (previous?.input_sha256 === current) return current;
   const priorApproval = previous?.approval;
   const priorFingerprint = ["intake", "spec", "channels", "style"].includes(id) && priorApproval?.note
@@ -292,22 +300,24 @@ function compatibleInputFingerprint(project, id, previous, state, { pendingRevie
   const previousId = ids[previousIndex];
   const dependency = previousStage?.status === "passed" && previousApproval?.subject_sha256 && ["intake", "spec", "channels", "style"].includes(previousId)
     ? digest([previousApproval.subject_sha256, previousStage.finished_at || null, previousApproval.confirmed_at || null])
-    : dependencyFingerprint(project, id, state);
-  return digest([priorFingerprint || stageFingerprint(project, id, { pendingReviewAcceptance }), dependency]);
+    : upstream;
+  return digest([priorFingerprint || subject, dependency]);
 }
 
-function dependencyFingerprint(project, id, state = null) {
+function dependencyFingerprint(project, id, state = null, subjects = null) {
+  if (id === "render" && state?.episodes) return digest(Object.entries(state.episodes).map(([episode, stages]) =>
+    [episode, stages.videos?.input_sha256, stages.videos?.finished_at]));
   const index = ids.indexOf(id);
   const previous = index > 0 ? ids[index - 1] : null;
   const passed = previous ? state?.stages?.[previous] : null;
-  const dependencies = previous ? [stageFingerprint(project, previous), passed?.finished_at || null, passed?.approval?.confirmed_at || null] : [];
+  const dependencies = previous ? [subjects?.get(previous) || stageFingerprint(project, previous), passed?.finished_at || null, passed?.approval?.confirmed_at || null] : [];
   return digest(dependencies);
 }
 
-export function stageProblems(project, id, { approval = false, approving = false } = {}) {
+export function stageProblems(project, id, { approval = false, approving = false, scope = null, pendingMarks = false } = {}) {
   const config = configOf(project);
   const board = boardOf(project);
-  const shots = shotsOf(project);
+  const shots = scope?.shots || shotsOf(project);
   const route = String(config.channels?.route || "").toUpperCase();
   if (["videos", "render", "review", "publish"].includes(id) && deliveryPlanOf({ config, shots }).error) return [deliveryPlanOf({ config, shots }).error];
   if (id === "intake") {
@@ -400,28 +410,43 @@ export function stageProblems(project, id, { approval = false, approving = false
   }
   if (id === "frames") {
     if (route === "C") return [];
-    const evidence = frameEvidence(project);
+    const evidence = frameEvidence(project, scope);
     const problems = Object.entries(evidence).filter(([, value]) => !value).map(([shot]) => `${shot}：缺少首帧。`);
     problems.push(...frameTaskProblems(project, evidence));
     const mustHit = readJson(file(project, "04_storyboard/must-hit.json"));
     const rows = new Map((mustHit?.shots || []).map((row) => [String(row.shot_id), row]));
+    const sampling = scope && shots.some(shot => rows.get(shot.shot_id)?.sample);
+    const plan = sampling ? frameSamples(project, scope, episodeTables(project).frames, rows) : null;
+    const requirements = new Map(shots.map(shot => [shot.shot_id, normalizeMustHit(shot)]));
     for (const [shot, current] of Object.entries(evidence)) {
       const row = rows.get(shot);
+      if (current?.relay) {
+        if (row?.status !== "relay" || digest(row.relay || {}) !== digest(current.relay)) problems.push(shot + "：缺少当前接力计划。");
+        continue;
+      }
+      const sample = plan?.get(shot);
+      if (sampling && JSON.stringify(sample) !== JSON.stringify(row?.sample)) problems.push(shot + "：抽检分组或参考图已变更。");
       if (!row || row.visual_file !== current?.file || row.visual_sha256 !== current?.sha256) problems.push(`${shot}：缺少绑定当前首帧的验收记录。`);
+      else if (scope && pendingMarks && !approving && !approval && (row.status === "pending" || (row.status === "sampled" && sample && sample.anchor !== shot))) continue;
       else if (["pending", "fail"].includes(row.status)) problems.push(`${shot}：首帧验收状态为 ${row.status}。`);
+      else if (sampling && row.status === "sampled" && sample && sample.anchor !== shot && rows.get(sample.anchor)?.status === "pass" && !requirements.get(shot).length) continue;
+      else if (sampling && row.status !== "pass") problems.push(shot + "：本镜或对应样本尚未通过。");
+      else if (scope && (JSON.stringify(requirements.get(shot)) !== JSON.stringify(row.must_hit || []) ||
+          (row.status !== "pass" && !(row.status === "no-checklist" && !requirements.get(shot).length)))) problems.push(`${shot}：逐镜清单发生变化或未通过。`);
     }
     if (approval) {
-      const record = readJson(file(project, "04_storyboard/frame-approval.json"));
-      if (record?.subject_sha256 !== frameEvidenceDigest(project, evidence) || !String(record.note || "").trim() || !record.confirmed_at) problems.push("缺少覆盖当前分镜全部首帧、带说明的人工通过记录。");
+      const record = readJson(file(project, approvalPath(scope)));
+      const expected = scope ? episodeFrameDigest(project, scope, evidence) : frameEvidenceDigest(project, evidence);
+      if (record?.subject_sha256 !== expected || !String(record.note || "").trim() || !record.confirmed_at) problems.push("缺少覆盖当前分镜全部首帧、带说明的人工通过记录。");
     }
     return problems;
   }
   if (id === "videos") {
     if (route === "C") return [...voiceAcceptanceProblems(project), ...shots.filter((shot) => !footageFile(project, shot)).map((shot) => `${shot.shot_id}：缺少用户实拍片段。`)];
-    const journalProblems = generationProblems(project, { stage: "video" });
-    const audioProblems = voiceAcceptanceProblems(project);
+    const journalProblems = generationProblems(project, { stage: "video", shotIds: scope?.ids });
+    const audioProblems = voiceAcceptanceProblems(project, scope);
     if (route === "B") {
-      return [...journalProblems, ...audioProblems, ...deliveryUnits(project).flatMap((unit) => {
+      return [...journalProblems, ...audioProblems, ...deliveryUnits(project, scope).flatMap((unit) => {
         const timeline = readJson(file(project, unit.timeline));
         return timeline ? sampleGateProblems(project, timeline, unit.timeline).map((problem) => `${unit.id}：${problem}`) : [`${unit.id}：路线 B 缺少时间线与样张验收，不能进入正式渲染。`];
       })];
@@ -432,6 +457,16 @@ export function stageProblems(project, id, { approval = false, approving = false
       const task = rows.get(String(shot.shot_id));
       const output = task?.output_file || `06_video/clips/${shot.shot_id}.mp4`;
       if (!task) return [`${shot.shot_id}：未进入本阶段视频任务台账。`];
+      const relay = scope?.relays.get(shot.shot_id);
+      if (relay && (task.tail_frame_from !== relay.from || task.tail_frame_file !== relay.file || !task.upstream_sha256 ||
+          task.image_reference_files?.length !== 1 || task.image_reference_files[0] !== relay.file || task.reference_video_from ||
+          !task.tail_frame_sha256 || hashFile(project, relay.file) !== task.tail_frame_sha256)) {
+        return [shot.shot_id + "：接力未绑定上一镜实际片段和唯一尾帧，或尾帧已变化。"];
+      }
+      if (scope && task.source_frame_sha256) {
+        const frame = findFrameFile(project, shot.shot_id);
+        if (!frame || task.source_frame_sha256 !== hashFile(project, frame.relative)) return [`${shot.shot_id}：首帧已变化，视频需要重新核对。`];
+      }
       if (task.status !== "success" || task.clip_stale || !fs.existsSync(file(project, output))) return [`${shot.shot_id}：视频任务未成功或输入已过期。`];
       if (task.clip_sha256 && hashFile(project, output) !== task.clip_sha256) return [`${shot.shot_id}：视频片段内容与任务台账不一致。`];
       const source = task.tail_frame_from || task.reference_video_from;
@@ -445,20 +480,20 @@ export function stageProblems(project, id, { approval = false, approving = false
     })];
   }
   if (id === "render") {
-    return [...qualityGateProblems(project), ...voiceAcceptanceProblems(project), ...audioSourceProblems(project), ...deliveryUnits(project).flatMap((unit) => {
+    return [...qualityGateProblems(project, id, scope ? episodeUnit(scope.id).timeline : null, scope), ...voiceAcceptanceProblems(project, scope), ...audioSourceProblems(project, scope), ...deliveryUnits(project, scope).flatMap((unit) => {
       const problems = [unit.timeline, unit.film, unit.qc].filter((relative) => !fs.existsSync(file(project, relative))).map((relative) => `${unit.id}：缺少本次渲染产物 ${relative}。`);
       const qc = readJson(file(project, unit.qc), {});
-      if (!Array.isArray(qc.checks) || qc.checks.some((check) => check.ok !== true)) problems.push(`${unit.id}：技术 QC 未通过或没有逐项检查记录。`);
+      if (!Array.isArray(qc.checks) || (scope && !qc.checks.length) || qc.checks.some((check) => check.ok !== true)) problems.push(`${unit.id}：技术 QC 未通过或没有逐项检查记录。`);
       return problems;
     })];
   }
-  if (id === "review") return deliveryUnits(project).flatMap((unit) => [
+  if (id === "review") return deliveryUnits(project, scope).flatMap((unit) => [
     ...contentAcceptanceProblems(project, unit).map((problem) => `${unit.id}：${problem}`),
     ...audioQcProblems(project, unit).map((problem) => `${unit.id}：${problem}`),
   ]);
   if (id === "publish") {
-    const audioProblems = audioSourceProblems(project);
-    return [...qualityGateProblems(project), ...audioProblems, ...deliveryUnits(project).flatMap((unit) => {
+    const audioProblems = audioSourceProblems(project, scope);
+    return [...qualityGateProblems(project, id, scope ? episodeUnit(scope.id).timeline : null, scope), ...audioProblems, ...deliveryUnits(project, scope).flatMap((unit) => {
       const problems = [];
       if (!fs.existsSync(file(project, unit.kit))) {
         problems.push(`${unit.id}：缺少本阶段发布记录 ${unit.kit}。`);
@@ -478,10 +513,33 @@ export function stageProblems(project, id, { approval = false, approving = false
   return [`未知阶段 ${id}。`];
 }
 
-export function frameApproval(project, note) {
+const approvalPath = scope => scope ? `04_storyboard/frame-approval/${scope.id}.json` : "04_storyboard/frame-approval.json";
+
+function episodeTables(project) {
+  const table = (relative, key) => new Map((readJson(file(project, relative))?.[key] || []).map(row => [row.shot_id, row]));
+  return { frames: table("05_assets/frame-tasks.json", "tasks"), checks: table("04_storyboard/must-hit.json", "shots"),
+    videos: table("06_video/video-tasks.json", "tasks") };
+}
+
+function episodeFrameDigest(project, scope, evidence, tables = episodeTables(project), pendingMarks = false) {
+  return digest({ episode: scope.id, shots: scope.shots, evidence,
+    tasks: [...scope.ids].map(id => tables.frames.get(id)),
+    checks: [...scope.ids].map(id => {
+      const row = tables.checks.get(id);
+      return row && [id, row.must_hit, row.visual_file, row.visual_sha256, pendingMarks ? null : row.status,
+        ...(row.relay ? [row.relay] : []), ...(!pendingMarks && row.sample ? [row.sample] : [])];
+    }),
+  });
+}
+
+export function frameApproval(project, note, scope = null) {
   if (!String(note || "").trim()) throw Object.assign(new Error("首帧人工验收必须填写 --note。"), { code: 2 });
-  const evidence = frameEvidence(project);
-  const record = { version: 1, stage: "frames", result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: frameEvidenceDigest(project, evidence), shots: evidence };
+  const evidence = frameEvidence(project, scope);
+  const samples = scope ? [...episodeTables(project).checks.values()].filter(row => scope.ids.has(row.shot_id) && row.sample)
+    .map(row => ({ shot_id: row.shot_id, status: row.status, ...row.sample })) : [];
+  const subject = scope ? episodeFrameDigest(project, scope, evidence) : frameEvidenceDigest(project, evidence);
+  const record = { version: 1, stage: "frames", result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: subject, shots: evidence };
+  if (samples.length) record.samples = samples;
   return record;
 }
 
@@ -491,9 +549,76 @@ function assetApproval(project, note) {
   return { version: 1, stage: "assets", result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: stageFingerprint(project, "assets"), assets: assetEvidence(project), reviews: { sessions: reviews.sessions, items: reviews.items } };
 }
 
+const productionStages = new Set(["frames", "videos"]);
+const scopedStages = new Set([...productionStages, "render", "review", "publish"]);
+
+function inspectDelivery(project, scope, saved, stages, pendingReview) {
+  const unit = episodeUnit(scope.id);
+  const directory = path.posix.dirname(unit.kit);
+  const inputs = {
+    render: [unit.timeline, unit.film, unit.qc, directory + "/subtitles.srt", directory + "/subtitles.ass", "06_edit/render-report-" + scope.id + ".json"],
+    review: pendingReview || saved?.review?.status === "awaiting_approval" ? [] : [unit.acceptance, unit.audio_qc, directory + "/seams"],
+    publish: [unit.kit, directory + "/cover.jpg"],
+  };
+  let previous = "videos";
+  for (const [id, files] of Object.entries(inputs)) {
+    const upstream = stages[previous];
+    const blocker = upstream.status !== "passed" ? previous : null;
+    const fingerprint = blocker ? null : digest([upstream.input_sha256, upstream.finished_at,
+      files.map(relative => hashFile(project, relative))]);
+    const stage = scopedStatus(saved?.[id], fingerprint, blocker);
+    if (stage.status === "passed") {
+      const problems = id === "render" ? audioSourceProblems(project, scope) : [];
+      if (id !== "render" && (!stage.approval?.note || !stage.approval.confirmed_at || stage.approval.subject_sha256 !== fingerprint)) problems.push("缺少本集人工审批依据。");
+      if (problems.length) { stage.status = "stale"; stage.reason = problems.join("\n"); }
+    }
+    stages[id] = stage;
+    previous = id;
+  }
+  return stages;
+}
+
+function scopedStatus(previous, fingerprint, blocker) {
+  const stage = { status: "pending", ...previous, current_input_sha256: fingerprint };
+  if (blocker) return { ...stage, status: "blocked", reason: `前置阶段 ${blocker} 未通过。` };
+  const expected = stage.status === "passed" ? stage.input_sha256 : stage.observed_input_sha256;
+  if (["passed", "awaiting_approval", "awaiting_ui"].includes(stage.status) && (!stage.finished_at || expected !== fingerprint)) {
+    return { ...stage, status: "stale", reason: "本集输入或验收对象已变更。" };
+  }
+  return stage;
+}
+
+function inspectEpisode(project, scope, saved, assets, blocker, tables, pendingMarks) {
+  const frameSubject = episodeFrameDigest(project, scope, frameEvidence(project, scope), tables, pendingMarks || saved?.frames?.status === "awaiting_approval");
+  const frames = scopedStatus(saved?.frames, digest([assets.current_input_sha256, assets.finished_at, frameSubject]), blocker);
+  if (frames.status === "passed") {
+    const signed = readJson(file(project, approvalPath(scope)));
+    const samples = signed?.samples && frameSamples(project, scope, tables.frames, tables.checks);
+    if (!signed?.note || !signed.confirmed_at || signed.subject_sha256 !== frameSubject || frames.approval?.record_sha256 !== digest(signed) ||
+        signed.samples?.some(row => samples.get(row.shot_id)?.key !== row.key)) {
+      frames.status = "stale";
+      frames.reason = "分集首帧审批与当前证据不一致。";
+    }
+  }
+  if (frames.status !== "passed") return { frames, videos: scopedStatus(saved?.videos, null, "frames") };
+  const tasks = [...scope.ids].map(id => tables.videos.get(id)).filter(Boolean);
+  const clips = tasks.map(task => hashFile(project, task.output_file || `06_video/clips/${task.shot_id}.mp4`));
+  const audio = audioReadiness(project, scope);
+  const videos = scopedStatus(saved?.videos, digest([frames.input_sha256, frames.finished_at, tasks, clips, audio.fingerprint]));
+  if (videos.status === "passed") {
+    const problems = [...voiceAcceptanceProblems(project, scope), ...qualityGateProblems(project, "videos", null, scope)];
+    for (const [id, relay] of scope.relays) {
+      if (tables.videos.get(id)?.tail_frame_sha256 !== hashFile(project, relay.file)) problems.push(id + "：接力尾帧已变化。");
+    }
+    if (problems.length) { videos.status = "stale"; videos.reason = problems.join("\n"); }
+  }
+  return { frames, videos };
+}
+
 export class WorkflowState {
-  constructor(project, stateFile = null, { readOnly = false } = {}) {
+  constructor(project, stateFile = null, { readOnly = false, episode = null } = {}) {
     this.project = path.resolve(project);
+    this.scope = episodeScope(this.project, episode);
     this.stateFile = stateFile || file(this.project, "00_producer/canvas-workflow.json");
     const old = readJson(this.stateFile, null);
     this.state = old?.version === WORKFLOW_VERSION && old.stages ? old : { version: WORKFLOW_VERSION, stages: {}, events: [] };
@@ -505,7 +630,8 @@ export class WorkflowState {
         .filter((job) => ["queued", "running"].includes(job.status) && isProcessAlive(job.pid))
         .map((job) => job.stage))
       : null;
-    for (const [id, stage] of Object.entries(this.state.stages)) {
+    const stages = this.scope ? this.state.episodes?.[this.scope.id] || {} : this.state.stages;
+    for (const [id, stage] of Object.entries(stages)) {
       if (stage.status !== "running") continue;
       if (readOnly) {
         if (!liveStages.has(id)) this.interrupted.push(id);
@@ -527,12 +653,40 @@ export class WorkflowState {
     fs.renameSync(temp, this.stateFile);
   }
 
-  inspect() {
+  get episodeDelivery() {
+    return Boolean(this.scope || Object.values(this.state.episodes || {}).some(stages => stages.render));
+  }
+
+  inspect({ pendingMarks = false, pendingReview = false } = {}) {
+    const byEpisode = this.episodeDelivery ? scopedStages : productionStages;
     let blockedBy = null;
+    const subjects = new Map();
     const stages = {};
+    const episodes = {};
     for (const definition of WORKFLOW_STAGES) {
+      if ((this.scope || this.state.episodes) && byEpisode.has(definition.id)) {
+        if (definition.id === "frames") {
+          const units = this.scope ? [episodeScope(this.project, this.scope.id)] : seriesScopes(this.project).values();
+          const tables = episodeTables(this.project);
+          for (const scope of units) {
+            const saved = this.state.episodes?.[scope.id];
+            const unit = inspectEpisode(this.project, scope, saved, stages.assets, blockedBy, tables, pendingMarks);
+            episodes[scope.id] = byEpisode === scopedStages ? inspectDelivery(this.project, scope, saved, unit, pendingReview) : unit;
+          }
+        }
+        const id = definition.id;
+        const entries = Object.entries(episodes);
+        const pending = entries.filter(([, unit]) => unit[id].status !== "passed").map(([key]) => key);
+        const status = blockedBy ? "blocked" : pending.length ? "pending" : "passed";
+        const view = this.scope ? episodes[this.scope.id][id] : { status, total: entries.length,
+          completed: entries.length - pending.length, pending, reason: pending.length ? `待完成 ${pending.join("、")}，请使用 --episode。` : null };
+        stages[id] = { ...definition, ...view };
+        if (view.status !== "passed") blockedBy ||= id;
+        continue;
+      }
       const previous = this.state.stages[definition.id];
       const fingerprint = compatibleInputFingerprint(this.project, definition.id, previous, this.state, {
+        subjects,
         // 分集内容验收文件由 review_content --init 生成、再由人逐项标记；
         // 待验收期间它是本阶段的输出，不能反过来把本阶段判成输入过期。
         pendingReviewAcceptance: definition.id === "review" && ["awaiting_approval", "awaiting_ui"].includes(previous?.status),
@@ -565,10 +719,13 @@ export class WorkflowState {
       if (["stale", "failed", "running", "awaiting_approval", "awaiting_ui", "pending"].includes(status)) blockedBy = definition.id;
       stages[definition.id] = { ...definition, ...previous, status, reason, current_input_sha256: fingerprint };
     }
-    return { version: WORKFLOW_VERSION, stages, next: WORKFLOW_STAGES.find((stage) => stages[stage.id].status !== "passed")?.id || null };
+    const next = WORKFLOW_STAGES.find(stage => stages[stage.id].status !== "passed")?.id || null;
+    return { version: WORKFLOW_VERSION, stages, next, ...(this.scope || this.state.episodes ? { episodes } : {}) };
   }
 
   assertReady(id) {
+    if (this.scope && !scopedStages.has(id)) throw Object.assign(new Error("--episode 仅用于 frames 至 publish。"), { code: 2 });
+    if (!this.scope && this.state.episodes && (this.episodeDelivery ? scopedStages : productionStages).has(id)) throw Object.assign(new Error(`${id} 已按集管理，请指定 --episode。`), { code: 2 });
     if (!ids.includes(id)) throw Object.assign(new Error(`未知阶段 ${id}；可选 ${ids.join(", ")}`), { code: 1 });
     const current = this.inspect().stages[id];
     if (current.status === "blocked") throw Object.assign(new Error(`${id} 不能执行：${current.reason}`), { code: 2 });
@@ -576,31 +733,40 @@ export class WorkflowState {
   }
 
   event(stage, type, detail = {}) {
-    this.state.events.push({ stage, type, at: new Date().toISOString(), ...detail });
+    this.state.events.push({ stage, type, at: new Date().toISOString(), ...(this.scope ? { episode: this.scope.id } : {}), ...detail });
     this.state.events = this.state.events.slice(-500);
+  }
+
+  get executionStages() {
+    return this.scope ? this.state.episodes?.[this.scope.id] || {} : this.state.stages;
   }
 
   start(id) {
     const current = this.assertReady(id);
     const previousError = current.status === "failed" ? current.error : null;
-    this.state.stages[id] = { status: "running", input_sha256: current.current_input_sha256, started_input_sha256: current.current_input_sha256, started_at: new Date().toISOString(), ...(previousError ? { previous_error: previousError } : {}) };
+    if (this.scope) {
+      this.state.episodes ||= {};
+      this.state.episodes[this.scope.id] ||= {};
+      for (const stage of (this.episodeDelivery && !productionStages.has(id) ? scopedStages : productionStages)) delete this.state.stages[stage];
+    }
+    this.executionStages[id] = { status: "running", input_sha256: current.current_input_sha256, started_input_sha256: current.current_input_sha256, started_at: new Date().toISOString(), ...(previousError ? { previous_error: previousError } : {}) };
     this.event(id, "started");
     this.save();
     return true;
   }
 
   finish(id, result, details = {}) {
-    const current = this.state.stages[id];
+    const current = this.executionStages[id];
     if (current?.status !== "running") throw new Error(`${id} 没有本阶段执行记录，不能登记结果。`);
     const status = result === "passed" ? "passed"
       : result === "awaiting_approval" ? "awaiting_approval"
         : result === "awaiting_ui" ? "awaiting_ui"
           : "failed";
-    const observedInputSha256 = compatibleInputFingerprint(this.project, id, current, this.state, {
+    const observedInputSha256 = this.scope ? this.inspect({ pendingMarks: id === "frames" && status === "awaiting_approval", pendingReview: id === "review" && status === "awaiting_approval" }).stages[id].current_input_sha256 : compatibleInputFingerprint(this.project, id, current, this.state, {
       pendingReviewAcceptance: id === "review" && ["awaiting_approval", "awaiting_ui"].includes(status),
     });
     const inputSha256 = status === "passed" ? observedInputSha256 : current.input_sha256;
-    this.state.stages[id] = { ...current, status, input_sha256: inputSha256, observed_input_sha256: observedInputSha256, finished_at: new Date().toISOString(), ...details };
+    this.executionStages[id] = { ...current, status, input_sha256: inputSha256, observed_input_sha256: observedInputSha256, finished_at: new Date().toISOString(), ...details };
     this.event(id, status, details);
     this.save();
   }
@@ -611,16 +777,16 @@ export class WorkflowState {
     if (!definition.manual) throw Object.assign(new Error(`${id} 不是人工确认阶段。`), { code: 2 });
     if (!String(note || "").trim()) throw Object.assign(new Error(`${definition.label}必须填写 --note，记录人工依据。`), { code: 2 });
     if (current.status !== "awaiting_approval") throw Object.assign(new Error(`${id} 尚未执行并生成本阶段待确认记录，不能直接登记通过。`), { code: 2 });
-    const problems = stageProblems(this.project, id, { approving: true });
+    const problems = stageProblems(this.project, id, { approving: true, scope: this.scope });
     if (problems.length) throw Object.assign(new Error(problems.join("\n")), { code: 2 });
-    const approval = id === "assets" ? assetApproval(this.project, note) : id === "frames" ? frameApproval(this.project, note) : null;
+    const approval = id === "assets" ? assetApproval(this.project, note) : id === "frames" ? frameApproval(this.project, note, this.scope) : null;
     if (approval) {
-      const relative = id === "assets" ? "00_producer/asset-approval.json" : "04_storyboard/frame-approval.json";
+      const relative = id === "assets" ? "00_producer/asset-approval.json" : approvalPath(this.scope);
       fs.mkdirSync(path.dirname(file(this.project, relative)), { recursive: true });
       fs.writeFileSync(file(this.project, relative), `${JSON.stringify(approval, null, 2)}\n`);
     }
-    this.state.stages[id].status = "running";
-    const evidence = { result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: stageFingerprint(this.project, id), ...(WORKFLOW_STAGES.find((stage) => stage.id === id && ["intake", "spec", "channels", "style"].includes(id)) ? { decision_sha256: decisionHash(this.project), decision_snapshot: decisionSnapshotOf(this.project) } : {}) };
+    this.executionStages[id].status = "running";
+    const evidence = this.scope && approval ? { note: approval.note, source: approval.source, confirmed_at: approval.confirmed_at, subject_sha256: approval.subject_sha256, record_sha256: digest(approval) } : { result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: this.scope ? this.inspect().stages[id].current_input_sha256 : stageFingerprint(this.project, id), ...(WORKFLOW_STAGES.find((stage) => stage.id === id && ["intake", "spec", "channels", "style"].includes(id)) ? { decision_sha256: decisionHash(this.project), decision_snapshot: decisionSnapshotOf(this.project) } : {}) };
     this.finish(id, "passed", { approval: evidence });
     return evidence;
   }

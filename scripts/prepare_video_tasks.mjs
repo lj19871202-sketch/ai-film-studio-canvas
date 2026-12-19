@@ -10,6 +10,8 @@ import {
 } from "./lib/storyboard-rules.mjs";
 import { composeNegative, findStyle } from "./lib/style-library.mjs";
 import { findFrameFile } from "./lib/timeline.mjs";
+import { episodeScope } from "./lib/episode-scope.mjs";
+import { hashFile } from "./lib/evidence.mjs";
 import { resolveFrameReferences } from "./lib/frame-references.mjs";
 import {
   collectVideoReferenceCandidates,
@@ -82,6 +84,7 @@ for (const flag of ["board", "provider", "model", "handle", "out"]) {
   }
 }
 const project = path.resolve(args.project || ".");
+const scope = episodeScope(project, args.episode);
 const boardFile = path.resolve(project, args.board || "04_storyboard/storyboard.json");
 
 if (!fs.existsSync(boardFile)) {
@@ -337,6 +340,7 @@ ensureDir(path.join(project, "06_video/clips"));
 const timingProblems = [];
 const timingWarnings = [];
 for (const shot of shots) {
+  if (scope && !scope.ids.has(shot.shot_id)) continue;
   const spokenLines = spokenLinesOf(shot);
   if (!spokenLines.length || String(shot.audio_mode || "").toLowerCase() === "mute") {
     continue;
@@ -567,7 +571,12 @@ function buildRef2vaTaskPrompt(
   });
 }
 
+const previous = readJson(outFile, null);
+const previousTasks = new Map((previous?.tasks || []).map((task) => [task.shot_id, task]));
 const tasks = shots.map((shot, index) => {
+  if (scope && !scope.ids.has(shot.shot_id)) {
+    return previousTasks.get(shot.shot_id) || { shot_id: shot.shot_id, status: "draft", frame_ready: false };
+  }
   const shotId = shot.shot_id;
   const routeInfo = resolveShotVideoRoute(shot, segmentLinkMode);
   const route = routeInfo.route;
@@ -984,10 +993,8 @@ const tasks = shots.map((shot, index) => {
   };
 });
 
-const previous = readJson(outFile, null);
-const previousTasks = new Map((previous?.tasks || []).map((task) => [task.shot_id, task]));
-
 for (const task of tasks) {
+  if (scope && !scope.ids.has(task.shot_id)) continue;
   const old = previousTasks.get(task.shot_id);
   if (!old) continue;
   // failed 是未完成状态：任务表重建后应回到 draft 重新进入流程，
@@ -1007,10 +1014,18 @@ for (const task of tasks) {
   if (!task.provider && old.provider) task.provider = old.provider;
   if (!task.model_id && old.model_id) task.model_id = old.model_id;
   if (old.output_file && fs.existsSync(path.resolve(project, old.output_file))) {
+    if (old.source_frame_sha256) {
+      task.source_frame_sha256 = old.source_frame_sha256;
+      const frame = findFrameFile(project, task.shot_id);
+      if (!frame || hashFile(frame.absolute) !== task.source_frame_sha256) {
+        task.clip_stale = true;
+        task.clip_stale_reason = "首帧已更换，需复核对应视频。";
+      }
+    }
     task.status = "success";
     delete task.error;
     task.output_file = old.output_file;
-    for (const key of ["reference_video_file", "reference_video_use", "reference_video_from", "tail_frame_from", "tail_frame_file", "image_reference_files", "reference_manifest", "handle_in", "upstream_sha256"]) {
+    for (const key of ["reference_video_file", "reference_video_use", "reference_video_from", "tail_frame_from", "tail_frame_file", "tail_frame_sha256", "image_reference_files", "reference_manifest", "handle_in", "upstream_sha256"]) {
       if (Object.hasOwn(old, key)) task[key] = old[key];
     }
     const actualSha = crypto.createHash("sha256").update(fs.readFileSync(path.resolve(project, old.output_file))).digest("hex");
@@ -1090,7 +1105,7 @@ const payload = {
 
 fs.writeFileSync(outFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
 
-const missingFrames = tasks.filter((task) => !task.frame_ready);
+const missingFrames = tasks.filter((task) => (!scope || scope.ids.has(task.shot_id)) && !task.frame_ready);
 console.log(`视频任务：${outFile}`);
 console.log(`镜头 ${tasks.length} 个；首帧齐全 ${tasks.length - missingFrames.length} 个；已有片段 ${tasks.filter((task) => task.output_file).length} 个`);
 if (missingFrames.length) {

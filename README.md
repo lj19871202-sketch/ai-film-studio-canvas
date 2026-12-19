@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-offline%20suite-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -284,6 +284,26 @@ node $s/repair_outcome.mjs --project $p --issue <issue_id> --repair <repair_id> 
 ```
 
 旧项目首次初筛自动迁移，也可提前执行 `review_batch.mjs --project $p --migrate`。只有可核对版本、审核人及证据的旧人审凭证才可在新初筛后复用。旧开关、自动放行和生成授权不会迁入，原记录保留。修复方案和审核报告均不授权生成。
+
+## 短剧分集生产
+
+路线 A 在同一项目和主画布上共享前八阶段。第 9 至 13 阶段支持按集推进。E02 缺片时，E01 可以先完成渲染、质检、人工验收和发布包交付。共享资产或整剧分镜变化会触发重新核对。首次按集启动渲染后，后续交付都带集号。整剧进度按集汇总。
+
+分镜须覆盖 `project.json` 的全部集数，每镜有正整数 `episode_id` 和全剧唯一镜号。已有项目先完成旧批次回填，按需用 `audit_must_hit.mjs --project $p --check-history` 核对历史绑定。旧视频记录不会自动替代图片验收。首次执行分集首帧后，两个生产阶段都使用集号，进度保存在原工作流台账的 `episodes` 中。
+
+```powershell
+node $s/canvas_workflow.mjs --project $p --check --episode E01
+node $s/canvas_workflow.mjs --project $p --stage frames --episode E01 --detach
+node $s/canvas_workflow.mjs --project $p --job-status
+```
+
+首帧就绪后，查看 `05_assets/review/ai/E01/index.md`，用 `audit_must_hit.mjs --episode E01 --mark` 按实际结果批量登记。人工核对后使用 `--approve frames --episode E01 --note`。配音试听可用 `voice_acceptance.mjs --episode E01`，然后用 `--stage videos --episode E01 --detach` 生成或复审。每条命令均须指定项目。整剧 `--check` 显示完成集数与待处理集号。
+
+- MCP 首帧可指定 `--concurrency 1–8`，默认 1。按已授权额度传 `--max-shots`，`--shots` 限定本集镜号。并发仅影响首帧请求等待，不扩大授权数量。
+- 网页与独立应用按集保存计划和授权，位于 `00_producer/episodes/E01/`。所有 `ui_generation.mjs` 操作携带同一 `--episode`。项目写任务串行执行，后台恢复沿用原批次集号和镜号。
+- 首帧默认全检。可在首帧待审时运行 `node $s/audit_must_hit.mjs --project $p --episode E01 --sample --json`。同段、同场景、同景别、同参考图的连续低风险空镜每四镜看第一镜。其余独立首帧逐镜看。样本失败转同组全检。审批保留 `sampled` 镜号、样本与参考摘要。
+- 支持图片参考的 Ref2VA 明确采用 `image-relay` 时，符合条件的镜头自动省去独立出图。视频使用同集同场景紧邻上镜的实际尾帧，校验上游和尾帧摘要。MUST-HIT、显式高风险与已有或指定首帧的镜头保留独立首帧。
+- 视频通过后，用 `node $s/canvas_workflow.mjs --project $p --episode E01` 依次搭配 `--stage render --detach`、`--stage review --detach`。完成本集七项内容、声音与接缝复核后执行 `--approve review --note "<依据>"`，再 `--stage publish --detach`。核对本集发布包和画布回填后执行 `--approve publish --note "<依据>"`。详见 [分集工作流](SKILL.md)。
 
 ## 短剧批次验收
 

@@ -5,6 +5,7 @@ import { ensureDir, findFfmpeg, findFfprobe, parseArgs, probe, run } from "./lib
 import { resolvePlatformProfile } from "./lib/platforms.mjs";
 import { contentAcceptanceProblems } from "./lib/content-acceptance.mjs";
 import { qualityGateProblems } from "./lib/quality-control-center.mjs";
+import { episodeScope } from "./lib/episode-scope.mjs";
 import { audioSourceProblems } from "./lib/audio-sources.mjs";
 import { audioQcProblems } from "./lib/audio-qc.mjs";
 import { voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
@@ -54,7 +55,9 @@ const board = readJson(path.join(project, "04_storyboard/storyboard.json"), {});
 const timeline = readJson(timelineFile, {});
 const render = readJson(renderFile, {});
 const qc = readJson(qcFile, {});
-const qualityProblems = qualityGateProblems(project, "publish", timelineFile);
+const scope = episodeScope(project, args.episode);
+if (scope && (timelineFile !== path.resolve(project, `06_edit/timeline-${scope.id}.json`) || film !== path.resolve(project, `07_delivery/${scope.id}.mp4`))) throw new Error("发布集号与时间线或成片不一致。");
+const qualityProblems = qualityGateProblems(project, "publish", timelineFile, scope);
 if (qualityProblems.length) {
   console.error(`质量闸门未通过，不能生成发布包：\n${qualityProblems.map((item) => `- ${item}`).join("\n")}`);
   process.exit(2);
@@ -68,7 +71,7 @@ if (contentProblems.length) {
   console.error(`内容验收未闭环，不能生成发布包：\n${contentProblems.map((item) => `- ${item}`).join("\n")}`);
   process.exit(2);
 }
-const audioProblems = [...voiceAcceptanceProblems(project), ...audioSourceProblems(project), ...audioQcProblems(project, {
+const audioProblems = [...voiceAcceptanceProblems(project, scope), ...audioSourceProblems(project, scope), ...audioQcProblems(project, {
   film: path.relative(project, film),
   timeline: path.relative(project, timelineFile),
   qc: path.relative(project, qcFile),
