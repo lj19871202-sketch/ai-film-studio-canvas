@@ -235,6 +235,11 @@ const manifestFile = path.join(project, "05_audio", "voice-manifest.json");
 const previousManifest = fs.existsSync(manifestFile)
   ? JSON.parse(fs.readFileSync(manifestFile, "utf8").replace(/^\uFEFF/, ""))
   : null;
+for (const item of results) {
+  const line = lines.find(entry => entry.line_id === item.line_id);
+  if (item.skipped) item.line_sha256 = previousManifest?.lines?.find(entry => entry.line_id === item.line_id)?.line_sha256;
+  else if (line) item.line_sha256 = crypto.createHash("sha256").update(JSON.stringify(line)).digest("hex");
+}
 const mergedLines = only
   ? [
       ...(previousManifest?.lines || []).filter((line) => !only.has(line.line_id)),

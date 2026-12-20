@@ -17,12 +17,14 @@ import { deliveryPlanOf } from "./delivery-plan.mjs";
 import { rightsGateProblems } from "./rights-gate.mjs";
 import { canvasSelectionProblems } from "./canvas-registry.mjs";
 import { readMediaReviews } from "./media-review.mjs";
+import { archiveAssetVersion } from "./asset-manifest.mjs";
+import { taskRouter } from "./task-plan.mjs";
 import { activeJobConflict, isProcessAlive, listJobs } from "./job.mjs";
 import { generationProblems } from "./generation-journal.mjs";
 import { audioReadiness, voiceAcceptanceProblems } from "./audio-readiness.mjs";
 import { episodeScope, seriesScopes } from "./episode-scope.mjs";
 import { normalizeMustHit } from "./shot-contract.mjs";
-import { audioSourceProblems } from "./audio-sources.mjs";
+import { audioSourceProblems, mixInputs } from "./audio-sources.mjs";
 import { qualityGateProblems } from "./quality-gate.mjs";
 import { audioQcProblems } from "./audio-qc.mjs";
 
@@ -120,7 +122,6 @@ const DECISION_FIELDS = {
     "budget",
     "content_boundaries",
     "rights",
-    "aspect",
   ],
   spec: ["aspect", "resolution", "width", "height", "fps", "output_spec_status"],
   channels: ["channel_status", "channels", "prompt_spec_policy", "model_source", "segment_link_mode", "production_profile"],
@@ -136,11 +137,26 @@ const DECISION_FIELDS = {
   ],
 };
 
+function briefFields(config) {
+  return Object.fromEntries(Object.entries(config.field_sources || {}).filter(([key]) => !["ratio", "resolution"].includes(key)));
+}
+
+function briefStatus(config) {
+  const fields = Object.values(briefFields(config));
+  const pendingSpec = [config.field_sources?.ratio, config.field_sources?.resolution].includes("pending");
+  return config.brief_status === "pending" && pendingSpec && fields.length && !fields.includes("pending") && config.episodes_source !== "pending"
+    ? "confirmed" : config.brief_status;
+}
+
 function decisionScopeOf(id, config) {
   const fields = DECISION_FIELDS[id];
   if (!fields) return digest(config);
   const picked = {};
   for (const key of fields) if (Object.hasOwn(config, key)) picked[key] = config[key];
+  if (id === "intake") {
+    picked.field_sources = briefFields(config);
+    picked.brief_status = ["assumed", "confirmed"].includes(briefStatus(config)) ? "complete" : config.brief_status;
+  }
   if (id === "spec") {
     const sources = config.field_sources || {};
     picked.field_sources = Object.fromEntries(["ratio", "resolution"].filter((key) => Object.hasOwn(sources, key)).map((key) => [key, sources[key]]));
@@ -264,7 +280,7 @@ export function stageInputs(project, id) {
   if (id === "videos" && config.channels?.route === "C") {
     return [...base, ...shotsOf(project).map((shot) => footageFile(project, shot)).filter(Boolean)];
   }
-  if (["render", "review", "publish"].includes(id)) return [...base, ...deliveryUnits(project).flatMap((unit) => [unit.film, unit.timeline, unit.qc, ...(id === "review" ? [unit.audio_qc] : []), ...(["review", "publish"].includes(id) ? [unit.acceptance] : []), ...(id === "publish" ? [unit.audio_qc, unit.kit] : [])])];
+  if (["render", "review", "publish"].includes(id)) return [...base, ...deliveryUnits(project).flatMap((unit) => [unit.film, unit.timeline, unit.qc, ...(id === "review" ? [unit.audio_qc] : []), ...(["review", "publish"].includes(id) ? [unit.acceptance] : []), ...(id === "publish" ? [unit.audio_qc, unit.kit, path.posix.join(path.posix.dirname(unit.kit), "cover.jpg")] : [])])];
   return base;
 }
 
@@ -319,11 +335,14 @@ export function stageProblems(project, id, { approval = false, approving = false
   const board = boardOf(project);
   const shots = scope?.shots || shotsOf(project);
   const route = String(config.channels?.route || "").toUpperCase();
-  if (["videos", "render", "review", "publish"].includes(id) && deliveryPlanOf({ config, shots }).error) return [deliveryPlanOf({ config, shots }).error];
+  if (["videos", "render", "review", "publish"].includes(id)) {
+    const plan = deliveryPlanOf({ config, shots, episode: scope?.id });
+    if (plan.error) return [plan.error];
+  }
   if (id === "intake") {
     const problems = [];
-    if (!["confirmed", "assumed"].includes(config.brief_status)) problems.push("创作九项、时长/集数尚未确认。");
-    if (!config.field_sources || Object.values(config.field_sources).some((source) => source === "pending") || config.episodes_source === "pending") problems.push("立项字段仍有 pending，不能当作已选择。");
+    if (!["confirmed", "assumed"].includes(briefStatus(config))) problems.push("创作九项、时长/集数尚未确认。");
+    if (!config.field_sources || Object.values(briefFields(config)).includes("pending") || config.episodes_source === "pending") problems.push("立项字段仍有 pending，不能当作已选择。");
     return [...problems, ...adaptationGateProblems(project, config)];
   }
   if (id === "spec") {
@@ -453,10 +472,16 @@ export function stageProblems(project, id, { approval = false, approving = false
     }
     const tasks = readJson(file(project, "06_video/video-tasks.json"))?.tasks || [];
     const rows = new Map(tasks.map((task) => [String(task.shot_id), task]));
+    const routeTask = taskRouter(project, config);
     return [...journalProblems, ...audioProblems, ...shots.flatMap((shot) => {
       const task = rows.get(String(shot.shot_id));
       const output = task?.output_file || `06_video/clips/${shot.shot_id}.mp4`;
       if (!task) return [`${shot.shot_id}：未进入本阶段视频任务台账。`];
+      if (task.execution) {
+        try {
+          if (digest(task.execution) !== digest(routeTask("video", task.video_route, task))) return [`${shot.shot_id}：生成渠道已变化。`];
+        } catch (error) { return [error.message]; }
+      }
       const relay = scope?.relays.get(shot.shot_id);
       if (relay && (task.tail_frame_from !== relay.from || task.tail_frame_file !== relay.file || !task.upstream_sha256 ||
           task.image_reference_files?.length !== 1 || task.image_reference_files[0] !== relay.file || task.reference_video_from ||
@@ -518,7 +543,23 @@ const approvalPath = scope => scope ? `04_storyboard/frame-approval/${scope.id}.
 function episodeTables(project) {
   const table = (relative, key) => new Map((readJson(file(project, relative))?.[key] || []).map(row => [row.shot_id, row]));
   return { frames: table("05_assets/frame-tasks.json", "tasks"), checks: table("04_storyboard/must-hit.json", "shots"),
-    videos: table("06_video/video-tasks.json", "tasks") };
+    references: table("08_records/reference-audit.json", "shots"), videos: table("06_video/video-tasks.json", "tasks") };
+}
+
+function episodeInputs(project, scope, tables) {
+  const paths = new Set();
+  for (const id of scope.ids) {
+    for (const ref of [...(tables.frames.get(id)?.references || []), ...(tables.references.get(id)?.resolved_signature || [])]) {
+      if (ref.file) paths.add(ref.file);
+    }
+  }
+  return {
+    episode: scope.id,
+    decisions: decisionHash(project),
+    shared: ["00_producer/canvas-selection.json", "03_direction/visual-bible.json", "03_direction/style-choice.json"].map(relative => hashFile(project, relative)),
+    assets: [...paths].sort().map(relative => ({ file: relative, sha256: hashFile(project, relative) })),
+    bindings: [...scope.ids].map(id => tables.references.get(id)?.resolved_signature || []),
+  };
 }
 
 function episodeFrameDigest(project, scope, evidence, tables = episodeTables(project), pendingMarks = false) {
@@ -546,7 +587,9 @@ export function frameApproval(project, note, scope = null) {
 function assetApproval(project, note) {
   if (!String(note || "").trim()) throw Object.assign(new Error("资产人工验收必须填写 --note。"), { code: 2 });
   const reviews = readMediaReviews(project, { prefix: "05_assets" });
-  return { version: 1, stage: "assets", result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: stageFingerprint(project, "assets"), assets: assetEvidence(project), reviews: { sessions: reviews.sessions, items: reviews.items } };
+  const assets = assetEvidence(project);
+  const asset_version = archiveAssetVersion(project, assets);
+  return { version: 1, stage: "assets", result: "pass", note: String(note).trim(), source: "human-review", confirmed_at: new Date().toISOString(), subject_sha256: stageFingerprint(project, "assets"), assets, asset_version, reviews: { sessions: reviews.sessions, items: reviews.items } };
 }
 
 const productionStages = new Set(["frames", "videos"]);
@@ -565,7 +608,7 @@ function inspectDelivery(project, scope, saved, stages, pendingReview) {
     const upstream = stages[previous];
     const blocker = upstream.status !== "passed" ? previous : null;
     const fingerprint = blocker ? null : digest([upstream.input_sha256, upstream.finished_at,
-      files.map(relative => hashFile(project, relative))]);
+      files.map(relative => hashFile(project, relative)), ...(id === "render" ? mixInputs(project, scope) : [])]);
     const stage = scopedStatus(saved?.[id], fingerprint, blocker);
     if (stage.status === "passed") {
       const problems = id === "render" ? audioSourceProblems(project, scope) : [];
@@ -590,7 +633,9 @@ function scopedStatus(previous, fingerprint, blocker) {
 
 function inspectEpisode(project, scope, saved, assets, blocker, tables, pendingMarks) {
   const frameSubject = episodeFrameDigest(project, scope, frameEvidence(project, scope), tables, pendingMarks || saved?.frames?.status === "awaiting_approval");
-  const frames = scopedStatus(saved?.frames, digest([assets.current_input_sha256, assets.finished_at, frameSubject]), blocker);
+  const inputs = saved?.frames?.production_inputs;
+  const fingerprint = inputs ? digest([episodeInputs(project, scope, tables), frameSubject]) : digest([assets.current_input_sha256, assets.finished_at, frameSubject]);
+  const frames = scopedStatus(saved?.frames, fingerprint, blocker);
   if (frames.status === "passed") {
     const signed = readJson(file(project, approvalPath(scope)));
     const samples = signed?.samples && frameSamples(project, scope, tables.frames, tables.checks);
@@ -673,6 +718,13 @@ export class WorkflowState {
             const unit = inspectEpisode(this.project, scope, saved, stages.assets, blockedBy, tables, pendingMarks);
             episodes[scope.id] = byEpisode === scopedStages ? inspectDelivery(this.project, scope, saved, unit, pendingReview) : unit;
           }
+          if (!this.scope) {
+            const count = Number(configOf(this.project).episodes);
+            for (let index = 1; index <= count; index++) {
+              const key = `E${String(index).padStart(2, "0")}`;
+              episodes[key] ||= Object.fromEntries([...byEpisode].map(stage => [stage, { status: "blocked", reason: `${key} 尚未编写分镜。` }]));
+            }
+          }
         }
         const id = definition.id;
         const entries = Object.entries(episodes);
@@ -750,6 +802,7 @@ export class WorkflowState {
       for (const stage of (this.episodeDelivery && !productionStages.has(id) ? scopedStages : productionStages)) delete this.state.stages[stage];
     }
     this.executionStages[id] = { status: "running", input_sha256: current.current_input_sha256, started_input_sha256: current.current_input_sha256, started_at: new Date().toISOString(), ...(previousError ? { previous_error: previousError } : {}) };
+    if (this.scope && id === "frames") this.executionStages[id].production_inputs = episodeInputs(this.project, this.scope, episodeTables(this.project));
     this.event(id, "started");
     this.save();
     return true;
@@ -758,7 +811,8 @@ export class WorkflowState {
   finish(id, result, details = {}) {
     const current = this.executionStages[id];
     if (current?.status !== "running") throw new Error(`${id} 没有本阶段执行记录，不能登记结果。`);
-    const status = result === "passed" ? "passed"
+    if (this.scope && id === "frames" && result === "awaiting_approval") current.production_inputs = episodeInputs(this.project, this.scope, episodeTables(this.project));
+    const status = result === "pending" && id === "videos" ? "pending" : result === "passed" ? "passed"
       : result === "awaiting_approval" ? "awaiting_approval"
         : result === "awaiting_ui" ? "awaiting_ui"
           : "failed";

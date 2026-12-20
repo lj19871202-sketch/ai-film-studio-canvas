@@ -174,6 +174,8 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 - `video_route: "ref2va"` 使用本镜图、单图接力或视频参考。两种显式接力都用 `anchor=new-composition`，不使用强首帧槽。
 - `action-continuous` 只能走 `fl2va + tail-frame`；Ref2VA 只借运动结构，不承担无缝动作续接。
 - 一个模型若确实同时具备两种能力，可以把两个槽位写成同一个 spec，但仍按镜头只选一种控制目标。
+- 同名模型来自不同生成源时，用 `--image-source`、`--video-source`，或混排时的 `--video-source-fl2va`、`--video-source-ref2va` 消歧；值取候选表中的 `canvas` 或生成源 ID。混排中同一型号不能用两套来源能力声明。
+- 两条线路可使用不同模型与生成方式。任务按本镜线路绑定生成源，每轮只执行同源、同提交方式的任务；跨源接力先等上游回填。
 - 跨场景、`hard-cut`、`match-cut` 默认让 Ref2VA 从本镜计划首帧重新锚定；确需沿用上一镜视频时写 `link.reference_source: "previous-output"`。
 - 连续沿用上一镜输出默认链深度 2，硬上限 3；第 3 镜提示，第 4 镜阻断。用 `link.reference_source: "master"` 或 `"reanchor"` 重新开链。
 
@@ -205,7 +207,7 @@ node scripts/plan_channels.mjs --project "<项目>" --route A --segment-link mix
 | `sync_canvas.mjs --push` | 渠道已确认 + 分镜已封印且未过期 | 退出码 2 |
 | `gen_assets.mjs` | 同上（`--list` 只看提示词，不受限） | 退出码 2 |
 | `prepare_video_tasks.mjs` | 同上 | 退出码 2 |
-| `toonflow_bridge.mjs` | 同上（只读对账模式除外）；`--allow-paid` 前自动跑 `preflight_paid.mjs`，可用 `--skip-preflight` 跳过 | 退出码 2 |
+| `toonflow_bridge.mjs` | 同上（只读对账模式除外）；MCP 付费必须有对应阶段前置、项目授权和本批说明，自动预检且不可跳过 | 退出码 2 |
 | `auto_film.mjs` | 同上 | 退出码 2 |
 
 换模型、换路线、换 `segment_link_mode`、改单镜上限，或把同一模型从画布内置通道换成外部生成源（`model_routes` 里的提交方式或来源变化），`digest` 变；手改任何镜头，`storyboard_digest` 变。两种情况都必须重跑 `plan_shot_prompts.mjs`，审计通过后自动重盖；`seal_storyboard.mjs --force` 只用于单独重盖，且必须有同渠道、同镜头内容的审计报告。分镜文件早于 `channels.checked_at` 时，必须加 `--confirm-reviewed "<复审说明>"`，否则拒绝盖章。

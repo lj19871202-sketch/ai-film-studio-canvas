@@ -99,6 +99,11 @@ try {
   const tampered = run("refine_storyboard.mjs", ["--apply", "--confirm-reviewed", "试图篡改", "--force"]);
   assert.equal(tampered.status, 2);
   assert.match(tampered.stderr, /原分镜已改变|候选稿内容被修改/);
+  write("00_producer/project.json", { ...config, episodes: 2 });
+  write("02_script/script.json", { lines: [{ line_id: "L002", episode_id: 2, text: "下一集的台词" }] });
+  const rolling = run("plan_shot_prompts.mjs");
+  assert.equal(rolling.status, 0, `${rolling.stdout}\n${rolling.stderr}`);
+  assert.deepEqual(read("04_storyboard/shot-prompt-plan.json").dialogue_coverage.deferred_episodes, [2]);
   console.log("storyboard-refinement：候选稿隔离、技术约束改写、人工应用与篡改阻断均通过");
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

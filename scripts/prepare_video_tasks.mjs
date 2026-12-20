@@ -11,6 +11,7 @@ import {
 import { composeNegative, findStyle } from "./lib/style-library.mjs";
 import { findFrameFile } from "./lib/timeline.mjs";
 import { episodeScope } from "./lib/episode-scope.mjs";
+import { taskRouter } from "./lib/task-plan.mjs";
 import { hashFile } from "./lib/evidence.mjs";
 import { resolveFrameReferences } from "./lib/frame-references.mjs";
 import {
@@ -573,6 +574,7 @@ function buildRef2vaTaskPrompt(
 
 const previous = readJson(outFile, null);
 const previousTasks = new Map((previous?.tasks || []).map((task) => [task.shot_id, task]));
+const routeTask = taskRouter(project, config);
 const tasks = shots.map((shot, index) => {
   if (scope && !scope.ids.has(shot.shot_id)) {
     return previousTasks.get(shot.shot_id) || { shot_id: shot.shot_id, status: "draft", frame_ready: false };
@@ -921,6 +923,7 @@ const tasks = shots.map((shot, index) => {
   });
   return {
     shot_id: shotId,
+    execution: routeTask("video", route),
     video_route: route,
     route_reason: routeInfo.reason,
     segment_id: shotSegments.get(String(shotId))?.segment_id || null,
@@ -996,6 +999,10 @@ const tasks = shots.map((shot, index) => {
 for (const task of tasks) {
   if (scope && !scope.ids.has(task.shot_id)) continue;
   const old = previousTasks.get(task.shot_id);
+  if (task.output_file && (!old || old.status !== "success" || !old.output_file)) {
+    task.clip_stale = true;
+    task.clip_stale_reason = "文件存在但没有匹配的成功任务，请先对账。";
+  }
   if (!old) continue;
   // failed 是未完成状态：任务表重建后应回到 draft 重新进入流程，
   // 否则 S001 会永久卡在 failed，后续批量统计看起来像全部失败。
@@ -1014,6 +1021,10 @@ for (const task of tasks) {
   if (!task.provider && old.provider) task.provider = old.provider;
   if (!task.model_id && old.model_id) task.model_id = old.model_id;
   if (old.output_file && fs.existsSync(path.resolve(project, old.output_file))) {
+    if (old.execution && JSON.stringify(old.execution) !== JSON.stringify(task.execution)) {
+      task.clip_stale = true;
+      task.clip_stale_reason = "生成渠道已变化，请核对原片来源。";
+    }
     if (old.source_frame_sha256) {
       task.source_frame_sha256 = old.source_frame_sha256;
       const frame = findFrameFile(project, task.shot_id);

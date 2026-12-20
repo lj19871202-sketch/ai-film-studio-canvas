@@ -56,6 +56,12 @@ function boardAudio(project, scope = null) {
   return { declared, problems };
 }
 
+export function mixInputs(project, scope) {
+  const { declared } = boardAudio(project, scope);
+  return [...declared].flatMap(([kind, files]) => [...files].sort().map(relative =>
+    [kind, relative, digest(fs.readFileSync(path.resolve(project, relative)))]));
+}
+
 export function audioSourceProblems(project, scope = null) {
   const projectFile = path.join(project, "00_producer/project.json");
   const config = readJson(projectFile, {});

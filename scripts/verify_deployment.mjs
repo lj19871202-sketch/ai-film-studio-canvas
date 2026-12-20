@@ -60,7 +60,21 @@ try {
   const ffmpeg = findFfmpeg();
   execute("ffmpeg-in-relocated-skill", ffmpeg, ["-version"]);
   if (args.live) {
-    const workflow = execute("live:single-canvas-and-shared-session", process.execPath, [path.join(scripts, "canvas_workflow.mjs"), "--project", project, "--stage", "intake"]);
+    const workflow = execute("live:single-canvas-and-shared-session", process.execPath, ["--input-type=module", "-e", `
+      import { CanvasRuntime } from './scripts/lib/canvas-runtime.mjs';
+      const project = process.argv[1];
+      const runtime = new CanvasRuntime({ project, skillDir: process.cwd() });
+      try {
+        await runtime.share();
+        const original = await runtime.openCanvas();
+        await runtime.run('canvas_hub.mjs', ['--project', project, '--sync-delivery']);
+        const { readFileSync } = await import('node:fs');
+        const state = JSON.parse(readFileSync(runtime.stateFile, 'utf8'));
+        if (state.canvas?.id !== original.canvasId) throw new Error('共享会话绑定的画布不一致');
+      } finally {
+        await runtime.close();
+        await runtime.client.close?.();
+      }`, project]);
     if (workflow.status === 0) execute("live:delivery-roundtrip", process.execPath, [path.join(scripts, "tests/canvas-live-smoke.mjs"), project]);
   } else record("live:canvas-mcp", "skipped", null, "未传 --live；不能据此宣称真实画布 MCP 验收通过");
   if (args.keep) record("keep-isolated-artifacts", "passed", 0, root);

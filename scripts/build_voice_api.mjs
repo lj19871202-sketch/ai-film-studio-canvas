@@ -427,7 +427,11 @@ function saveManifest(problems = []) {
   const merged = new Map(
     [...previousLines.entries()].filter(([id]) => currentIds.has(id)),
   );
-  for (const item of results) merged.set(item.line_id, item);
+  for (const item of results) {
+    const line = lines.find(entry => entry.line_id === item.line_id);
+    const line_sha256 = item.skipped || !line ? previousLines.get(item.line_id)?.line_sha256 : crypto.createHash("sha256").update(JSON.stringify(line)).digest("hex");
+    merged.set(item.line_id, { ...item, line_sha256 });
+  }
   const apiGenerated = results.some(
     (item) => item.provider === "openai-compatible-tts",
   );

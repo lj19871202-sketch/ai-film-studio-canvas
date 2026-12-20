@@ -17,7 +17,7 @@ import {
 } from "./lib/channel-gate.mjs";
 import { creationGateProblems } from "./lib/creation-gates.mjs";
 import { enforceDirectingGates } from "./lib/directing-gates.mjs";
-import { detectProjectProfile, writeAutoProfile } from "./lib/auto-profile.mjs";
+import { detectProjectProfile } from "./lib/auto-profile.mjs";
 import { deliveryPlanOf } from "./lib/delivery-plan.mjs";
 import { audioReadiness, resolveVoiceFile, voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
 import { episodeScope } from "./lib/episode-scope.mjs";
@@ -90,7 +90,7 @@ for (const flag of ["board", "script"]) {
 
 const project = path.resolve(String(args.project));
 // 每次一键成片都重新识别片型，避免立项后改过集数或内容类型仍沿用旧判断。
-const autoProfile = args.episode ? detectProjectProfile(project) : writeAutoProfile(project);
+const autoProfile = detectProjectProfile(project);
 if (autoProfile) {
   console.log(`片型自动识别：${autoProfile.label}（依据：${autoProfile.basis.join("；")}）`);
 }
@@ -275,6 +275,7 @@ const episodeIds = [
   .sort((a, b) => a - b);
 const deliveryPlan = deliveryPlanOf({
   config: projectConfig,
+  episode: scope?.id,
   shots,
   perEpisode: Boolean(args["per-episode"]),
   combineSeries: Boolean(args["combine-series"]),

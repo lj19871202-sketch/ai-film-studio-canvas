@@ -6,7 +6,7 @@ import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { assertNoCanvasSplit, canvasBindingOf, ensureCanvasBinding, resolveCanvasName, resolveWorkspacePath } from "./lib/canvas-binding.mjs";
 import { listAllCanvasNodes } from "./lib/canvas-nodes.mjs";
 import { sharedReferenceSha } from "./lib/canvas-cleanup.mjs";
-import { planReferenceDedupe } from "./lib/reference-dedupe.mjs";
+import { planReferenceDedupe, referenceDedupeKey } from "./lib/reference-dedupe.mjs";
 import { isProcessAlive, listJobs } from "./lib/job.mjs";
 
 const args = parseArgs(process.argv.slice(2));
@@ -60,17 +60,22 @@ if (apply) ensureCanvasBinding({ project, canvas: canvasName, workspace });
 
 const nodes = await listAllCanvasNodes(client, canvasTarget, { workspace, canvasName });
 const shared = nodes.filter((node) => sharedReferenceSha(node));
-const edgesByNode = new Map();
+const counts = new Map();
 for (const node of shared) {
+  const key = referenceDedupeKey(node);
+  counts.set(key, (counts.get(key) || 0) + 1);
+}
+const edgesByNode = new Map();
+for (const node of shared.filter((node) => counts.get(referenceDedupeKey(node)) > 1)) {
   const result = await client.call(
     "getCanvasEdges",
     { nodeIds: [node.id], direction: "outgoing", limit: 200 },
     canvasTarget,
   );
-  if (result.hasMore) {
-    throw new Error(`共享参考 ${node.label} 的出边超过 200 条，不能安全去重；请先人工核对。`);
+  if (!Array.isArray(result?.edges) || result.hasMore) {
+    throw new Error(`无法完整读取共享参考 ${node.label} 的出边，不能安全去重；请先人工核对。`);
   }
-  edgesByNode.set(node.id, result.edges || []);
+  edgesByNode.set(node.id, result.edges);
 }
 
 const plan = planReferenceDedupe(nodes, edgesByNode);
@@ -86,6 +91,7 @@ const report = {
   duplicates: plan.duplicates.length,
   rewires: plan.connections.length,
   groups: plan.groups,
+  skipped: plan.skipped,
 };
 const reportFile = args["report-file"]
   ? path.resolve(project, String(args["report-file"]))
@@ -116,7 +122,8 @@ else {
   for (const row of plan.groups) {
     console.log(`- ${row.label}：保留 ${row.keeper}，删除 ${row.duplicates.length} 个重复节点`);
   }
-  if (!plan.groups.length) console.log("没有重复共享参考。");
+  for (const row of plan.skipped) console.log(`- 跳过 ${row.label}：${row.reason}`);
+  if (!plan.groups.length && !plan.skipped.length) console.log("没有重复共享参考。");
   if (!apply) console.log("确认后加 --apply 执行改线与删除。");
   else console.log(`报告：${path.relative(project, reportFile)}`);
 }

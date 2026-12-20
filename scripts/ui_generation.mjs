@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import path from "node:path";
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "./lib/ffmpeg.mjs";
 import { episodeScope, lockEpisodeCommand } from "./lib/episode-scope.mjs";
@@ -117,13 +118,14 @@ function targetText(target) {
 
 try {
   const scope = episodeScope(project, args.episode);
+  if ((args.begin || (args.mark && ["submitting", "submitted"].includes(args.status))) && !fs.existsSync(path.join(project, "00_producer/canvas-workflow.json"))) throw new Error("缺少工作流台账，先通过 canvas_workflow 进入对应界面阶段。");
   const episode = scope?.id;
-  if (scope && (args.plan || args.begin || args.mark || args.reconcile || args["approve-retry"])) lockEpisodeCommand(project, "ui-generation");
+  if (args.plan || args.begin || args.mark || args.reconcile || args["approve-retry"]) lockEpisodeCommand(project, "ui-generation");
   if (scope && args["approve-retry"] && !scope.ids.has(args["approve-retry"])) throw new Error("重试镜号不属于本集。");
   if (args.plan) {
     const stage = String(args.stage || "").trim();
     if (!stage) throw new Error("--plan 需要 --stage assets|frames|videos");
-    const plan = await buildUiPlan({ project, stage, skillDir, episode, shots: args.shots, maxShots: args["max-shots"] });
+    const plan = await buildUiPlan({ project, stage, skillDir, episode, shots: args.shots, maxShots: args["max-shots"], concurrency: args["video-concurrency"] });
     if (args.json) console.log(JSON.stringify(plan, null, 2));
     else {
       console.log(`已生成界面生成计划：${plan.tasks.length} 个节点。`);

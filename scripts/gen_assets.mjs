@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { isPaidAllowed } from "./lib/budget.mjs";
+import { taskRouter } from "./lib/task-plan.mjs";
+import { paidStage } from "./lib/paid-stage.mjs";
 import {
   assertNoCanvasSplit,
   canvasBindingOf,
@@ -15,7 +16,6 @@ import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
   generationSourceOf,
-  usesComputerUseGeneration,
 } from "./lib/canvas-provider.mjs";
 import { channelModelOf } from "./lib/channel-model.mjs";
 import {
@@ -85,7 +85,7 @@ if (!args.project || !fs.existsSync(project)) {
   --image-model <p/m>    图片模型，必填；未传时复用已确认渠道
   --character-board <方案>  角色参考图版式：four-panel（四格资产板，默认）| three-view | headshot
   --allow-paid           真正调用生图
-  --budget-note <说明>   未授权付费时必填（显式授权本轮）
+  --budget-note <说明>   付费时必填，记录本轮额度与范围
   --max-assets <N>       本次最多生成 N 张，默认取 budget.max_assets_per_run，再退回 1
   --concurrency <N>      同时等待生成的张数，默认 1；仅并行“已配置完成”的任务
   --timeout <秒>         单张等待上限，默认 300
@@ -127,7 +127,7 @@ function readJson(file, fallback) {
 const bible = readJson(bibleFile, {});
 const config = readJson(projectFile, {});
 const generationSource = generationSourceOf(project);
-const computerUseMode = usesComputerUseGeneration(project);
+const imageExecution = taskRouter(project)("image");
 const assetManifest = readJson(manifestFile, { characters: [], locations: [], props: [] });
 // 路线 C 是实拍混剪：必须在风格/版式检查之前拒绝，
 // 否则会先报“缺 style_ref”，让人误以为补个风格就能生成资产。
@@ -254,6 +254,11 @@ const imageModelSpec = args["image-model"]
   ? String(args["image-model"])
   : confirmedImageModel;
 const modelOverride = Boolean(args["image-model"]) && imageModelSpec !== confirmedImageModel;
+if (allowPaid && (imageExecution.submit !== "mcp" || modelOverride)) {
+  console.error("资产付费必须使用已确认的 MCP 图片渠道，不得临时换模型。");
+  process.exit(2);
+}
+const authorization = allowPaid ? paidStage(project, "assets", config, args) : null;
 if (!args["image-model"] && imageModelSpec) {
   console.log(`使用已确认图片渠道：${imageModelSpec}`);
 }
@@ -333,7 +338,7 @@ if (globalUserReferences.length && assetIds.length > 1 && !args["allow-global-re
 const maxAssets = Number(
   args["max-assets"] ?? config.budget?.max_assets_per_run ?? 1,
 );
-if (!Number.isFinite(maxAssets) || maxAssets < 1) {
+if (!Number.isSafeInteger(maxAssets) || maxAssets < 1) {
   console.error("--max-assets 必须是 ≥1 的整数。");
   process.exit(1);
 }
@@ -342,15 +347,6 @@ if (!Number.isFinite(maxAssets) || maxAssets < 1) {
 const concurrency = Number(args.concurrency ?? 1);
 if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
   console.error("--concurrency 必须是 1–8 的整数。");
-  process.exit(1);
-}
-
-const paidAllowed = isPaidAllowed(config.budget);
-if (allowPaid && !paidAllowed && !args["budget-note"]) {
-  console.error(
-    `拒绝发起付费生成：00_producer/project.json 的 budget.paid_allowed 为 false（未授权付费）。\n` +
-      '确认已获付费授权后，用 --budget-note "本轮授权说明" 重跑。',
-  );
   process.exit(1);
 }
 
@@ -912,8 +908,9 @@ const resumeStatuses = new Set(["failed", "timeout", "generating"]);
 const pendingAll = tasks.filter((task) => task.status === "pending" || (args.resume && !task.exists && resumeStatuses.has(task.status)));
 // dry-run 只配置节点、不提交付费生成，因此不受单次生成上限约束；
 // 否则 Computer Use 模式每轮只能配置 1 个节点，计划永远不完整。
-const pending = dryRun ? pendingAll : pendingAll.slice(0, maxAssets);
-const deferred = dryRun ? [] : pendingAll.slice(maxAssets);
+const remaining = authorization?.remaining ?? maxAssets;
+const pending = dryRun ? pendingAll : pendingAll.slice(0, remaining);
+const deferred = dryRun ? [] : pendingAll.slice(remaining);
 
 // 生成前必须明确“有没有用户参考图”。没给又没显式声明“没有”，
 // 直接按纯文生图跑，就是过去角色造型漂移的根源。
@@ -945,6 +942,10 @@ if (!quiet || listOnly) {
 }
 
 if (pending.length === 0) {
+  if (deferred.length) {
+    console.error("本批资产额度已用完，剩余资产未提交。");
+    process.exit(2);
+  }
   console.log("\n全部资产已存在。需要重生成加 --force。");
   process.exit(0);
 }
@@ -1349,8 +1350,8 @@ for (const [index, task] of pending.entries()) {
       canvasTarget,
     );
     const models = cfg.models || [];
-    modelChoice = resolveModel(models, imageModelSpec);
-    if (!modelChoice && generationSource.enabled && computerUseMode) {
+    modelChoice = imageExecution.source_id === "canvas" ? resolveModel(models, imageModelSpec) : null;
+    if (!modelChoice && imageExecution.submit === "computer-use") {
       modelChoice = channelModelOf(project, imageModelSpec, "image");
       if (modelChoice) {
         console.log(
@@ -1558,6 +1559,7 @@ await runWithConcurrency(jobs, concurrency, async ({ task, nodeId, modelChoice }
     const submittedAt = Date.now();
     if (!quiet) console.log(`${task.id}: 发起生成 ${task.asset_type}（${task.ratio}）${attempt ? `（第 ${attempt + 1} 次）` : ""}…`);
     await cancelInterruptedTask(client, canvasTarget, nodeId, task.id);
+    authorization.reserve(`${task.asset_type}:${task.id}`, imageModelSpec);
     await client.call("nodeTools", { nodeId, name: "node:generateImage", args: {} }, canvasTarget);
     const acceptedAt = Date.now();
     task.status = "generating";

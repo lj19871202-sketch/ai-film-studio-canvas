@@ -96,7 +96,7 @@ if (!args.draft) {
 }
 const script = readJson(path.join(project, "02_script/script.json"), { lines: [] });
 const scriptDigest = scriptDigestOf(script);
-const dialogueCoverage = dialogueCoverageOf(script, readJson(boardFile, null));
+const dialogueCoverage = dialogueCoverageOf(script, readJson(boardFile, null), config.channels?.route === "A" ? Number(config.episodes) : 0);
 const scriptLines = new Map(
   ((Array.isArray(script) ? script : script.lines) || [])
     .filter((line) => line?.line_id)

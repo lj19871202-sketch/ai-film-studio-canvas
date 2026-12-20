@@ -244,7 +244,20 @@ try {
   fs.cpSync(seriesAuto, early, { recursive: true });
   const canvas = { provider: "stdio-canvas", workspace: "toonflow", board: "ai-film-studio-canvas",
     mcp: { transport: "stdio", allowCommand: true, command: process.execPath, args: [path.join(scripts, "tests/fixtures/mcp-stdio-canvas.mjs")] } };
-  write(early, "00_producer/project.json", { ...seriesConfig, canvas });
+  write(early, "00_producer/project.json", { ...seriesConfig, canvas, episodes: 3, rights: { music: true } });
+  const music = "05_audio/music/test.wav";
+  const { writeAudioSourceLedger } = await import("../lib/audio-sources.mjs");
+  function changeMusic(frequency) {
+    fs.mkdirSync(path.join(early, "05_audio/music"), { recursive: true });
+    const audio = spawnSync(findFfmpeg(), ["-y", "-v", "error", "-f", "lavfi", "-i", `sine=frequency=${frequency}`, "-t", "2", path.join(early, music)]);
+    assert.equal(audio.status, 0, String(audio.stderr));
+    const ledger = writeAudioSourceLedger(early);
+    Object.assign(ledger.music[0], { license: "original", source: "fixture", evidence: "05_audio/test.txt" });
+    write(early, "05_audio/test.txt", "sine");
+    write(early, "05_audio/audio-sources.json", ledger);
+  }
+  write(early, "04_storyboard/storyboard.json", { ...seriesBoard, music: { source: music } });
+  changeMusic(330);
   write(early, "00_producer/canvas-selection.json", { source: "registry", provider: canvas.provider, workspace: "toonflow", board: "ai-film-studio-canvas", applied_at: new Date().toISOString() });
   write(early, "06_video/video-tasks.json", { tasks: [{ shot_id: "S001", status: "success", prompt: "测试片段" }] });
   write(early, "05_assets/frames/S001.png", "fixture");
@@ -293,6 +306,13 @@ try {
   assert.ok(fs.existsSync(path.join(early, dir, "publish-kit.md")));
   assert.ok(fs.existsSync(path.join(early, dir, "cover.jpg")));
   assert.ok(!fs.existsSync(path.join(early, "07_delivery/episodes/E02")));
+  const inspectEarly = () => new WorkflowState(early, null, { readOnly: true, episode: "E01" }).inspect();
+  assert.equal(inspectEarly().next, null);
+  assert.equal(new WorkflowState(early, null, { readOnly: true }).inspect().episodes.E03.frames.status, "blocked");
+  assert.notEqual(run("auto_film.mjs", early, ["--combine-series"]).status, 0);
+  changeMusic(880);
+  assert.equal(inspectEarly().next, "render", "配乐换版且重新授权，旧渲染仍必须失效");
+  assert.equal(inspectEarly().stages.publish.status, "blocked");
   makeClip(path.join(seriesAuto, "06_video/clips/S002.mp4"));
   await approveClips(seriesAuto, ["S001", "S002"]);
   const seriesAutoResult = run("auto_film.mjs", seriesAuto, ["--no-derivatives", "--allow-silent"]);

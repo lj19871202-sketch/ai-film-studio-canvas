@@ -582,8 +582,18 @@ try {
     output: "05_assets/props/P01_master_v01.png",
   });
   fs.writeFileSync(refreshLedgerFile, JSON.stringify(refreshLedger, null, 2));
+  await assert.rejects(
+    () => buildUiPlan({ project: refreshProject, stage: "assets", skillDir }),
+    /尚未对账，禁止覆盖/,
+  );
+  assert.equal(readUiPlan(refreshProject).tasks[0].status, "submitted");
+  assert.deepEqual(uiApprovalProblems(refreshProject, readUiPlan(refreshProject)), []);
+  const refreshOutput = path.join(refreshProject, "canvas/assets/n1/out.png");
+  fs.mkdirSync(path.dirname(refreshOutput), { recursive: true });
+  fs.writeFileSync(refreshOutput, "reconciled-image");
+  assert.equal((await reconcileUiGeneration({ project: refreshProject, stage: "assets", skillDir })).pending, 0);
   const expandedPlan = await buildUiPlan({ project: refreshProject, stage: "assets", skillDir });
-  assert.equal(expandedPlan.tasks.length, 2, "台账新增资产必须进入刷新后的计划");
+  assert.deepEqual(expandedPlan.tasks.map(task => task.task_id), ["P01"], "对账后只规划新增资产");
   assert.equal(
     fs.existsSync(uiApprovalFile(refreshProject)),
     false,

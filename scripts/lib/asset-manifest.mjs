@@ -1,5 +1,29 @@
 import fs from "node:fs";
 import path from "node:path";
+import { digest } from "./canvas-runtime.mjs";
+import { assertInside } from "./ffmpeg.mjs";
+
+export function archiveAssetVersion(project, assets) {
+  const root = path.join(project, "05_assets/versions");
+  const index = [];
+  for (const item of assets) {
+    if (!item.sha256 || !/^05_assets\//.test(item.file)) continue;
+    const source = path.resolve(project, item.file);
+    assertInside(project, source);
+    const relative = `05_assets/versions/media/${item.sha256}${path.extname(source).toLowerCase()}`;
+    const target = path.join(project, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (!fs.existsSync(target)) fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    if (digest(fs.readFileSync(target)) !== item.sha256) throw new Error(`资产版本校验失败：${item.file}`);
+    index.push({ ...item, archived: relative });
+  }
+  if (!index.length) return null;
+  const version = digest(index);
+  const file = path.join(root, `${version}.json`);
+  if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify(index, null, 2), { flag: "wx" });
+  if (digest(readJson(file, null)) !== version) throw new Error("资产版本索引与审批内容不一致。");
+  return version;
+}
 
 function readJson(file, fallback) {
   try {

@@ -7,13 +7,13 @@ import {
   usesComputerUseGeneration,
 } from "./canvas-provider.mjs";
 import { CanvasRuntime } from "./canvas-runtime.mjs";
-import { isPaidAllowed } from "./budget.mjs";
 import { syncAssetManifest } from "./asset-manifest.mjs";
 import { cropSceneGrid } from "./scene-grid.mjs";
 import { videoUpstreamIds } from "./video-concurrency.mjs";
 import { hashFile } from "./evidence.mjs";
 import { episodeScope, scopedShotIds } from "./episode-scope.mjs";
 import { WorkflowState } from "./workflow-state.mjs";
+import { taskRouter } from "./task-plan.mjs";
 import { voiceAcceptanceProblems } from "./audio-readiness.mjs";
 import { findFfprobe, probeDuration } from "./ffmpeg.mjs";
 import { extractTailClip, extractTailFrame, tailClipPath, tailFramePath, usableTailTime } from "./tail-frame.mjs";
@@ -111,15 +111,23 @@ export function readUiPlan(project, episode) {
   return plan;
 }
 
+export function unreconciledUiTasks(plan) {
+  return (plan?.tasks || []).filter(task => ["submitting", "submitted", "unknown", "succeeded"].includes(task.status));
+}
+
 function assertUiScope(project, plan) {
-  if (plan.stage === "assets") return;
-  if (!plan.episode && !readJson(path.join(project, "00_producer/canvas-workflow.json"), {})?.episodes) return;
+  const routeTask = taskRouter(project);
+  for (const item of plan.tasks) {
+    const execution = routeTask(item.kind, item.video_route, item);
+    if (execution.submit !== "computer-use" || execution.source_id !== (plan.generation_source?.id || "canvas")) throw new Error("界面任务生成源已变化，须重新规划。");
+  }
+  if (!plan.episode && !fs.existsSync(path.join(project, "00_producer/canvas-workflow.json"))) return;
   const workflow = new WorkflowState(project, null, { readOnly: true, episode: plan.episode });
   const current = workflow.assertReady(plan.stage);
   const saved = workflow.executionStages[plan.stage];
   if (saved?.status !== "awaiting_ui" || !["awaiting_ui", "stale"].includes(current.status)) throw new Error("本集未处于等待界面提交状态，请重新核对计划。");
   if (current.status === "stale" && !plan.tasks.some(task => task.status === "reconciled")) throw new Error("本集计划输入已变化，须先重新核对。");
-  if (plan.tasks.some(task => !workflow.scope.ids.has(task.shot_id))) throw new Error("界面计划存在跨集任务。");
+  if (workflow.scope && plan.tasks.some(task => !workflow.scope.ids.has(task.shot_id))) throw new Error("界面计划存在跨集任务。");
   if (plan.stage === "videos") {
     const problems = voiceAcceptanceProblems(project, workflow.scope);
     if (problems.length) throw new Error(problems.join("\n"));
@@ -147,6 +155,7 @@ export function planDigest(plan) {
     tasks: (plan.tasks || []).map((task) => ({
       id: task.id,
       kind: task.kind,
+      ...(task.video_route ? { video_route: task.video_route } : {}),
       label: task.label,
       node_id: task.node_id,
       expected_output: task.expected_output,
@@ -422,15 +431,21 @@ async function nodesByLabel(runtime, target) {
   };
 }
 
-export async function buildUiPlan({ project, stage, skillDir, episode, shots, maxShots }) {
+export async function buildUiPlan({ project, stage, skillDir, episode, shots, maxShots, concurrency }) {
   if (!UI_STAGES.includes(stage)) throw new Error(`--plan 的 --stage 只能是 ${UI_STAGES.join(" / ")}。`);
   const scope = episodeScope(project, episode);
   if (scope && stage === "assets") throw new Error("共享资产使用整剧计划。");
-  const selected = scope ? new Set(scopedShotIds(scope, shots)) : null;
+  const selected = scope ? new Set(scopedShotIds(scope, shots)) : shots && stage !== "assets" ? new Set(String(shots).split(",").map(id => id.trim())) : null;
   if (scope && stage === "frames") for (const id of scope.relays.keys()) selected.delete(id);
   if (maxShots != null && !/^[1-9]\d*$/.test(String(maxShots))) throw new Error("--max-shots 必须为正整数。");
   const canvas = canvasConfigOf(project);
   const source = generationSourceOf(project);
+  const ledger = readLedger(project, stage);
+  const routeTask = taskRouter(project);
+  const eligible = ledger.tasks.filter(task => (!selected || selected.has(task.shot_id)) && pendingOf(project, stage, task));
+  const routes = eligible.map(task => routeTask(stage === "videos" ? "video" : "image", task.video_route, task));
+  if (routes.some(item => item.submit !== "computer-use" || item.source_id !== routes[0].source_id)) throw new Error("界面计划必须仅包含同一界面生成源的任务，用 --shots 限定。");
+  if (routes[0]?.source_id === "canvas") source.enabled = false;
   if (!usesComputerUseGeneration(project)) {
     throw new Error(
       `当前画布 generation_submit=${canvas.generationSubmit}，不需要界面提交。` +
@@ -471,14 +486,13 @@ export async function buildUiPlan({ project, stage, skillDir, episode, shots, ma
           : {}),
       }
     : null;
-  const ledger = readLedger(project, stage);
   if (!ledger.data) throw new Error(`找不到 ${stage} 台账：${path.relative(project, ledger.file)}。先运行对应的配置步骤。`);
   const previous = readUiPlan(project, episode);
   if (scope && previous?.tasks.some(task => !["reconciled", "failed"].includes(task.status) &&
       (previous.stage !== stage || !selected.has(task.shot_id)))) throw new Error("本集尚有未完成任务，先回填原计划。");
   const projectConfig = readJson(path.join(project, "00_producer/project.json"), {});
   const videoConcurrency = stage === "videos"
-    ? Number(projectConfig.budget?.video_concurrency ?? 2)
+    ? Number(concurrency ?? projectConfig.budget?.video_concurrency ?? 2)
     : null;
   if (stage === "videos" && (!Number.isInteger(videoConcurrency) || videoConcurrency < 1 || videoConcurrency > 8)) {
     throw new Error("budget.video_concurrency 必须是 1–8 的整数。");
@@ -492,15 +506,14 @@ export async function buildUiPlan({ project, stage, skillDir, episode, shots, ma
   }) : ledger.tasks.filter((task) => (!selected || selected.has(task.shot_id)) && (pendingOf(project, stage, task) ||
     (activeBatch && previous.tasks.some((item) => item.shot_id === task.shot_id && item.status === "reconciled")))).slice(0, maxShots == null ? undefined : Number(maxShots));
   function savePlan(plan) {
-    if (scope) {
-      plan.episode = scope.id;
-      for (const item of previous?.tasks || []) {
-        if (["submitting", "submitted", "unknown", "succeeded"].includes(item.status) &&
-            !plan.tasks.some(task => task.id === item.id && task.status === item.status)) throw new Error(`${item.id} 尚未对账，禁止覆盖。`);
-      }
+    if (scope) plan.episode = scope.id;
+    const changed = planChanged(previous, plan);
+    const unsettled = unreconciledUiTasks(previous);
+    if (unsettled.some(item => changed || !plan.tasks.some(task => task.id === item.id && task.status === item.status))) {
+      throw new Error("仍有界面提交尚未对账，禁止覆盖原计划或授权；请先按原计划回填。");
     }
     plan.plan_sha256 = planDigest(plan);
-    if (planChanged(previous, plan)) invalidateUiApproval(project, episode);
+    if (changed) invalidateUiApproval(project, episode);
     writeJson(uiPlanFile(project, episode), plan);
     return plan;
   }
@@ -568,6 +581,7 @@ export async function buildUiPlan({ project, stage, skillDir, episode, shots, ma
         task_id: task.id || null,
         shot_id: task.shot_id || null,
         kind: stage === "assets" ? "image" : stage === "frames" ? "image" : "video",
+        ...(stage === "videos" && task.video_route ? { video_route: task.video_route } : {}),
         label,
         node_id: found.id,
         expected_output: expected,
@@ -631,10 +645,10 @@ export function beginUiGeneration({ project, stage, budgetNote, fromUser = false
   assertUiScope(project, plan);
   if (stage && plan.stage !== stage) throw new Error(`当前计划属于 ${plan.stage}，与 --stage ${stage} 不一致。`);
   if (!fromUser) throw new Error("界面提交属于付费动作，必须由用户确认后加 --from-user。");
-  const note = String(budgetNote || "").trim();
+  const note = typeof budgetNote === "string" ? budgetNote.trim() : "";
   if (!note) throw new Error("--begin 需要 --budget-note，记录本轮界面提交的额度与范围。");
   const config = readJson(path.join(project, "00_producer/project.json"), {});
-  if (!isPaidAllowed(config.budget || {})) {
+  if (config.budget?.paid_allowed !== true) {
     throw new Error("当前项目未授权付费；先在立项 brief 中确认 budget.paid_allowed，再重新提交计划。");
   }
   const existing = readJson(uiApprovalFile(project, episode), null);

@@ -14,7 +14,7 @@ import {
 } from "./lib/ffmpeg.mjs";
 import { loadTimeline } from "./lib/timeline.mjs";
 import { isRouteB, sampleGateProblems } from "./lib/route-b-sample.mjs";
-import { detectProjectProfile, writeAutoProfile } from "./lib/auto-profile.mjs";
+import { detectProjectProfile } from "./lib/auto-profile.mjs";
 import { missingRouteAClips, productionGateProblems } from "./lib/production-gate.mjs";
 import { qualityGateProblems } from "./lib/quality-gate.mjs";
 
@@ -48,7 +48,7 @@ for (const flag of ["timeline", "output", "srt", "ass", "report", "preset", "crf
   }
 }
 const project = path.resolve(args.project || ".");
-const autoProfile = /timeline-E\d+\.json$/i.test(args.timeline || "") ? detectProjectProfile(project) : writeAutoProfile(project);
+const autoProfile = detectProjectProfile(project);
 if (autoProfile) {
   console.log(`片型自动识别：${autoProfile.label}（依据：${autoProfile.basis.join("；")}）`);
 }

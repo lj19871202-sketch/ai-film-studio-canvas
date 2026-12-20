@@ -10,7 +10,7 @@ function invalid(message) {
   throw Object.assign(new Error(message), { code: 2 });
 }
 
-export function seriesScopes(project) {
+export function seriesScopes(project, selected = null) {
   const config = readJson(path.join(project, "00_producer/project.json"));
   const board = readJson(path.join(project, "04_storyboard/storyboard.json"));
   const shots = Array.isArray(board) ? board : board?.shots || [];
@@ -32,11 +32,11 @@ export function seriesScopes(project) {
     scope.shots.push(shot);
     scope.ids.add(shot.shot_id);
   }
-  if (scopes.size !== count) invalid("分镜未覆盖全部计划集数，请先补齐分镜。");
   const mode = config.segment_link_mode || config.production_profile?.segment_link_mode;
   const plan = readJson(path.join(project, config.plan_file || "00_producer/channel-plan.json"));
   const limits = ref2vaLimits(config, plan);
   for (const scope of scopes.values()) {
+    if (selected && scope.id !== selected) continue;
     scope.relays = new Map();
     for (const [index, shot] of scope.shots.entries()) {
       if (shot.link?.mode !== "image-relay" || shot.link.anchor !== "new-composition" || shot.frame || shot.source ||
@@ -53,7 +53,7 @@ export function seriesScopes(project) {
 
 export function episodeScope(project, id) {
   if (id == null) return null;
-  const scope = seriesScopes(project).get(id);
+  const scope = seriesScopes(project, id).get(id);
   if (!scope) invalid(`无效集号 ${id}，请用 E01、E02 等当前分镜集号。`);
   return scope;
 }

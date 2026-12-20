@@ -63,6 +63,8 @@ node $s/canvas_workflow.mjs --project $p --stage intake
 
 迁移已有项目时必须同时保留 `00_producer/canvas-workflow.json` 及其中引用的项目文件。只复制成片或任务文件不能恢复阶段通过；缺失的执行/人工记录会在 `--check` 显示为待执行、失效或阻断，需按当前对象重新验收。
 
+升级或迁移 v3 项目时，一并保留 `05_assets/versions/`、`04_storyboard/frame-approval/`、`00_producer/episodes/`、`00_producer/jobs/`、`00_producer/generation-journal.json` 及任务台账。换环境后先核对生成源与未确认回执，再用 `--check` 和 `--plan-tasks` 检查当前范围。旧批次的授权不能用于在新机器上重新提交；仅在对账后对确需生成的范围单独授权。
+
 ## 验收证据
 
 `preflight` 与 `deployment` 报告分别记录检查状态和退出码。只有 `deployment.passed=true` 且包含 `live:single-canvas-and-shared-session`、`live:delivery-roundtrip` 两项通过，才能称为当前机器上的可迁移部署验收通过。报告不包含真实模型生成、账户授权或成片质量的证明。

@@ -67,6 +67,8 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
   --video-model <p/m>      选定共享视频模型，路线 A 的非混排必填
   --video-model-fl2va <p/m>    混排时 FL2VA 镜头使用的视频模型
   --video-model-ref2va <p/m>   混排时 Ref2VA 镜头使用的视频模型
+  --image-source / --video-source <ID>  同名模型来自多个来源时，指定 canvas 或生成源 ID
+  --video-source-fl2va / --video-source-ref2va <ID>  指定混排槽位的来源
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段长度，默认 3（仅当模型声明 videoReference 时生效）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
@@ -101,6 +103,8 @@ Computer Use 生成源网页端模型也会并入同一份渠道清单，不生�
   --video-model <p/m>      选定共享视频模型，路线 A 的非混排必填
   --video-model-fl2va <p/m>    混排时 FL2VA 镜头使用的视频模型
   --video-model-ref2va <p/m>   混排时 Ref2VA 镜头使用的视频模型
+  --image-source / --video-source <ID>  同名模型来自多个来源时，指定 canvas 或生成源 ID
+  --video-source-fl2va / --video-source-ref2va <ID>  指定混排槽位的来源
   --segment-link <模式>    tail-frame 首尾帧接力 / ref2va 尾段参考 / mixed 按镜头混排 / parallel 各镜独立
   --ref2va-tail-seconds <秒>  Ref2VA 每镜参考尾段长度，默认 3（仅当模型声明 videoReference 时生效）
   --resolution <档位>      复述已选分辨率，不静默指定；不同档位支持的单镜时长可能不同
@@ -391,6 +395,7 @@ for (const entry of probeResult.entries) {
     generationSource: generationSource.enabled ? generationSource : null,
     existingSpecs: list.map((item) => item.spec),
   });
+  if (list.some(item => item.spec === decision.spec && item.generation_source?.id === generationSource.id)) continue;
   if (decision.action === "skip") {
     probeApplied.push({ ...decision, probe_id: entry.id, label: entry.label });
     continue;
@@ -436,9 +441,8 @@ for (const entry of probeResult.entries) {
 }
 
 for (const item of [...imageModels, ...videoModels]) {
-  if (!item.generation_submit) {
-    item.generation_submit = item.source === "cu-probe" ? "computer-use" : "mcp";
-  }
+  item.generation_submit = item.source === "cu-probe" ? "computer-use" : canvasConfig.generationSubmit;
+  item.source_id = item.generation_source?.id || "canvas";
 }
 
 imageModels.sort(byUsableThenName);
@@ -603,6 +607,14 @@ const videoRef2vaArg = args["video-model-ref2va"]
 
 function chooseModel(list, spec, flag) {
   if (!spec) return null;
+  const sourceFlag = flag.replace("-model", "-source");
+  const source = args[sourceFlag.slice(2)];
+  const matches = list.filter(item => item.spec === spec || item.model_id === spec);
+  if (!source && matches.length > 1 && new Set(matches.map(item => item.source_id)).size > 1) {
+    console.error(`${spec} 在多个生成源可用，请用 ${sourceFlag} 指定：${[...new Set(matches.map(item => item.source_id))].join(" / ")}`);
+    process.exit(2);
+  }
+  if (source) list = list.filter(item => item.source_id === source);
   const resolved = resolveDeclaredModel(
     list.map((item) => ({ providerId: item.provider_id, modelId: item.model_id })),
     spec,
@@ -649,23 +661,29 @@ const selectedVideoRef2va = chooseModel(
 // 才能沿用。未确认项目重跑预检时，它们是上一次 Agent 的提案，不能变成
 // 既有选择，否则下游会把提案当确认结果回填。
 const priorConfirmed = channelConfirmed(config);
+function priorModel(list, spec, slot) {
+  const route = config.channels?.model_routes?.[slot];
+  const candidates = list.filter(item => item.spec === spec);
+  if (!route) return candidates.length === 1 ? candidates[0] : null;
+  return candidates.find(item => item.source_id === (route.generation_source?.id || "canvas") && item.generation_submit === route.submit);
+}
 const previousImage = priorConfirmed && previousPlan?.image?.selected
-  ? imageModels.find((item) => item.spec === previousPlan.image.selected)
+  ? priorModel(imageModels, previousPlan.image.selected, "image")
   : null;
 const previousVideo = priorConfirmed && previousPlan?.video?.selected
-  ? videoModels.find((item) => item.spec === previousPlan.video.selected)
+  ? priorModel(videoModels, previousPlan.video.selected, "video")
   : null;
 const previousVideoFl2va = priorConfirmed && previousPlan?.video?.selected_fl2va
-  ? videoModels.find((item) => item.spec === previousPlan.video.selected_fl2va)
+  ? priorModel(videoModels, previousPlan.video.selected_fl2va, "video_fl2va")
   : previousVideo;
 const previousVideoRef2va = priorConfirmed && previousPlan?.video?.selected_ref2va
-  ? videoModels.find((item) => item.spec === previousPlan.video.selected_ref2va)
+  ? priorModel(videoModels, previousPlan.video.selected_ref2va, "video_ref2va")
   : previousVideo;
 const configuredVideoFl2va = priorConfirmed && config.channels?.video_model_fl2va
-  ? videoModels.find((item) => item.spec === config.channels.video_model_fl2va)
+  ? priorModel(videoModels, config.channels.video_model_fl2va, "video_fl2va")
   : null;
 const configuredVideoRef2va = priorConfirmed && config.channels?.video_model_ref2va
-  ? videoModels.find((item) => item.spec === config.channels.video_model_ref2va)
+  ? priorModel(videoModels, config.channels.video_model_ref2va, "video_ref2va")
   : null;
 const effectiveVideoFl2va =
   selectedVideoFl2va ||
@@ -685,6 +703,12 @@ const effectiveVideo = wantsMixed
     ? effectiveVideoRef2va
     : effectiveVideoFl2va;
 const effectiveImage = selectedImage || previousImage;
+if (wantsMixed && effectiveVideoFl2va && effectiveVideoFl2va.spec === effectiveVideoRef2va?.spec && effectiveVideoFl2va.source_id !== effectiveVideoRef2va.source_id) {
+  console.error("同一型号的两条线路不能隐式共用不同来源的能力声明，请统一该型号的生成源或选择不同型号。");
+  process.exit(2);
+}
+const chosen = new Set([effectiveImage, effectiveVideo, ...(wantsMixed ? [effectiveVideoFl2va, effectiveVideoRef2va] : [])]);
+for (const list of [imageModels, videoModels]) list.sort((left, right) => Number(chosen.has(right)) - Number(chosen.has(left)));
 if (effectiveImage && config.aspect) {
   const problem = ratioSupportProblem(effectiveImage, config.aspect);
   if (problem) {
@@ -874,20 +898,6 @@ const productionProfile = effectiveRoute
 
 // 已确认渠道可能在 Toonflow 升级、供应商下线或插件重装后消失。
 // 只在本次没有重新选模型时检查，避免用旧配置干扰一次显式换模型。
-function currentModel(list, spec) {
-  if (!spec) return null;
-  const resolved = resolveDeclaredModel(
-    list.map((item) => ({ providerId: item.provider_id, modelId: item.model_id })),
-    spec,
-  );
-  return resolved.model
-    ? list.find(
-        (item) =>
-          item.provider_id === resolved.model.providerId &&
-          item.model_id === resolved.model.modelId,
-      )
-    : null;
-}
 const confirmedImageSpec =
   channelConfirmed(config) && config.channels?.image_model
     ? String(config.channels.image_model)
@@ -906,19 +916,19 @@ const confirmedVideoRef2vaSpec =
     : null;
 const confirmedImage =
   !selectedImage && confirmedImageSpec
-    ? currentModel(imageModels, confirmedImageSpec)
+    ? priorModel(imageModels, confirmedImageSpec, "image")
     : null;
 const confirmedVideo =
   !selectedVideo && confirmedVideoSpec
-    ? currentModel(videoModels, confirmedVideoSpec)
+    ? priorModel(videoModels, confirmedVideoSpec, "video")
     : null;
 const confirmedVideoFl2va =
   !selectedVideoFl2va && confirmedVideoFl2vaSpec
-    ? currentModel(videoModels, confirmedVideoFl2vaSpec)
+    ? priorModel(videoModels, confirmedVideoFl2vaSpec, "video_fl2va")
     : null;
 const confirmedVideoRef2va =
   !selectedVideoRef2va && confirmedVideoRef2vaSpec
-    ? currentModel(videoModels, confirmedVideoRef2vaSpec)
+    ? priorModel(videoModels, confirmedVideoRef2vaSpec, "video_ref2va")
     : null;
 const staleChannels = [];
 if (!selectedImage && confirmedImageSpec && !confirmedImage) {
@@ -1481,7 +1491,7 @@ function markdownTable(models) {
   if (models.length === 0) return "（无）\n";
   const rows = models.map(
     (item) =>
-      `| [ ] | \`${item.spec}\` | ${item.label} | ${item.modes.join("/") || "-"} | ${capabilityText(item)} | ${routeSpecText(item)} | ${tierText(item)} | ${item.availability} |`,
+      `| [ ] | \`${item.spec}\` | ${item.label}（${item.source_id}） | ${item.modes.join("/") || "-"} | ${capabilityText(item)} | ${routeSpecText(item)} | ${tierText(item)} | ${item.availability} |`,
   );
   return [
     "| 选择 | 模型 | 名称 | mode | 首帧能力 | 线路 → 渲染器 | 规格 / 档位 | 状态 |",
@@ -1862,12 +1872,12 @@ if (args.json) {
   console.log(`建议路线：${suggestedRoute}${routeArg ? `｜已选：${routeArg}` : ""}`);
   console.log(`\n图片模型（${imageModels.length}）：`);
   for (const item of imageModels) {
-    console.log(`  ${item.selectable ? "✓" : "×"} ${item.spec}｜${item.availability}`);
+    console.log(`  ${item.selectable ? "✓" : "×"} ${item.spec}｜${item.source_id}｜${item.availability}`);
   }
   console.log(`\n视频模型（${videoModels.length}）：`);
   for (const item of videoModels) {
     console.log(
-      `  ${item.selectable ? "✓" : "×"} ${item.spec}｜${capabilityText(item)}｜${item.availability}`,
+      `  ${item.selectable ? "✓" : "×"} ${item.spec}｜${item.source_id}｜${capabilityText(item)}｜${item.availability}`,
     );
   }
   if (modelSourceName) {

@@ -1,4 +1,11 @@
-import { sharedReferenceSha } from "./canvas-cleanup.mjs";
+import { sharedReferenceKind, sharedReferenceSha } from "./canvas-cleanup.mjs";
+
+export function referenceDedupeKey(node) {
+  const sha = sharedReferenceSha(node);
+  if (!sha) return null;
+  const kind = sharedReferenceKind(node);
+  return kind === "image" ? `${String(node.label || "").trim()}|${sha}` : `${kind}|${sha}`;
+}
 
 const edgeKey = (source, edge) =>
   `${source}|${edge.sourceHandle || "image"}|${edge.target}|${edge.targetHandle || "in"}`;
@@ -10,9 +17,8 @@ const edgeKey = (source, edge) =>
 export function planReferenceDedupe(nodes, edgesByNode = new Map()) {
   const groups = new Map();
   for (const node of nodes || []) {
-    const sha = sharedReferenceSha(node);
-    if (!sha) continue;
-    const key = `${String(node.label || "").trim()}|${sha}`;
+    const key = referenceDedupeKey(node);
+    if (!key) continue;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(node);
   }
@@ -20,6 +26,7 @@ export function planReferenceDedupe(nodes, edgesByNode = new Map()) {
   const rows = [];
   const connections = [];
   const duplicates = [];
+  const skipped = [];
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     const scored = group
@@ -29,6 +36,10 @@ export function planReferenceDedupe(nodes, edgesByNode = new Map()) {
         String(left.node.id).localeCompare(String(right.node.id)),
       );
     const keeper = scored[0];
+    if (sharedReferenceKind(keeper.node) !== "image" && scored.slice(1).some((item) => item.edges.length)) {
+      skipped.push({ label: keeper.node.label, reason: "多个音视频参考节点已有出边，自动改线会改变镜头内的引用顺序" });
+      continue;
+    }
     const seen = new Set(keeper.edges.map((edge) => edgeKey(keeper.node.id, edge)));
     const groupConnections = [];
     for (const duplicate of scored.slice(1)) {
@@ -51,7 +62,7 @@ export function planReferenceDedupe(nodes, edgesByNode = new Map()) {
     connections.push(...groupConnections);
     rows.push({
       label: keeper.node.label,
-      sha256_12: sharedReferenceSha(keeper.node),
+      sha256_12: sharedReferenceSha(keeper.node).slice(0, 12),
       keeper: keeper.node.id,
       keep_edges: keeper.edges.length,
       duplicates: scored.slice(1).map((item) => ({
@@ -61,5 +72,5 @@ export function planReferenceDedupe(nodes, edgesByNode = new Map()) {
       rewired: groupConnections,
     });
   }
-  return { groups: rows, connections, duplicates };
+  return { groups: rows, connections, duplicates, skipped };
 }

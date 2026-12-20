@@ -333,6 +333,7 @@ try {
     fs.readFileSync(path.join(project, "00_producer/project.json"), "utf8"),
   );
   assert.equal(acceptedConfig.channel_status, "confirmed");
+  assert.equal(acceptedConfig.channels.model_routes.image.submit, "computer-use", "界面画布发现内置模型不等于能通过 MCP 提交");
   assert.equal(acceptedConfig.channels.prompt_spec_ack.source, "user");
 
   const mcpConfig = JSON.parse(
@@ -380,8 +381,9 @@ try {
     [path.join(scripts, "plan_channels.mjs"), "--project", project, "--json"],
     env,
   );
-  assert.equal(sourcePlanResult.status, 0, sourcePlanResult.stderr);
+  assert.equal(sourcePlanResult.status, 2, "从画布切换到外部生成源不能沿用原渠道确认");
   const sourcePlan = jsonOf(sourcePlanResult);
+  assert.ok(sourcePlan.blockers.length);
   const sourceModel = sourcePlan.video.models.find(
     (item) => item.spec === "web-provider/web-video-1",
   );
@@ -418,6 +420,25 @@ try {
     sourceConfig.channels.model_routes.video.generation_source.id,
     "external-source",
   );
+
+  const duplicate = recordProbe({ project, media: "video", label: "同名外部模型", providerId: "mock-provider", modelId: "video-1",
+    modes: ["singleImage", "text"], durationResolution: '[{"duration":[5],"resolution":["720P"]}]',
+    evidence: "08_records/cu-model-probe/evidence/video-models.png" });
+  confirmProbes({ project, media: "video", id: duplicate.id, fromUser: true, note: "同名不同生成源" });
+  const duplicateArgs = [path.join(scripts, "plan_channels.mjs"), "--project", project, "--route", "A", "--from-user",
+    "--image-model", "mock-provider/image-1", "--video-model", "mock-provider/video-1", "--accept-provisional-specs", "测试能力声明", "--json"];
+  const ambiguous = await run(duplicateArgs, env);
+  assert.equal(ambiguous.status, 2);
+  assert.match(ambiguous.stderr, /--video-source/);
+  for (const source of ["external-source", "canvas"]) {
+    const selected = await run([...duplicateArgs, "--video-source", source], env);
+    assert.equal(selected.status, 0, selected.stderr);
+    const models = jsonOf(selected).video.models.filter(item => item.spec === "mock-provider/video-1");
+    assert.equal(models.length, 2);
+    assert.equal(models[0].source_id, source);
+    const saved = JSON.parse(fs.readFileSync(path.join(project, "00_producer/project.json")));
+    assert.equal(saved.channels.model_routes.video.submit, source === "canvas" ? "mcp" : "computer-use");
+  }
 
   const appProbeProject = path.join(root, "app-probe-project");
   write("app-probe-project/00_producer/project.json", {

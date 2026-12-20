@@ -65,6 +65,8 @@ export async function startSharedCanvasServer(runtime, { host = "127.0.0.1", por
           try {
             if (!["call", "ensureProject"].includes(request.method)) throw new Error("不支持的共享会话方法");
             const callArgs = request.args || [];
+            if (request.method === "call" && callArgs.length > 3 &&
+                !(Number.isFinite(callArgs[3]) && callArgs[3] > 0)) callArgs[3] = undefined;
             const timeoutMs = Number(
               request.timeoutMs || (request.method === "call" ? callArgs[3] : 0),
             );

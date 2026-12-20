@@ -10,9 +10,14 @@ function idsOf(shot) {
   return [];
 }
 
-export function dialogueCoverageOf(script, board) {
+export function dialogueCoverageOf(script, board, plannedEpisodes = 0) {
   const lines = linesOf(script);
   const shots = (Array.isArray(board) ? board : board?.shots || []).filter(Boolean);
+  const episodeIds = new Set(shots.map(shot => Number(shot.episode_id)));
+  const rolling = Number.isInteger(plannedEpisodes) && plannedEpisodes > 1 && plannedEpisodes <= 999 && shots.length > 0 &&
+    [...episodeIds].every(id => Number.isInteger(id) && id >= 1 && id <= plannedEpisodes);
+  const deferred = new Set();
+  let deferredLines = 0;
   const errors = [];
   const byId = new Map();
   const lineShotCounts = new Map();
@@ -46,6 +51,12 @@ export function dialogueCoverageOf(script, board) {
     const id = String(line.line_id ?? "").trim();
     if (!id || !line.text) continue;
     const count = lineShotCounts.get(id) || 0;
+    const episode = Number(line.episode_id);
+    if (!count && rolling && Number.isInteger(episode) && episode >= 1 && episode <= plannedEpisodes && !episodeIds.has(episode)) {
+      deferred.add(episode);
+      deferredLines++;
+      continue;
+    }
     if (count === 0) errors.push(`台词 ${id} 没有绑定到任何镜头。`);
     if (count > 1) errors.push(`台词 ${id} 被 ${count} 个镜头重复引用；每句台词只能绑定一个镜头。`);
   }
@@ -54,6 +65,7 @@ export function dialogueCoverageOf(script, board) {
     passed: errors.length === 0,
     total_lines: lines.filter((line) => Boolean(line.text)).length,
     covered_lines: [...lineShotCounts.keys()].filter((id) => byId.get(id)?.text).length,
+    ...(deferredLines ? { deferred_lines: deferredLines, deferred_episodes: [...deferred].sort((left, right) => left - right) } : {}),
     errors,
   };
 }

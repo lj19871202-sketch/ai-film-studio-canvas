@@ -625,7 +625,7 @@ export function probeModelDecision({
   existingSpecs = [],
 } = {}) {
   const spec = `${entry.provider_id}/${entry.model_id}`;
-  if (existingSpecs.includes(spec)) {
+  if (existingSpecs.includes(spec) && !generationSource?.id) {
     return {
       action: "skip",
       spec,

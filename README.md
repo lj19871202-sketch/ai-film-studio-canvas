@@ -4,7 +4,7 @@
 
 **在单张 MCP 无限画布上完成 AI 短片 / 短剧全流程**
 
-[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
+[![Version](https://img.shields.io/badge/version-3.0.0-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%2B%20MCP-0078D6.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
 [![Tests](https://img.shields.io/badge/tests-offline%20suite-blue.svg)](https://github.com/lj19871202-sketch/ai-film-studio-canvas)
@@ -29,13 +29,15 @@
 - **单画布全链路**：故事、剧本、分镜、资产、首帧、视频、配音、成片、质检和交付都在同一张画布上完成。
 - **13 阶段状态机**：未通过前一步不能执行下一步；人工选择、资产验收、首帧验收和内容验收分别留痕。
 - **变更自动失效**：上游文件、分镜、资产、首帧或审批对象变化，下游旧通过自动变为 `stale` 或 `blocked`。
+- **逐镜任务合同**：按模型、线路和生成源分派 MCP 或界面任务；同源分批，有依赖的镜头等上游回填，回执不明时先对账。
+- **滚动分集生产**：已完成分镜并通过前置的集可先做首帧到交付；缺集只阻断整剧交付。审批归档资产版本，本集首帧绑定实际引用的资产和参考。
 - **声音前置闸门**：付费视频前核对配音清单、音频文件和整批试听留痕；配音/BGM/SFX 变化会使渲染及声音验收失效。
 - **声音授权与听验**：音乐、音效按文件哈希登记来源和授权；成片技术 QC 之外，声音听验逐项记录并绑定当前成片。
 - **画布可选**：每次重新加载技能先选择画布，历史画布作为候选，也可以注册新画布。
 - **生成源可选**：其他画布或工具只提供部分能力时，用 `--add-source` 登记为生成源；生成源不要求 MCP，网页端或独立应用都可以；模型经渠道预检并入 `channels`，网页优先用 Codex 内置浏览器提交，遇到原生文件选择窗口时仅该窗口临时交给 Computer Use，独立应用或不兼容网页才整体回退 Computer Use，结果回灌 Toonflow 节点。
 - **模型提示词规范**：按完整 `provider/modelId` 精确匹配提示词模板、参考标签、语言和长度上限；支持 `prompt_language=en|bilingual` 的中英对照，缺英文块在分镜阶段阻断。
 - **提示词合同校验**：MiniMax H3 按 FL2VA 三段 / Ref2VA 六段校验；Seedance 2 按 Ref2VA / FL2VA 各自骨架校验并拒绝线路外标签，双语时只校验提交语言。
-- **台词覆盖闸门**：每句带正文的台词须唯一绑定一个镜头；缺 ID、未绑定、重复引用、无效 ID 或集数不符都会阻断分镜审计，报告绑定剧本与分镜摘要。
+- **台词覆盖闸门**：已写分镜的集必须把每句台词唯一绑定到本集镜头；未写分镜的计划集单独列为待覆盖，不能算作通过。缺 ID、重复引用或跨集绑定会阻断审计，报告绑定剧本与分镜摘要。
 - **对白导演约束**：有对白的镜头必须写可见表演；多人镜头明确非说话者闭唇/反应，长对白明确听者反应或过肩视角。
 - **同品牌结构继承**：新型号没有精确条目时，先按同品牌、同媒体、同线路继承已登记的专用渲染器，并标记为 `family-inferred`/`provisional`；`verified` 严格策略仍阻断。
 - **缺渲染器不静默通用**：视频线路已登记但没有专用 renderer 时，渠道停在 `partial`，模型表显示“需确认（通用模板）”；用户显式接受后才可选，`verified` 策略直接阻断。
@@ -217,10 +219,12 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 | `canvas_registry.mjs --menu` | 列出历史画布和“添加新画布” |
 | `canvas_registry.mjs --apply --project <项目>` | 把当前选择写入已有项目 |
 | `canvas_workflow.mjs --check` | 查看 13 阶段状态、下一步与失效原因 |
+| `canvas_workflow.mjs --progress` | 只读查看上次记录，不重算阶段有效性 |
+| `canvas_workflow.mjs --plan-tasks [--episode E01] [--shots S001,S002]` | 只读查看视频任务的逐镜线路、生成源、依赖与状态 |
 | `canvas_workflow.mjs --stage <阶段>` | 执行指定阶段，仍校验全部前置 |
 | `canvas_workflow.mjs --approve <阶段> --note <说明>` | 登记人工通过 |
 | `canvas_workflow.mjs --job-status <批次ID>` | 只读后台批次摘要 |
-| `canvas_workflow.mjs --job-resume <批次ID>` | 查询原任务状态后恢复 `assets / frames / videos` 批次 |
+| `canvas_workflow.mjs --job-resume <批次ID>` | 恢复可续跑的非付费工作，不重放付费批次 |
 | `reconcile_generations.mjs --project <项目> --json` | 只读核对生成台账与画布任务状态；`--recover` 找回已成功输出 |
 | `review_batch.mjs --project <项目>` | 只读查看各集状态和阻断原因 |
 | `review_batch.mjs --project <项目> --run --episode E01` | 差量复审指定集 |
@@ -249,9 +253,21 @@ node $s/canvas_workflow.mjs --project $p --approve review --note "已完整看�
 
 `cleanup_canvas.mjs` 只有加 `--apply` 才删除；活动批次、状态未知或成功但未落盘的工位不会被自动清理。`--policy safe` 只回收撤镜节点、旧创作节点、预检探针、失效看板和失败工位；已落盘工位与共享参考仍留给人工确认。`canvas` 阶段在发布节点前会自动跑一次安全清理，报告写入 `08_records/canvas-cleanup-auto.json`。资产或首帧重新生成后，`assets`/`frames` 阶段收尾会用整份台账对账旧工位，只回收台账已不存在的节点；已有成功输出的旧工位转为 `review-required`，报告写入 `08_records/canvas-cleanup-assets.json` 或 `08_records/canvas-cleanup-frames.json`。
 
-参考图按文件内容 SHA-256 全局复用：同一张图被多个资产或镜头引用时只保留一个图片节点，再分别连线。首帧与资产生成会分页读取全部画布节点，不再只看前 100 个，避免已有参考被误判为不存在而重复新建。
+### 参考素材复用与节点保留
 
-历史画布若已有重复共享参考，先用 `dedupe_canvas_references.mjs` 预览。它会保留出边最多的那个节点，把其他重复节点的连线改接到保留节点，再删除重复节点；有活动批次时拒绝执行。
+同一画布上，资产与首帧生成用的参考图按文件内容 SHA-256 复用。脚本分页读取节点，避免因为只查到第一页而重复新建。视频阶段按制作路线处理：
+
+| 路线 | 复用规则 |
+| --- | --- |
+| A · Ref2VA | 模型支持的图片、视频、音频参考按内容共享；一个节点可连多个镜头，编号和用途仍按镜头记录。纯图模型只接图。 |
+| A · FL2VA | 首帧、尾帧是有顺序的输入槽，保留逐镜节点，不按内容合并；上镜尾帧接力传的是抽取后的图片，不是整段视频。不接参考音频。 |
+| A · 混排 | 每镜按其实际选用的 FL2VA 或 Ref2VA 规则配置。 |
+| B · 首帧运镜 | 生成首帧时可共享参考图，再用每镜首帧做运镜，不使用多模态视频参考连线。 |
+| C · 实拍混剪 | 时间线可多次引用同一素材文件，不走生成参考节点。 |
+
+Ref2VA 单镜返工只更新本镜输入连线；源素材换版会使用新节点，不覆盖其他镜头仍在引用的工作区快照。成片和配音回填保持独立。网页和独立应用是提交渠道，共享主画布节点不会自动去重外部上传，仍按逐镜计划和平台能力带入素材。
+
+优先清理失效节点，不为压缩节点数而拆改有效连线。历史画布可先用 `dedupe_canvas_references.mjs` 预览：图片重复共享节点可改线后合并，多个已连线的同内容音视频节点则跳过，避免打乱参考编号。旧的逐镜音视频参考在相应镜头重新配置时替换，不批量迁移。`cleanup_canvas.mjs --orphan-references` 只回收台账无引用且画布无连线的节点；有活动批次时拒绝执行清理或去重。
 
 ## 审核与修复闭环
 
@@ -287,9 +303,9 @@ node $s/repair_outcome.mjs --project $p --issue <issue_id> --repair <repair_id> 
 
 ## 短剧分集生产
 
-路线 A 在同一项目和主画布上共享前八阶段。第 9 至 13 阶段支持按集推进。E02 缺片时，E01 可以先完成渲染、质检、人工验收和发布包交付。共享资产或整剧分镜变化会触发重新核对。首次按集启动渲染后，后续交付都带集号。整剧进度按集汇总。
+路线 A 在同一项目和主画布上共享前八阶段。第 9 至 13 阶段支持按集推进。E02 尚无分镜或缺片时，E01 可以先完成渲染、质检、人工验收和发布包交付。共享决策或本集引用变化时复核受影响的记录；仅修改另一集不自动作废本集首帧。首次按集启动渲染后，后续交付都带集号。整剧进度按集汇总。
 
-分镜须覆盖 `project.json` 的全部集数，每镜有正整数 `episode_id` 和全剧唯一镜号。已有项目先完成旧批次回填，按需用 `audit_must_hit.mjs --project $p --check-history` 核对历史绑定。旧视频记录不会自动替代图片验收。首次执行分集首帧后，两个生产阶段都使用集号，进度保存在原工作流台账的 `episodes` 中。
+已编写的分镜须通过审计，每镜有正整数 `episode_id` 和全剧唯一镜号。整剧交付或生成合集前，必须覆盖 `project.json` 的全部计划集数。已有项目先完成旧批次回填，按需用 `audit_must_hit.mjs --project $p --check-history` 核对历史绑定。旧视频记录不会自动替代图片验收。首次执行分集首帧后，两个生产阶段都使用集号，进度保存在原工作流台账的 `episodes` 中。
 
 ```powershell
 node $s/canvas_workflow.mjs --project $p --check --episode E01
@@ -578,7 +594,7 @@ node $s/plan_channels.mjs --project $p
 
 ### 3. 付费生成分阶段授权
 
-资产授权不等于视频授权；视频生成必须单独 `--allow-paid --budget-note`。4xx/5xx 或等待失败也可能已接单/计费，不能把额度退回。
+先在项目确认 `budget.paid_allowed=true`。MCP 付费只能通过单个生成阶段，传 `--allow-paid --budget-note`；资产用 `--max-assets`、首帧或视频用 `--max-shots`。提交前记入 `00_producer/jobs/<批次ID>.requests.jsonl`。`--prepare`、`--deliver` 和 `--job-resume` 均不得携带付费授权。界面生成另用 `ui_generation.mjs --begin` 授权当前计划。资产授权不等于视频授权；4xx/5xx 或等待失败也可能已计费，不能退回次数或直接重提。
 
 ### 4. 媒体只传路径
 

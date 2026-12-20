@@ -63,13 +63,15 @@ export function readGenerationJournal(project) {
     const raw = JSON.parse(
       fs.readFileSync(generationJournalFile(project), "utf8").replace(/^\uFEFF/, ""),
     );
+    if (!Array.isArray(raw?.entries)) throw new Error("缺少 entries");
     return {
       version: 1,
       updated_at: raw.updated_at || null,
       entries: Array.isArray(raw.entries) ? raw.entries : [],
       retry_approvals: Array.isArray(raw.retry_approvals) ? raw.retry_approvals : [],
     };
-  } catch {
+  } catch (error) {
+    if (error.code !== "ENOENT") throw Object.assign(new Error("生成台账不可读，先恢复并对账，禁止按空台账提交。"), { code: 2 });
     return { version: 1, updated_at: null, entries: [], retry_approvals: [] };
   }
 }

@@ -6,7 +6,7 @@ import { createClient } from "../lib/toonflow-mcp.mjs";
 
 const runtime = {
   client: {
-    call: async () => ({ ok: true }),
+    call: async (name, args, target, timeoutMs = 5000) => args?.readTimeout ? { timeoutMs } : { ok: true },
     ensureProject: async () => ({ directory: "test" }),
   },
 };
@@ -72,6 +72,21 @@ try {
   assert.deepEqual(await largeReply, { id: 3, result: { ok: true } });
   large.destroy();
   console.log("canvas-session.test：大请求跨 TCP 分块仍能完成");
+
+  process.env.AI_FILM_CANVAS_SHARED = "1";
+  process.env.AI_FILM_CANVAS_SESSION = shared.url;
+  const remote = createClient();
+  try {
+    for (const timeoutMs of [undefined, null, 0, -1, NaN, Infinity]) {
+      assert.deepEqual(await remote.call("getCanvas", { readTimeout: true }, null, timeoutMs), { timeoutMs: 5000 });
+    }
+    assert.deepEqual(await remote.call("getCanvas", { readTimeout: true }, null, 2750), { timeoutMs: 2750 });
+  } finally {
+    remote.close?.();
+    delete process.env.AI_FILM_CANVAS_SHARED;
+    delete process.env.AI_FILM_CANVAS_SESSION;
+  }
+  console.log("canvas-session.test：缺省或无效超时使用默认值，显式额度原样传递");
 } finally {
   await shared.close();
 }

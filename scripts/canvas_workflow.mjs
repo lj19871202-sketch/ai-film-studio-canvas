@@ -14,13 +14,15 @@ import { runScreening } from "./lib/quality-runner.mjs";
 import { voiceAcceptanceProblems } from "./lib/audio-readiness.mjs";
 import { audioSourceProblems } from "./lib/audio-sources.mjs";
 import { canvasCredentialProblems, canvasSelectionProblems } from "./lib/canvas-registry.mjs";
-import { canvasConfigOf, generationSourceOf, usesComputerUseGeneration } from "./lib/canvas-provider.mjs";
+import { canvasConfigOf } from "./lib/canvas-provider.mjs";
+import { dispatchWave, taskRouter, videoPlan } from "./lib/task-plan.mjs";
 import { probeCanvasContract } from "./lib/canvas-mcp.mjs";
 import { writeHandoff } from "./lib/handoff.mjs";
 import {
   readUiPlan,
   reconcileUiGeneration,
   uiApprovalProblems,
+  unreconciledUiTasks,
 } from "./lib/ui-generation.mjs";
 import {
   acquireProjectLock,
@@ -43,6 +45,8 @@ const args = parseArgs(process.argv.slice(2));
 if (args.help || !args.project) {
   console.log(`用法：
   node scripts/canvas_workflow.mjs --project <项目> --check
+  node scripts/canvas_workflow.mjs --project <项目> --progress
+  node scripts/canvas_workflow.mjs --project <项目> --plan-tasks [--episode E01] [--shots S001,S002]
   node scripts/canvas_workflow.mjs --project <项目> [--stage <阶段>]
   node scripts/canvas_workflow.mjs --project <项目> --approve <阶段> --note "<人工依据>"
   node scripts/canvas_workflow.mjs --project <系列> --episode E01 --stage frames --concurrency 2 --detach
@@ -51,7 +55,7 @@ if (args.help || !args.project) {
   node scripts/canvas_workflow.mjs --project <项目> --stage <阶段> --foreground
   node scripts/canvas_workflow.mjs --project <项目> --job-status [批次ID]
   node scripts/canvas_workflow.mjs --project <项目> --job-resume [批次ID]
-  node scripts/canvas_workflow.mjs --project <项目> --prepare [--allow-paid]
+  node scripts/canvas_workflow.mjs --project <项目> --prepare
   node scripts/canvas_workflow.mjs --project <项目> --deliver
 
 13 阶段：${WORKFLOW_STAGES.map((stage) => `${String(stage.order).padStart(2, "0")}-${stage.id}`).join(" → ")}
@@ -73,14 +77,33 @@ function reject(message) {
   process.exit(2);
 }
 if (Object.keys(args).some(key => key.startsWith("episode="))) reject("请使用 --episode E01。");
+if (args["allow-paid"] && (!["assets", "frames", "videos"].includes(args.stage) || args.prepare || args.deliver || args["job-resume"])) reject("付费必须指定单个生成阶段；恢复与阶段别名不能扩大授权。");
+if (args["allow-paid"] && (typeof args["budget-note"] !== "string" || !args["budget-note"].trim())) reject("请用 --budget-note 明确记录本批额度与范围。");
+if (args["max-assets"] != null && !/^[1-9]\d*$/.test(String(args["max-assets"]))) reject("--max-assets 必须为正整数。");
+if (args["video-concurrency"] != null && (args.stage !== "videos" || !/^[1-8]$/.test(String(args["video-concurrency"])))) reject("视频并发请使用 --stage videos --video-concurrency 1–8。");
+if (args.progress) {
+  const saved = readJson(path.join(project, "00_producer/canvas-workflow.json"), {});
+  const config = readJson(path.join(project, "00_producer/project.json"), {});
+  const summary = stages => Object.fromEntries(Object.entries(stages || {}).map(([id, stage]) => [id, stage.status]));
+  console.log(JSON.stringify({ verified: false, warning: "仅显示上次记录，执行前使用 --check 复核。", planned_episodes: config.episodes,
+    shared: summary(saved.stages), episodes: Object.fromEntries(Object.entries(saved.episodes || {}).map(([key, stages]) => [key, summary(stages)])) }, null, 2));
+  process.exit(0);
+}
 let scope;
 try {
   scope = episodeScope(project, args.episode);
-  if (scope && !args.check && !["frames", "videos", "render", "review", "publish"].includes(args.stage || args.approve)) reject("分集生产请指定 frames 至 publish 的单个阶段。");
+  if (scope && !args.check && !args["plan-tasks"] && !["frames", "videos", "render", "review", "publish"].includes(args.stage || args.approve)) reject("分集生产请指定 frames 至 publish 的单个阶段。");
   if (scope && ["render", "review", "publish"].includes(args.stage || args.approve) && (args.shots || args["max-shots"])) reject("分集交付必须覆盖本集全部镜头。");
   if (scope && (args.prepare || args.deliver || args["job-resume"])) reject("分集执行一次一个阶段，恢复批次自动沿用原集号。");
-  if (scope && ["frames", "videos"].includes(args.stage || args.approve)) args.shots = scopedShotIds(scope, args.shots).join(",");
+  if (scope && (args["plan-tasks"] || ["frames", "videos"].includes(args.stage || args.approve))) args.shots = scopedShotIds(scope, args.shots).join(",");
 } catch (error) { reject(error.message); }
+if (args["plan-tasks"]) {
+  try {
+    const tasks = videoPlan(project, { shots: args.shots });
+    console.log(JSON.stringify({ episode: scope?.id, generation_authorized: false, tasks }, null, 2));
+    process.exit(0);
+  } catch (error) { reject(error.message); }
+}
 const episodeArgs = scope ? ["--episode", scope.id] : [];
 const scopeFlag = scope ? ` --episode ${scope.id}` : "";
 const producerDir = scope ? `00_producer/episodes/${scope.id}` : "00_producer";
@@ -88,7 +111,8 @@ const frameConfigPath = `${producerDir}/frame-config.json`;
 const uiPlanPath = `${producerDir}/ui-generation-plan.json`;
 const videoArgs = [...episodeArgs, ...(args.shots ? ["--shots", String(args.shots)] : []),
   ...(args["max-shots"] ? ["--max-shots", String(args["max-shots"])] : [])];
-const uiArgs = scope ? videoArgs : [];
+const submissionArgs = args["video-concurrency"] ? ["--video-concurrency", String(args["video-concurrency"])] : [];
+let uiArgs = args.stage === "assets" ? (args["max-assets"] ? ["--max-shots", String(args["max-assets"])] : []) : videoArgs;
 const concurrency = Number(args.concurrency ?? 1);
 if (args.concurrency != null && (args.stage !== "frames" || args.concurrency === true || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8)) reject("首帧并发请使用 --stage frames --concurrency 1–8。");
 if (args["max-shots"] != null && !/^[1-9]\d*$/.test(String(args["max-shots"]))) reject("--max-shots 必须为正整数。");
@@ -164,21 +188,13 @@ function launchJob(id, stage, { resume = false } = {}) {
   fs.mkdirSync(path.dirname(logFile), { recursive: true });
   const fd = fs.openSync(logFile, "a");
   const childArgs = ["--project", project, "--stage", stage, "--run-job", id];
-  if (args["allow-paid"] || source.args?.["allow-paid"]) {
-    childArgs.push("--allow-paid", "--budget-note", String(args["budget-note"] || source.args?.["budget-note"] || "用户已确认本批生成"));
-  }
-  if (args["allow-silent"] || source.args?.["allow-silent"]) childArgs.push("--allow-silent");
-  if (resume) childArgs.push("--resume");
-  if (args.resume) childArgs.push("--resume");
-  if (stage === "assets" && args["resume-assets"]) childArgs.push("--resume-assets");
-  if (args["max-assets"]) childArgs.push("--max-assets", String(args["max-assets"]));
-  for (const key of ["episode", "shots", "max-shots", "concurrency"]) {
+  if (!resume && source.args?.["allow-paid"]) childArgs.push("--allow-paid", "--budget-note", source.args["budget-note"]);
+  if (resume || source.args?.resume) childArgs.push("--resume");
+  for (const key of ["allow-silent", "resume-assets", "force-frames"]) if (source.args?.[key]) childArgs.push(`--${key}`);
+  for (const key of ["episode", "shots", "max-shots", "max-assets", "concurrency", "video-concurrency", "timeout", "image-model"]) {
     const value = source.args?.[key];
     if (value != null) childArgs.push(`--${key}`, String(value));
   }
-  if (args["force-frames"]) childArgs.push("--force-frames");
-  if (args.timeout) childArgs.push("--timeout", String(args.timeout));
-  if (args["image-model"]) childArgs.push("--image-model", String(args["image-model"]));
   const child = spawn(process.execPath, [process.argv[1], ...childArgs], {
     cwd: project,
     detached: true,
@@ -215,9 +231,7 @@ if (args.detach) {
       process.exit(2);
     }
   }
-  if (scope || (probe.state.episodes && (probe.episodeDelivery || ["frames", "videos"].includes(stage)))) {
-    try { probe.assertReady(stage); } catch (error) { reject(error.message); }
-  }
+  try { probe.assertReady(stage); } catch (error) { reject(error.message); }
   assertCanvasSelection(stage);
   guardActiveJob(project);
   const batchId = newBatchId(stage);
@@ -259,6 +273,7 @@ if (args["job-resume"]) {
     process.exit(2);
   }
   assertCanvasSelection(job.stage);
+  if (job.args?.["allow-paid"] && !["videos:media", "videos:review"].includes(job.phase)) reject("原批次涉及付费，先对账并核实剩余额度；仅用新授权执行未完成任务，不重复消费原额度。");
   launchJob(job.batch_id, job.stage, { resume: true });
   console.log(`批次 ${job.batch_id} 已恢复。`);
   if (job.stage !== "assets") {
@@ -367,10 +382,8 @@ if (runtime) {
 
 const configFile = "00_producer/project.json";
 const config = readJson(path.join(project, configFile), {});
-const uiGenerationModeFor = (stage) =>
-  usesComputerUseGeneration(project, stage === "videos" ? "video" : "image");
-const externalSource = generationSourceOf(project);
-const paidArgs = args["allow-paid"] ? ["--allow-paid", "--budget-note", String(args["budget-note"] || "用户已确认本批生成")] : [];
+const routeTask = taskRouter(project, config);
+const paidArgs = args["allow-paid"] ? ["--allow-paid", "--budget-note", args["budget-note"]] : [];
 if (paidArgs.length && config.budget?.paid_allowed !== true) {
   console.error("当前项目未授权付费；请先通过 new_project.mjs --brief 确认 budget。");
   process.exit(2);
@@ -379,6 +392,7 @@ if (paidArgs.length && config.budget?.paid_allowed !== true) {
 let jobTimer = null;
 let currentPhase = activeJob?.phase || null;
 if (activeJob) process.env.AI_FILM_JOB_ID = activeJob.batch_id;
+else if (paidArgs.length) process.env.AI_FILM_PAID_BATCH = newBatchId(args.stage);
 
 function jobPhase(phase, extra = {}) {
   currentPhase = phase;
@@ -447,7 +461,7 @@ function buildSummary(stageId, stageState, error) {
   const frameConfig = stageId === "frames" && stageState?.configuration_pending
     ? readJson(path.join(project, frameConfigPath), {})
     : null;
-  const status = frameConfig ? "configured" : error ? "failed"
+  const status = frameConfig ? "configured" : error ? "failed" : stageState?.next_wave ? "pending"
     : stageState?.status === "passed" ? "passed"
       : stageState?.status === "awaiting_approval" ? "awaiting_approval"
         : stageState?.status === "awaiting_ui" ? "awaiting_ui"
@@ -459,6 +473,7 @@ function buildSummary(stageId, stageState, error) {
   }
   const next = status === "passed"
     ? `下一阶段：${workflow.inspect().next || "完成"}`
+    : stageState?.next_wave ? stageState.reason
     : stageState?.configuration_pending
       ? `首帧配置已完成；取得明确付费授权后重跑：node scripts/canvas_workflow.mjs --project <项目> --stage ${stageId} --detach --allow-paid --budget-note "<首帧批次与额度>"`
     : stageId === "videos" && stageState?.quality && (status === "failed" || stageState.quality.rejected || !stageState.quality.pending)
@@ -469,6 +484,7 @@ function buildSummary(stageId, stageState, error) {
       ? `人工确认：node scripts/canvas_workflow.mjs --project <项目> --approve ${stageId} --note "<依据>"`
       : status === "awaiting_ui"
         ? `Computer Use：核对 ${uiPlanPath}；取得用户授权后运行 ui_generation.mjs --begin --stage ${stageId} --allow-paid --from-user --budget-note "<额度>"，按计划点击并逐项 --mark --evidence；完成后运行 ui_generation.mjs --reconcile --stage ${stageId}，再重跑本阶段。`
+      : activeJob?.args?.["allow-paid"] ? "先核对生成台账及剩余额度；不得重放付费批次。"
       : stageId === "assets"
         ? `继续：node scripts/canvas_workflow.mjs --project <项目> --job-resume ${activeJob?.batch_id || "<批次ID>"}`
         : `重跑：node scripts/canvas_workflow.mjs --project <项目> --stage ${stageId}`;
@@ -582,8 +598,7 @@ async function configureUiStage(stage) {
   }
   if (stage === "videos") {
     jobPhase("videos:ui-configure");
-    await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1", ...episodeArgs]);
-    await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...videoArgs]);
+    await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...uiArgs]);
   }
 }
 
@@ -591,7 +606,7 @@ async function refreshOrReconfigureUiPlan(stage) {
   try {
     return await refreshUiPlan(stage);
   } catch (error) {
-    if (scope) throw error;
+    if (scope || unreconciledUiTasks(readUiPlan(project, scope?.id)).length) throw error;
     console.warn(`界面计划刷新失败，将按当前台账重建节点：${error.message}`);
     await configureUiStage(stage);
     return refreshUiPlan(stage);
@@ -620,7 +635,10 @@ async function reviewFrames() {
 
 async function execute(id) {
   const previous = workflow.inspect().stages[id];
-  const uiGenerationMode = uiGenerationModeFor(id);
+  let uiGenerationMode = ["assets", "frames"].includes(id) && routeTask("image").submit === "computer-use";
+  const existingVideoPlan = id === "videos" && readUiPlan(project, scope?.id);
+  const resumeUi = existingVideoPlan?.stage === "videos" && existingVideoPlan.tasks.some(task => task.status !== "reconciled");
+  if (resumeUi) uiGenerationMode = true;
   if (scope) {
     const legacy = readUiPlan(project);
     if (legacy?.tasks.some(task => !["reconciled", "failed"].includes(task.status))) throw Object.assign(new Error("全剧界面计划尚未完成，先对账后再切换分集生产。"), { code: 2 });
@@ -715,7 +733,7 @@ async function execute(id) {
           } else {
             await configureUiStage("assets");
             jobPhase("assets:ui-plan");
-            await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "assets"]);
+            await runtime.run("ui_generation.mjs", ["--project", project, "--plan", "--stage", "assets", ...uiArgs]);
             const plan = readUiPlan(project);
             if (!plan?.tasks?.length) {
               console.log("资产已齐全，无需 Computer Use 提交。");
@@ -886,9 +904,24 @@ async function execute(id) {
     }
     if (id === "videos") {
       if (config.channels?.route === "A") {
+        if (!reviewOnly) {
+          if (resumeUi) {
+            const ids = existingVideoPlan.tasks.map(task => task.shot_id);
+            if (args.shots && ids.some(shot => !args.shots.split(",").includes(shot))) throw new Error("请先按原镜号范围对账界面计划。");
+            uiArgs = [...episodeArgs, "--shots", ids.join(","), "--video-concurrency", String(existingVideoPlan.video_concurrency || 2)];
+          } else {
+            jobPhase("videos:tasks");
+            await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1", ...episodeArgs]);
+            const contracts = videoPlan(project, { shots: args.shots, config });
+            const wave = dispatchWave(contracts, { paid: Boolean(paidArgs.length), maxShots: args["max-shots"] });
+            uiGenerationMode = wave.submit === "computer-use";
+            uiArgs = [...episodeArgs, "--shots", wave.shots.join(","), ...submissionArgs,
+              ...(args["max-shots"] ? ["--max-shots", String(args["max-shots"])] : [])];
+            console.log(`本轮 ${wave.source_id} / ${wave.submit}：${wave.shots.join("、")}`);
+          }
+        }
         if (!reviewOnly && uiGenerationMode) {
-          const existingPlan = readUiPlan(project, scope?.id);
-          if (existingPlan?.stage === "videos" && (!scope || existingPlan.tasks.some(task => task.status !== "reconciled"))) {
+          if (resumeUi) {
             const refreshed = await refreshOrReconfigureUiPlan("videos");
             if (!refreshed) return;
             jobPhase("videos:ui-reconcile");
@@ -919,10 +952,8 @@ async function execute(id) {
         }
         if (!reviewOnly && !uiGenerationMode) {
           if (!args["allow-paid"]) throw Object.assign(new Error("视频生成须单独授权：重跑本阶段并传 --allow-paid --budget-note。"), { code: 2 });
-          jobPhase("videos:tasks");
-          await runtime.run("prepare_video_tasks.mjs", ["--project", project, "--handle", "1", ...episodeArgs]);
           jobPhase("videos:generate");
-          await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...videoArgs, ...paidArgs]);
+          await runtime.run("toonflow_bridge.mjs", ["--project", project, "--handle", "1", ...uiArgs, ...paidArgs]);
         }
       } else if (config.channels?.route === "B") {
         if (stageProblems(project, id).length) await runtime.run("auto_film.mjs", ["--project", project, "--b-sample", "--no-derivatives"]);
@@ -930,6 +961,15 @@ async function execute(id) {
         throw Object.assign(new Error(`未知视频制作路线：${config.channels?.route || "未设置"}`), { code: 2 });
       }
       const problems = stageProblems(project, id, { scope });
+      if (problems.length && config.channels?.route === "A" && !reviewOnly) {
+        const remaining = videoPlan(project, { shots: scope ? [...scope.ids].join(",") : null, config });
+        const ready = remaining.filter(item => item.state === "ready");
+        if (ready.length && !remaining.some(item => ["repair", "reconcile"].includes(item.state))) {
+          const next = dispatchWave(remaining);
+          workflow.finish(id, "pending", { next_wave: next, reason: `本轮结束，下一组 ${next.source_id} / ${next.submit} 共 ${next.shots.length} 镜；用 --plan-tasks 核对范围后继续 videos，未自动授权。` });
+          return;
+        }
+      }
       if (!problems.length && config.channels?.route === "A") {
         jobPhase("videos:media");
         const result = await runScreening(project, { episode: scope?.id, progress: (phase, data) => jobPhase(`videos:${phase}`, data) });

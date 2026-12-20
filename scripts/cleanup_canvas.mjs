@@ -4,7 +4,7 @@ import path from "node:path";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import { ensureDir, parseArgs } from "./lib/ffmpeg.mjs";
 import { assertNoCanvasSplit, canvasBindingOf, ensureCanvasBinding, resolveCanvasName, resolveWorkspacePath } from "./lib/canvas-binding.mjs";
-import { findRetiredCanvasNodes, findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, isSafeCleanupCategory, staleWorkLedgerAvailable } from "./lib/canvas-cleanup.mjs";
+import { findRetiredCanvasNodes, findStaleAssetBoardNodes, findFailedWorkNodes, findOrphanReferenceNodes, canvasNodeInventory, isSafeCleanupCategory, sharedReferenceKind, staleWorkLedgerAvailable } from "./lib/canvas-cleanup.mjs";
 import { isProcessAlive, listJobs } from "./lib/job.mjs";
 
 const args = parseArgs(process.argv.slice(2));
@@ -17,7 +17,7 @@ if (args.help || !args.project) {
   --settled           同时回收已落盘、已登记的临时资产/首帧工位
   --stale-work        回收当前资产/首帧台账已不存在的旧生成工位（只删旧工位）
   --only-stale-work   只处理旧生成工位，不附带撤镜和旧创作节点
-  --orphan-references 回收任务台账中引用数为零的共享/旧版临时参考节点
+  --orphan-references 回收任务台账无引用且没有画布连线的共享/旧版临时参考节点
   --include-board     同时回收已不在资产清单中的看板节点
   --policy safe       只删可证明无用的节点（撤镜、旧创作、预检、失效看板、失败工位）；
                       旧工位需显式 --stale-work；已落盘工位与共享参考仍需人工确认
@@ -51,6 +51,8 @@ const manifest = readJson(path.join(project, "04_storyboard/.canvas-sync.json"))
 const assetManifest = readJson(path.join(project, "05_assets/asset-manifest.json"), {});
 const tasks = readJson(path.join(project, "05_assets/asset-tasks.json"), {}).tasks || [];
 const frameTasks = readJson(path.join(project, "05_assets/frame-tasks.json"), {}).tasks || [];
+const videoLedger = readJson(path.join(project, "06_video/video-tasks.json"));
+const videoTasks = Array.isArray(videoLedger?.tasks) ? videoLedger.tasks : null;
 const retiredWork = readJson(path.join(project, "05_assets/asset-retired-work.json"), {});
 const removedWorkLabels = Array.isArray(retiredWork.labels) ? retiredWork.labels : [];
 const hasAssetLedger = fs.existsSync(path.join(project, "05_assets/asset-tasks.json"));
@@ -151,8 +153,13 @@ if (needsLiveStatus) {
     add([node]);
   }
   if (args["orphan-references"]) {
-    if (!hasTaskLedger) throw new Error("缺少资产与首帧任务台账，不能判定共享参考为零引用。");
-    for (const node of findOrphanReferenceNodes(nodes, { assetTasks: tasks, frameTasks })) {
+    if (!hasTaskLedger && !videoTasks) throw new Error("缺少资产、首帧与视频任务台账，不能判定共享参考为零引用。");
+    for (const node of findOrphanReferenceNodes(nodes, { assetTasks: tasks, frameTasks, videoTasks })) {
+      if (!hasTaskLedger && sharedReferenceKind(node) === "image") continue;
+      const outgoing = await client.call("getCanvasEdges", { nodeIds: [node.id], direction: "outgoing", limit: 1 }, canvasTarget).catch(() => null);
+      if (!Array.isArray(outgoing?.edges) || outgoing.edges.length || outgoing.hasMore) continue;
+      const incoming = await client.call("getCanvasEdges", { nodeIds: [node.id], direction: "incoming", limit: 1 }, canvasTarget).catch(() => null);
+      if (!Array.isArray(incoming?.edges) || incoming.edges.length || incoming.hasMore) continue;
       const status = await client.call("nodeTools", { nodeId: node.id, name: "node:getGenerationStatus", args: {} }, canvasTarget).catch(() => null);
       if (["running", "generating", "pending", "queued"].includes(status?.status || status?.task?.state)) continue;
       add([node]);

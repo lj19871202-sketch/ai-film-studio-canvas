@@ -290,6 +290,7 @@ export function generationSourceOf(project) {
 
 export function usesComputerUseGeneration(project, media = null) {
   const canvas = canvasConfigOf(project);
+  if (canvas.generationSubmit === "computer-use") return true;
   const source = generationSourceOf(project);
   if (media) {
     const config = readProjectJson(project) || {};

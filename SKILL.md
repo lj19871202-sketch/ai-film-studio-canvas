@@ -2,7 +2,7 @@
 name: ai-film-studio-canvas
 description: 在任意具备 MCP 工具的单张无限画布上完成 AI 短片/短剧的立项、创作、资产、首帧、视频、配音、剪辑、质检与交付；保留 ai-film-studio 的创作与验收闸门，以共享会话、差量同步和工作区路径引用减少后台往返。Toonflow 只是内置画布适配器之一，其他画布工具实现同一 MCP 契约即可接入；MCP 不能提交生成时支持内置浏览器或 Computer Use 界面提交与回填。用户要求在画布内一站式制作或返工影片时使用。
 metadata:
-  version: "2.2.0"
+  version: "3.0.0"
   displayName: AI 影视工作室（MCP 画布单画布全链路）
 ---
 
@@ -72,11 +72,13 @@ node $s/canvas_registry.mjs --apply --project $p
 | `mcp` | 由 `node:generateImage` / `node:generateVideo` 提交 | Toonflow 及实现生成工具的完整画布 |
 | `computer-use` | MCP 只建节点、配提示词；生成按钮在画布网页或独立应用界面点击 | 有界面、但 MCP 没有生成提交工具的画布；网页优先内置浏览器，应用或网页不兼容时用 Computer Use |
 
+渠道按模型和生成源一起确认。同名候选用 `plan_channels.mjs --image-source` / `--video-source` 明确选择 `canvas` 或生成源 ID；混排两槽分别用 `--video-source-fl2va` / `--video-source-ref2va`。不要仅凭模型名判断提交方式。
+
 `computer-use` 的硬流程：
 
 1. 先跑 `canvas_workflow.mjs --stage assets|frames|videos --detach`。脚本只配置节点，阶段停在 `awaiting_ui`，并写 `00_producer/ui-generation-plan.json`；不会调用生成接口，也不会计费。
 2. 读取计划，逐项核对节点标签、模型、比例和提示词。计划与画布不一致时停止，先修配置，不能边点边改提示词。
-3. 界面提交是付费动作。先把本阶段完整计划展示给用户，并一次性确认整批任务的费用范围；取得授权后运行 `ui_generation.mjs --begin --allow-paid --from-user --budget-note "<额度与范围>"`。这份授权绑定当前计划，覆盖其中全部任务，不是逐镜授权；没有授权，`--mark submitted/succeeded` 会被拒绝。
+3. 界面提交是付费动作，要求项目 `budget.paid_allowed=true`。先把本轮完整计划展示给用户，并一次性确认整批任务的费用范围；取得授权后运行 `ui_generation.mjs --begin --allow-paid --from-user --budget-note "<额度与范围>"`。这份授权绑定当前计划，覆盖其中全部任务，不是逐镜授权；没有授权，`--mark submitted/succeeded` 会被拒绝。
 4. 网页目标优先使用 Codex 内置浏览器的现有标签页和 DOM 控件；整阶段复用同一标签页与浏览器会话。网页上传若弹出 Windows/macOS 原生文件选择窗口，仅该窗口切换到 Computer Use，按计划中的工作区绝对路径选择文件；窗口关闭后核对网页已显示正确文件名/缩略图/数量，再回到原 Codex 内置浏览器标签页继续网页操作。不要因此整批切换到外部浏览器或新建标签页。仅在内置浏览器不可用、无法登录/操作网页或不能保存项目内截图证据时，才将网页阶段整体回退到外部浏览器 Computer Use；独立应用始终使用 Computer Use。批次授权有效且计划未变时，按计划连续提交全部待处理任务；不得因每镜的 `--mark submitting/submitted` 留痕而逐镜询问或重复 `--begin`。视频点击生成前必须先用 `ui_generation.mjs --mark <任务ID> --status submitting --evidence <项目内截图>` 预留逐镜次数；只有预留成功才可点击。点击后记 `submitted`，结果记 `succeeded|failed|unknown`。Toonflow MCP、网页和独立应用视频共用 `budget.max_generation_attempts` 与 `generation-journal.json`，默认每镜 3 次；超限立即停止自动生成并转人工核对，只有人工执行 `--approve-retry <镜头ID> --by <批准人> --note <根因与修改>` 才一次放行。仅计划变化、授权范围变化、次数超限或 `unknown` 等需人工判定的状态才暂停批次并重新确认。掉线后先用 `--status` 核对授权与任务状态，再复用原标签页/窗口续接，不重复建计划或重提未知状态任务。没有可用界面工具时停在 `awaiting_ui`，让用户手动提交后记录同样的证据。
 5. 运行 `ui_generation.mjs --reconcile --stage <阶段>` 从画布节点回填媒体、更新台账和资产清单，再重跑 `canvas_workflow.mjs --stage <阶段>`。回填只接受本轮授权后、有 `submitted` 留痕的节点媒体；计划输出路径里的旧文件不算完成，媒体时间早于授权也会保持待完成。回填不通过时阶段仍是 `awaiting_ui`，不能进入联系表或人工验收。
 
@@ -345,7 +347,7 @@ node $s/audit_rights.mjs --project $p --approve --note "<用户决定与发布�
 
 #### 路线 A 系列生产
 
-新建路线 A 多集项目优先按集生产。整剧共用立项、画幅、模型、风格、剧本、分镜、主画布和资产验收。先把全剧分镜发到同一画布，确认每集有分镜、`episode_id` 是从 1 起的正整数且 `shot_id` 全剧唯一。先完成 E01 的视频审核再扩大批次。历史项目默认沿用整剧入口，切换前先对账旧界面计划，逐集重新核对首帧；不要把历史总签字拆成逐集授权。
+新建路线 A 多集项目优先按集生产。整剧共用立项、画幅、模型、风格、主画布和资产验收。已完成的分镜通过审计并上画布后，可先推进对应集，不必等后续集分镜。`episode_id` 是从 1 起的正整数且 `shot_id` 全剧唯一。未覆盖计划集数时，未准备的集显示为阻断，不能整剧交付或生成系列合集。先完成 E01 的视频审核再扩大批次。历史项目默认沿用整剧入口，切换前先对账旧界面计划，逐集重新核对首帧；不要把历史总签字拆成逐集授权。
 
 `--episode E01` 覆盖第 9 至 13 阶段。`00_producer/canvas-workflow.json` 的 `episodes` 记录各集进度。每次先查 `--check --episode E01`，整剧 `--check` 汇总各集。同一项目一次只运行一个写任务。首次按集启动 render 后，后续交付均带集号。历史整剧交付可继续沿用整剧入口。
 
@@ -379,7 +381,9 @@ node $s/canvas_workflow.mjs --project $p --approve frames --note "已逐张核�
 
 资产看图台账在 `reviews/*.json`，会纳入 `assets` 阶段指纹；登记文件缺失、SHA 变化或没有登记时，资产审批直接拒绝。只写审批说明不能替代看图登记。
 
-`--prepare` 和 `--deliver` 只用于真实终端手动串阶段，不在 Codex 对话中使用。一次只启动一个阶段：
+资产审批按内容摘要把可归档媒体去重保存到 `05_assets/versions/media/`，版本索引位于 `05_assets/versions/<摘要>.json`。归档用于追溯，不替代当前资产。分集首帧审批核对本集实际引用、参考绑定和共享决策；无关集改动不会单独作废该集审批。
+
+`--prepare` 和 `--deliver` 只用于真实终端手动串阶段，不在 Codex 对话中使用。二者不能携带付费授权；MCP 付费必须指定单个 `--stage assets|frames|videos`，且项目已授权、前置已通过、当前批次已获明确授权。资产用 `--max-assets`，首帧与视频用 `--max-shots` 限制请求数。提交前计入 `00_producer/jobs/<批次ID>.requests.jsonl`，超时或不明回执不退次数。预检不可跳过。一次只启动一个阶段：
 
 ```powershell
 node $s/canvas_workflow.mjs --project $p --stage assets --detach --allow-paid --budget-note "本批资产已授权"
@@ -387,7 +391,7 @@ node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
 node $s/canvas_workflow.mjs --project $p --job-resume <批次ID>
 ```
 
-`--detach` 立即返回 `batch_id`，主 turn 可以结束；后台进程继续生成。`--job-status` 只读 `00_producer/jobs/*.summary.json`，不给模型返回完整任务清单。`--job-resume` 支持 `assets / frames / videos`：先查未完成任务的原节点状态，`timeout` 不等于失败。
+`--detach` 立即返回 `batch_id`，主 turn 可以结束；后台进程继续生成。`--job-status` 只读 `00_producer/jobs/*.summary.json`，不给模型返回完整任务清单。`--job-resume` 不能携带付费参数；原批涉及付费时，仅支持已进入视频媒体检查或审核阶段的无付费恢复。生成中断先对账，`timeout` 不等于失败；确认未完成范围和额度并取得新授权后，才可提交新批次。
 
 所有渠道的视频提交都写入 `00_producer/generation-journal.json`。MCP 在调用生成前写 `submitting` 和幂等键；网页/应用必须先用 `ui_generation.mjs --mark <任务ID> --status submitting` 预留预算，再点击；拿到回执后记录 `accepted / provider_task_id` 或界面 `submitted`。超时或断开只记 `unknown`。`unknown / accepted / running / recovery_pending` 以及“远端成功但本地无视频”都会阻断重提，必须先运行：
 
@@ -429,6 +433,8 @@ node $s/review_media.mjs --project $p --session "<验收会话ID>" --task P02 `
 
 路线 A 先全量 `video-tasks.json`，再试点/批量；路线 B 先样张验收；路线 C 使用用户实拍素材。视频付费生成须由用户单独明确授权，不能因资产已授权而自动放行。
 
+路线 A 从任务台账读取逐镜合同：模型、线路、生成源、提交方式、依赖、提示词与参考摘要。用 `--plan-tasks [--episode E01] [--shots S001,S002]` 只读核对。混排可以让 FL2VA 与 Ref2VA 分别走 MCP 或界面；每轮只跑同源、同提交方式的一组，接力镜头等上游成功回填后再提交。遇到需对账或返工的任务先处理，不自动换源或补交下一批。`--progress` 只显示上次记录，不替代执行前的 `--check`。
+
 有后期配音台词时，先生成/更新配音，再用真实时长校验分镜，并整批试听确认后才能进入 `videos`。更改配音、BGM 或音效会让渲染及后续验收失效。音乐和音效须先记录来源/授权，成片 `review` 还要逐项做声音听验。
 
 ```powershell
@@ -436,11 +442,9 @@ node $s/review_media.mjs --project $p --session "<验收会话ID>" --task P02 `
 node $s/build_voice.mjs --project $p
 node $s/voice_acceptance.mjs --project $p --approve --note "已整批试听：读音、表演和镜头时长通过"
 node $s/prepare_video_tasks.mjs --project $p --handle 1
-node $s/toonflow_bridge.mjs --project $p --handle 1 --dry-run-config
-# 实际视频生成仅在用户明确授权后：
-node $s/canvas_workflow.mjs --project $p --prepare --generate-video --allow-paid --budget-note "视频生成批次与额度已确认"
+node $s/canvas_workflow.mjs --project $p --plan-tasks
 
-# 视频、渲染、内容验收、发布逐阶段推进；长阶段在对话中必须后台执行。
+# MCP 视频生成仅在用户明确授权后；界面生成计划使用不带付费参数的 videos 入口。
 node $s/canvas_workflow.mjs --project $p --stage videos --detach --allow-paid --budget-note "视频生成批次与额度已确认"
 node $s/canvas_workflow.mjs --project $p --job-status <批次ID>
 # 路线 A 在 videos 内自动初筛。按集集中展示待审项，退出 2 先查原因。
@@ -563,9 +567,11 @@ node $s/repair_outcome.mjs --project $p --issue <issue_id> --repair <repair_id> 
 | `canvas_workflow.mjs --prepare` | `canvas → assets → frames` 阶段别名 | 仅真实终端手动排障，不在 Codex 对话等待 |
 | `canvas_workflow.mjs --deliver` | 从 `render → review → publish` 中第一个未通过阶段继续 | 仅真实终端手动排障；已通过的阶段不重跑，待验收即停止 |
 | `canvas_workflow.mjs --check` | 查看 13 阶段、当前下一歩与失效原因 | 只读，不启动画布会话 |
+| `canvas_workflow.mjs --progress` | 快速查看全剧和分集台账的上次状态 | 只读，不复核媒体或审批 |
+| `canvas_workflow.mjs --plan-tasks [--episode E01]` | 核对逐镜路线、生成源、依赖和状态 | 只读，不授权生成 |
 | `canvas_workflow.mjs --stage <阶段> --detach` | 后台执行单个阶段并立即返回批次 | 写 `00_producer/jobs/` 台账与日志 |
 | `canvas_workflow.mjs --job-status [ID]` | 只读批次进度与异常摘要 | 无 |
-| `canvas_workflow.mjs --job-resume [ID]` | 查原任务状态后恢复 `assets / frames / videos` 批次 | 已落盘且未过期的镜头跳过；`unknown` 任务先对账，不盲目重提 |
+| `canvas_workflow.mjs --job-resume [ID]` | 恢复可续跑的非付费工作 | 不重放付费批次；`unknown` 任务先对账 |
 | `reconcile_generations.mjs --project <项目>` | 只读核对生成台账与画布任务状态 | 不生成、不取消、不重试；`--recover` 才尝试找回已成功输出 |
 | `review_batch.mjs --project <项目>` | 查看各集状态和阻断项 | 只读，不调用模型 |
 | `review_batch.mjs --project <项目> --run --no-cache` | 强制重跑批量审核 | 更新审核报告、缓存和幂等问题账本 |
@@ -624,6 +630,7 @@ node $s/repair_outcome.mjs --project $p --issue <issue_id> --repair <repair_id> 
 - 优化针对通信、重复读取和差量执行，不宣称模型生成速度提升，也不编造性能倍数。
 - 画布清理由 `cleanup_canvas.mjs` 统一预览和执行。只按技能固定标签、同步清单与任务台账识别，不按“看起来没用”删除；默认不改画布。`canvas` 阶段在发布节点前会自动执行一次 `--policy safe --apply --failed --include-board`，只回收撤镜节点、旧创作节点、预检探针、失效看板和失败工位；已落盘工位、共享参考和成功输出一律保留。`assets`/`frames` 阶段收尾再执行 `--only-stale-work --stale-work --apply`，仅回收当前整份台账中已不存在的旧生成工位，报告分别写入 `08_records/canvas-cleanup-assets.json`、`08_records/canvas-cleanup-frames.json`。旧工位若已有成功输出会转为 `review-required`，不自动删除。需要回收已落盘工位或零引用参考时才手动加 `--settled` / `--orphan-references` 和 `--apply`。
 - 参考图节点只按文件内容 SHA-256 全局共享，资产 ID、镜头 ID 和用途都不进入节点身份；同一张图无论被多少资产/镜头引用，都复用同一个图片节点并分别连线。生成脚本必须分页读取全部画布节点，不能只看前 100 个，否则会把已有参考误判为不存在并重复新建。资产与首帧任务台账记录参考节点 ID，形成引用计数；生成成功并落盘、免费配置完成、明确失败时，本次临时工位默认回收；共享参考保留到不再被任何任务引用。资产旧工位只按资产台账对账，首帧旧工位只按首帧台账对账；台账存在的工位即使写在撤下记录里也不删除。活动、超时、状态未知或成功但未落盘的工位不自动删除。视频生成节点是正式结果与尾帧接力输入，不按临时工位自动回收。
+- Ref2VA 视频/音频参考也按媒体类型与 SHA-256 同画布共享，工作区保存按内容命名的快照。同一素材可以连到多个镜头，但同一镜头只占一个同类参考位；逐镜用途和编号仍保存在本镜台账。单镜返工只改本镜输入边，不能删其他镜头仍在引用的共享节点。仅当任务台账无引用且画布无连线时，才允许手动回收；多个已连线的音视频重复节点不自动合并，以免改变参考顺序。旧逐镜参考在该镜重新配置时替换；成片和配音回填保持独立。
 - 安全边界：只接入可信画布。项目配置和选择留痕出现明文 `token`、`Authorization`、API Key 或同类凭据时，预检与画布阶段直接阻断；stdio 画布未显式授权时不会启动本地命令。不要把 `~/.codex/config.toml`、提供商档案或含凭据的项目目录提交到公开仓库。
 
 ## 可选中枢插件

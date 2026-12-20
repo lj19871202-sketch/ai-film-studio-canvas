@@ -4,7 +4,6 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { isPaidAllowed } from "./lib/budget.mjs";
 import {
   approveExtraRetry,
   beginGeneration,
@@ -43,7 +42,6 @@ import { promptSpecProblemsForConfig } from "./lib/model-prompt-specs.mjs";
 import { createCanvasClient } from "./lib/canvas-mcp.mjs";
 import {
   generationSourceOf,
-  usesComputerUseGeneration,
 } from "./lib/canvas-provider.mjs";
 import { channelModelOf } from "./lib/channel-model.mjs";
 import {
@@ -83,12 +81,10 @@ import {
   nativeAudioOf,
   resolveLipSync,
 } from "./lib/lip-sync.mjs";
-import {
-  mimeForAudio,
-  resolveShotAudioReferences,
-} from "./lib/audio-reference.mjs";
+import { resolveShotAudioReferences } from "./lib/audio-reference.mjs";
 import { directingFrameLines, directingPromptLines } from "./lib/directing-fields.mjs";
-import { findSharedReferenceNode, reclaimTemporaryWorkNode, sharedReferenceLabel, sharedReferenceLabelFromAbsolute } from "./lib/canvas-cleanup.mjs";
+import { findSharedReferenceNode, reclaimTemporaryWorkNode, sharedMediaReferenceLabel, sharedReferenceKind, sharedReferenceLabel, sharedReferenceLabelFromAbsolute } from "./lib/canvas-cleanup.mjs";
+import { clearVideoReferenceEdges, identifyMediaReferences, setSharedMediaReference } from "./lib/canvas-media-reference.mjs";
 import { listAllCanvasNodes } from "./lib/canvas-nodes.mjs";
 import { textStrategyOf, textStrategyPromptLine } from "./lib/text-strategy.mjs";
 import { continuousShotPromptLine, mustHitPromptLine } from "./lib/shot-contract.mjs";
@@ -108,7 +104,8 @@ import { aspectFromDimensions, imageSizeFor, normalizeResolution, outputSpecProb
 import { adaptFramePrompt, adaptShotPrompt, buildDedicatedPrompt, buildReferenceManifest, modelPromptProfile, ref2vaLimits, referenceManifestForModel } from "./lib/model-prompt-adapter.mjs";
 import { hashFile } from "./lib/evidence.mjs";
 import { episodeScope, scopedShotIds } from "./lib/episode-scope.mjs";
-import { WorkflowState } from "./lib/workflow-state.mjs";
+import { paidStage } from "./lib/paid-stage.mjs";
+import { taskRouter } from "./lib/task-plan.mjs";
 import {
   promptLanguagePolicy,
   promptLanguageRecord,
@@ -139,7 +136,6 @@ if (args.help) {
   --frames-only          只处理首帧，不建视频节点，也不改写 video-tasks.json
   --concurrency <N>      首帧并发数（仅 --frames-only），默认 1
   --video-concurrency <N> 视频提交并发上限，默认读 budget.video_concurrency 或 2
-  --video-concurrency <N> 视频等待并发上限（按渠道），默认 1
   --force-frames         已有首帧也重新配置/生成
   --no-frame-gen         不调用生图，只读已有首帧
   --keep-frame-nodes     保留“首帧生成”节点（默认生成后删除，保持画布干净）
@@ -163,8 +159,7 @@ if (args.help) {
   --repair-authorization <ID>  使用已审批的二次生成授权；只能处理一个镜头，必须同时给 --repair-executor
   --repair-executor <执行人>   记录本次修复生成的实际执行人
   --strict-prompt-specs  要求所选模型都有 verified 提示词规范；缺规范或 provisional 都阻断
-  --skip-preflight       跳过付费前静态预检（仅确认误报时用）
-  --budget-note <说明>   未授权付费时必填（显式授权本轮）
+  --budget-note <说明>   付费时必填，记录本轮额度与范围
   --force                已有片段也重新生成
   --timeout <秒>         单镜等待上限，默认 900
   --list-models          只列出可用图片/视频模型与可用状态
@@ -193,7 +188,6 @@ if (!args.project || !fs.existsSync(project)) {
   --image-timeout <秒>   单张首帧等待上限，默认 300
   --concurrency <N>      首帧并发数（仅 --frames-only），默认 1
   --video-concurrency <N> 视频提交并发上限，默认读 budget.video_concurrency 或 2
-  --video-concurrency <N> 视频等待并发上限（按渠道），默认 1
   --force-frames         已有首帧也重新配置/生成
   --no-frame-gen         不调用生图，只读已有首帧
   --keep-frame-nodes     保留“首帧生成”节点（默认生成后删除，保持画布干净）
@@ -216,7 +210,7 @@ if (!args.project || !fs.existsSync(project)) {
   --approve-retry-note <说明>  记录超预算重试的人工依据
   --repair-authorization <ID>  使用已审批的二次生成授权；只能处理一个镜头，必须同时给 --repair-executor
   --repair-executor <执行人>   记录本次修复生成的实际执行人
-  --budget-note <说明>   未授权付费时必填（显式授权本轮）
+  --budget-note <说明>   付费时必填，记录本轮额度与范围
   --force                已有片段也重新生成
   --timeout <秒>         单镜等待上限，默认 900
   --list-models          只列出可用图片/视频模型与可用状态
@@ -270,6 +264,7 @@ if (!args["list-models"] && shots.length === 0) {
   process.exit(1);
 }
 const config = readJson(projectFile, {});
+const routeTask = taskRouter(project, config);
 // 渠道预检保存的是模型真实能力声明。桥接必须据此决定能不能接参考视频，
 // 不能只因为“上一镜有片段”就默认截尾段——模型不接受参考视频时上传必失败。
 const channelPlan = readJson(
@@ -482,13 +477,18 @@ if (dryRunConfig && allowPaid) {
   console.error("--dry-run-config 与 --allow-paid 不能同时使用：演练模式绝不发起付费生成。");
   process.exit(1);
 }
-// 付费前预检：只读本地文件，不连 Toonflow。忘了单独跑也不会漏；
-// 确认预检本身误报时才可加 --skip-preflight。
-if (allowPaid && !bridgeReadOnly && (episode || readJson(path.join(project, "00_producer/canvas-workflow.json"), {})?.episodes)) {
-  const workflow = new WorkflowState(project, null, { readOnly: true, episode: episode?.id });
-  workflow.assertReady(args["frames-only"] ? "frames" : "videos");
-}
-if (allowPaid && (episode || !args["skip-preflight"])) {
+const authorization = allowPaid && !bridgeReadOnly ? paidStage(project, args["frames-only"] ? "frames" : "videos", config, args, episode?.id) : null;
+if (authorization) {
+  if (args["image-model"] && args["image-model"] !== confirmedModelOf(config, "image_model")) throw new Error("首帧付费模型与已确认渠道不符。");
+  if (args["segment-link"] && args["segment-link"] !== (config.segment_link_mode || config.production_profile?.segment_link_mode || "parallel")) throw new Error("提交线路与渠道确认不符。");
+  if (args.model && (config.channels?.video_model_fl2va || config.channels?.video_model_ref2va)) throw new Error("混排任务不允许用 --model 覆盖两个线路槽位。");
+  const mode = config.segment_link_mode || config.production_profile?.segment_link_mode;
+  const targets = shots.filter(shot => (!only || only.has(shot.shot_id)) && (!onlySegments || onlySegments.has(String(shot.segment_id))));
+  const routes = args["frames-only"] ? [routeTask("image")] : targets.map(shot => routeTask("video", resolveShotVideoRoute(shot, mode).route));
+  if (routes.some(route => route.submit !== "mcp")) {
+    console.error("选中任务包含界面生成源，禁止直接通过 MCP 付费提交。");
+    process.exit(2);
+  }
   const preflightScript = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
     "preflight_paid.mjs",
@@ -503,7 +503,7 @@ if (allowPaid && (episode || !args["skip-preflight"])) {
   if (preflight.stderr) process.stderr.write(preflight.stderr);
   if (preflight.status !== 0) {
     console.error(
-      "付费前预检未通过，已拒绝发起生成。修完分镜/渠道后重跑；确认只是误报才加 --skip-preflight。",
+      "付费前预检未通过，已拒绝发起生成。修完分镜/渠道后重跑。",
     );
     process.exit(preflight.status || 2);
   }
@@ -511,7 +511,7 @@ if (allowPaid && (episode || !args["skip-preflight"])) {
 // 单次运行闸门：paid_allowed 只判断“是否允许付费”，金额不在此复算；
 // 真正防误触发批量的是数量上限。默认 1，必须显式 --max-shots 才放大。
 const maxShots = Number(args["max-shots"] ?? config.budget?.max_shots_per_run ?? 1);
-if (!Number.isFinite(maxShots) || maxShots < 1) {
+if (!Number.isSafeInteger(maxShots) || maxShots < 1) {
   console.error("--max-shots 必须是 ≥1 的整数。");
   process.exit(1);
 }
@@ -645,6 +645,8 @@ const KNOWN_FLAGS = new Set([
   "no-tail-frame",
   "ref2va-tail-seconds",
   "allow-paid",
+  "repair-authorization",
+  "repair-executor",
   "skip-preflight",
   "budget-note",
   "force",
@@ -752,14 +754,6 @@ function frameOf(shot, index) {
 }
 
 const budget = config.budget || {};
-const paidAllowed = isPaidAllowed(budget);
-if (allowPaid && !paidAllowed && !args["budget-note"]) {
-  console.error(
-    "拒绝发起付费生成：00_producer/project.json 的 budget.paid_allowed 为 false（未授权付费）。\n" +
-      `确认已获付费授权后，用 --budget-note "本轮授权说明" 重跑；脚本会把说明写进 project.json。`,
-  );
-  process.exit(1);
-}
 
 function characterOf(id) {
   const item = (bible.characters || []).find(
@@ -1072,10 +1066,11 @@ function resolveModel(list, spec, label) {
  * 提示词和参考预算，但只复用渠道预检已确认的能力；找不到确认记录
  * 就继续走原来的失败路径，不能按模型名猜。
  */
-function resolveNodeModel(list, spec, media, label) {
-  const local = resolveModel(list, spec, label);
+function resolveNodeModel(list, spec, media, label, route) {
+  const execution = routeTask(media, route);
+  const local = execution.source_id === "canvas" ? resolveModel(list, spec, label) : null;
   if (local) return local;
-  if (!usesComputerUseGeneration(project)) return null;
+  if (execution.submit !== "computer-use") return null;
   const external = channelModelOf(project, spec, media);
   if (external) {
     console.log(
@@ -1190,8 +1185,8 @@ async function ensureNode(type, label, position) {
   return id;
 }
 
-async function ensureSharedReferenceNode(type, shared, position) {
-  const found = findSharedReferenceNode(existingNodes, shared.sha256) || byLabel.get(shared.label);
+async function ensureSharedReferenceNode(type, shared, position, kind = "image") {
+  const found = findSharedReferenceNode(existingNodes, shared.sha256, kind) || byLabel.get(shared.label);
   if (found) return found.id;
   return ensureNode(type, shared.label, position);
 }
@@ -1201,7 +1196,7 @@ const selected = shots.filter(
     (!only || only.has(shot.shot_id)) &&
     (!onlySegments || onlySegments.has(String(shot.segment_id ?? "").trim())),
 );
-const boardPositions = episode ? new Map(shots.map((shot, index) => [shot.shot_id, index])) : null;
+const boardPositions = new Map(shots.map((shot, index) => [shot.shot_id, index]));
 function shotPosition(shotId, index) {
   const position = boardPositions?.get(shotId) ?? index;
   return { baseX: 120 + (position % 2) * 900, baseY: 80 + Math.floor(position / 2) * 420 };
@@ -1925,6 +1920,7 @@ async function generateFrame(
   console.log(
     `${shotId}: 生成首帧（${chosen.providerId} · ${chosen.modelId} / ${size || "默认"} / ${ratio}）…`,
   );
+  authorization.reserve(shotId, imageModelSpec);
   await client.call(
     "nodeTools",
     { nodeId, name: "node:generateImage", args: {} },
@@ -2159,64 +2155,18 @@ async function setImageNode(nodeId, absolute, relative) {
   );
 }
 
-async function setVideoNode(nodeId, absolute, relative) {
-  let pathForNode = relative.replaceAll("\\", "/");
-  if (path.resolve(workspace) !== project) {
-    const mirror = path.join(workspace, "05_assets/tail-clips", path.basename(absolute));
-    ensureDir(path.dirname(mirror));
-    fs.copyFileSync(absolute, mirror);
-    pathForNode = `05_assets/tail-clips/${path.basename(absolute)}`;
-  }
-  await client.call(
-    "nodeTools",
-    {
-      nodeId,
-      name: "node:setVideo",
-      args: { path: pathForNode, mimeType: "video/mp4" },
-    },
-    canvasTarget,
-  );
-}
+const mediaReferenceCache = new Map();
+const configuredMediaReferences = new Set();
+let hasSharedMediaReferences = existingNodes.some((node) => sharedReferenceKind(node) !== "image");
 
-async function setAudioNode(nodeId, absolute, relative) {
-  let pathForNode = relative.replaceAll("\\", "/");
-  if (path.resolve(workspace) !== project) {
-    const mirror = path.join(workspace, "05_audio/refs", path.basename(absolute));
-    ensureDir(path.dirname(mirror));
-    fs.copyFileSync(absolute, mirror);
-    pathForNode = `05_audio/refs/${path.basename(absolute)}`;
-  }
-  await client.call(
-    "nodeTools",
-    {
-      nodeId,
-      name: "node:setAudio",
-      args: { path: pathForNode, mimeType: mimeForAudio(absolute) },
-    },
-    canvasTarget,
-  );
-}
-
-async function clearVideoFrameEdges(videoNodeId) {
-  const incoming = await client
-    .call(
-      "getCanvasEdges",
-      { nodeIds: [videoNodeId], direction: "incoming", limit: 200 },
-      canvasTarget,
-    )
-    .catch(() => ({ edges: [] }));
-  const edgeIds = (incoming.edges || [])
-    .filter(
-      (edge) =>
-        edge.target === videoNodeId &&
-        edge.targetHandle === "in" &&
-        ["image", "video", "audio"].includes(edge.sourceHandle),
-    )
-    .map((edge) => edge.id)
-    .filter(Boolean);
-  if (edgeIds.length) {
-    await client.call("deleteEdges", { edgeIds }, canvasTarget);
-  }
+async function ensureMediaReferenceNode(type, kind, reference, position) {
+  const label = sharedMediaReferenceLabel(reference.rel, kind, reference.sha256);
+  const nodeId = await ensureSharedReferenceNode(type, { label, sha256: reference.sha256 }, position, kind);
+  await setSharedMediaReference({
+    client, target: canvasTarget, workspace, nodeId, reference, kind, configured: configuredMediaReferences,
+  });
+  hasSharedMediaReferences = true;
+  return nodeId;
 }
 
 /**
@@ -2777,6 +2727,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   // 已经拿到上一镜尾帧时，不再为这一镜生成计划首帧，避免白花一次生图费用。
   const needFrame =
     !deferredFrame && (forceFrames || !hasFrameFile) && (!tailSource || ref2vaRequested);
+  if (allowPaid && needFrame) throw new Error(`${shotId} 缺少已验收首帧，请回到 frames；视频授权不包含生图。`);
   if (needFrame && !noFrameGen && IMAGE_GEN_TYPE) {
     // 首帧也是付费生成，必须计入同一上限，否则 --max-shots 会被绕过。
     if (allowPaid && generated >= maxShots) {
@@ -2899,7 +2850,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   if (!routeModel) {
     const routeSpec = videoModelSpecs[shotVideoRoute];
     if (!routeSpec) failMissingModel("video", routeSpec, models, routeFlag);
-    routeModel = resolveNodeModel(models, routeSpec, "video", routeFlag);
+    routeModel = resolveNodeModel(models, routeSpec, "video", routeFlag, shotVideoRoute);
     if (!routeModel) failMissingModel("video", routeSpec, models, routeFlag);
     routeModels.set(shotVideoRoute, routeModel);
     if (!routeModel.external_source) {
@@ -3027,8 +2978,17 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       tailSource: ref2vaRequested ? tailSource : null,
       currentSceneId: shot.scene_id,
     });
+    const videoMedia = await identifyMediaReferences(videoSeeds.slice(0, videoRoom), mediaReferenceCache);
+    const audioMedia = await identifyMediaReferences(audioList.references.slice(0, audioRoom), mediaReferenceCache);
+    const duplicateMedia = videoMedia.duplicate || audioMedia.duplicate;
+    if (duplicateMedia) {
+      const reason = `同镜重复引用相同内容的视频或音频：${duplicateMedia}；请合并用途后只引用一次，避免素材编号与连线不符。`;
+      console.error(`${shotId}: ${reason}`);
+      results.push({ shot_id: shotId, status: "blocked", reason });
+      continue;
+    }
     ref2vaVideos = {
-      references: videoSeeds.slice(0, videoRoom),
+      references: videoMedia.references,
       limit: videoRoom,
       used: Math.min(videoSeeds.length, videoRoom),
       added: 0,
@@ -3037,7 +2997,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     ref2vaVideoBudget = ref2vaVideos;
     const audioCapability = lipSyncCapabilityOf(routeModel);
     ref2vaAudios = {
-      references: audioList.references.slice(0, audioRoom).map((audio) =>
+      references: audioMedia.references.map((audio) =>
         audio.use === "lipsync" && audioCapability !== true
           ? { ...audio, use: "timbre", requested_use: "lipsync" }
           : audio,
@@ -3167,21 +3127,21 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
       }
     }
     for (const [index, video] of (ref2vaVideos?.references || []).entries()) {
-      const nodeId = await ensureNode(
+      const nodeId = await ensureMediaReferenceNode(
         VIDEO_NODE_TYPE,
-        `${shotId} · 视频参考 ${index + 1}（来自 ${video.fromShotId}）`,
+        "video",
+        video,
         { x: baseX, y: baseY + 460 + index * 250 },
       );
-      await setVideoNode(nodeId, video.abs, video.rel);
       ref2vaVideoNodes.push({ node_id: nodeId, from: video.fromShotId, file: video.rel, use: video.use });
     }
     for (const [index, audio] of (ref2vaAudios?.references || []).entries()) {
-      const nodeId = await ensureNode(
+      const nodeId = await ensureMediaReferenceNode(
         AUDIO_NODE_TYPE,
-        `${shotId} · 音频参考 ${index + 1}`,
+        "audio",
+        audio,
         { x: baseX, y: baseY + 690 + index * 200 },
       );
-      await setAudioNode(nodeId, audio.abs, audio.rel);
       ref2vaAudioNodes.push({ node_id: nodeId, file: audio.rel, use: audio.use });
     }
   }
@@ -3211,7 +3171,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
   }
 
   // 连线顺序决定首帧/尾帧分配：先首帧、再结束帧。重跑先删旧图片边，避免叠边；
-  await clearVideoFrameEdges(videoNodeId);
+  await clearVideoReferenceEdges(client, canvasTarget, videoNodeId, { requireComplete: hasSharedMediaReferences });
   const connections = [];
   const seenConnections = new Set();
   const addConnection = (connection) => {
@@ -3474,6 +3434,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
     shot_id: shotId,
     video_route: shotVideoRoute,
     route_reason: routeInfo.reason,
+    execution: routeTask("video", shotVideoRoute),
     frame_file: startFrame ? startFrame.relative.replaceAll("\\", "/") : null,
     frame_ready: Boolean(startFrame),
     ...(keyframeGap ? { keyframe_gap: keyframeGap } : {}),
@@ -3661,6 +3622,7 @@ for (const [index, shot] of (skipMainLoop ? [] : selected).entries()) {
 
   let journalEntry = null;
   try {
+    authorization.reserve(shotId, `${model.providerId}/${model.modelId}`);
     journalEntry = beginGeneration(project, {
       shotId,
       stage: "video",

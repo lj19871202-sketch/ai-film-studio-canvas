@@ -56,8 +56,12 @@ export function audioReadiness(project, scope = null) {
   const scriptFile = file(project, "02_script/script.json");
   const scriptSha256 = fs.existsSync(scriptFile) ? digest(fs.readFileSync(scriptFile)) : null;
   const { lineIds, directFiles } = dialogueLines(project, scope);
+  const script = scope && readObject(project, "02_script/script.json");
+  const ids = new Set(lineIds);
+  const lines = scope ? (Array.isArray(script) ? script : script?.lines || []).filter(line => ids.has(String(line.line_id))) : [];
+  const lineHash = scope ? digest(lines) : scriptSha256;
   if (!lineIds.length && !directFiles.length) {
-    return { needed: false, problems: [], fingerprint: digest({ scriptSha256, lines: [], files: [] }), files: [] };
+    return { needed: false, problems: [], fingerprint: digest({ scriptSha256: lineHash, lines: [], files: [] }), files: [] };
   }
 
   const manifest = readObject(project, "05_audio/voice-manifest.json", null);
@@ -65,7 +69,8 @@ export function audioReadiness(project, scope = null) {
   if (lineIds.length && !manifest) problems.push("缺少 05_audio/voice-manifest.json；先生成配音并记录真实时长。");
   if (lineIds.length && manifest) {
     if (manifest.script_sha256) {
-      if (manifest.script_sha256 !== scriptSha256) problems.push("配音清单对应的剧本已过期；按当前 script.json 更新配音清单。");
+      const unchanged = scope && lines.length === ids.size && lines.every(line => manifest.lines?.find(item => item.line_id === line.line_id)?.line_sha256 === digest(line));
+      if (manifest.script_sha256 !== scriptSha256 && !unchanged) problems.push("配音清单对应的剧本已过期；按当前 script.json 更新配音清单。");
     } else {
       const scriptMtime = fs.existsSync(scriptFile) ? fs.statSync(scriptFile).mtimeMs : 0;
       const manifestTime = Date.parse(manifest.generated_at || "") || (fs.existsSync(file(project, "05_audio/voice-manifest.json"))
@@ -79,6 +84,8 @@ export function audioReadiness(project, scope = null) {
   for (const lineId of lineIds) {
     const resolved = resolveVoiceFile(project, lineId, manifest);
     const item = (manifest?.lines || []).find((line) => String(line?.line_id) === lineId);
+    const line = lines.find(entry => String(entry.line_id) === lineId);
+    if (scope && item?.line_sha256 && (!line || digest(line) !== item.line_sha256)) problems.push(`${lineId}：配音台词已变化，需要重新核对。`);
     if (!resolved) {
       problems.push(`${lineId}：缺少配音文件；先运行 build_voice.mjs 或 build_voice_api.mjs。`);
       continue;
@@ -99,7 +106,7 @@ export function audioReadiness(project, scope = null) {
     files.push({ file: resolved.relative, sha256: digest(fs.readFileSync(resolved.absolute)) });
   }
   const fingerprint = digest({
-    scriptSha256,
+    scriptSha256: lineHash,
     storyboardSha256: scope ? digest([scope.id, scope.shots]) : fs.existsSync(file(project, "04_storyboard/storyboard.json"))
       ? digest(fs.readFileSync(file(project, "04_storyboard/storyboard.json")))
       : null,

@@ -8,7 +8,8 @@ export const ASSET_WORK_NODE = /^资产 · (.+) · (master|character|prop|sceneG
 export const ASSET_REFERENCE_NODE = /^资产 · .+ · 参考 \d+ · /;
 export const FRAME_WORK_NODE = /^S\d{3,} · 首帧生成$/;
 export const VIDEO_WORK_NODE = /^S\d{3,} · 视频$/;
-export const SHARED_REFERENCE_NODE = /^共享参考 · .+ · [a-f0-9]{12}$/;
+const SHARED_MEDIA_REFERENCE_NODE = /^共享参考 · (视频|音频) · .+ · ([a-f0-9]{64})$/;
+export const SHARED_REFERENCE_NODE = /^(?:共享参考 · .+ · [a-f0-9]{12}|共享参考 · (?:视频|音频) · .+ · [a-f0-9]{64})$/;
 export const nodeLabel = (node) => String(node?.label || node?.data?.label || "").trim();
 
 /**
@@ -36,23 +37,35 @@ export function sharedReferenceLabel(project, id, relativeFile, kind = "") {
 
 export function sharedReferenceLabelFromAbsolute(file, displayName = "") {
   const sha256 = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-  const stem = path.basename(String(displayName || file), path.extname(String(displayName || file)))
+  return { label: `共享参考 · ${referenceStem(file, displayName) || "image"} · ${sha256.slice(0, 12)}`, sha256 };
+}
+
+function referenceStem(file, displayName = "") {
+  const name = String(displayName || file);
+  return path.basename(name, path.extname(name))
     .replace(/[\\/:*?"<>|\s]+/g, "_")
-    .slice(0, 48) || "image";
-  // 参考节点只按文件内容去重；资产/镜头 ID 不再进入标签身份，
-  // 否则同一张图换个用途就会多建一个节点。
-  return { label: `共享参考 · ${stem} · ${sha256.slice(0, 12)}`, sha256 };
+    .slice(0, 48);
+}
+
+export function sharedMediaReferenceLabel(file, kind, sha256) {
+  const media = kind === "video" ? "视频" : "音频";
+  return `共享参考 · ${media} · ${referenceStem(file) || media} · ${sha256}`;
+}
+
+export function sharedReferenceKind(node) {
+  const match = nodeLabel(node).match(SHARED_MEDIA_REFERENCE_NODE);
+  return match?.[1] === "视频" ? "video" : match ? "audio" : "image";
 }
 
 export function sharedReferenceSha(node) {
-  const match = nodeLabel(node).match(/^共享参考 · .+ · ([a-f0-9]{12})$/);
-  return match?.[1] || null;
+  const label = nodeLabel(node);
+  return label.match(SHARED_MEDIA_REFERENCE_NODE)?.[2] || label.match(/^共享参考 · .+ · ([a-f0-9]{12})$/)?.[1] || null;
 }
 
-export function findSharedReferenceNode(nodes, sha256) {
-  const short = String(sha256 || "").slice(0, 12);
-  if (!short) return null;
-  return (nodes || []).find((node) => sharedReferenceSha(node) === short) || null;
+export function findSharedReferenceNode(nodes, sha256, kind = "image") {
+  const hash = kind === "image" ? String(sha256 || "").slice(0, 12) : sha256;
+  if (!hash) return null;
+  return (nodes || []).find((node) => sharedReferenceSha(node) === hash && sharedReferenceKind(node) === kind) || null;
 }
 
 export function canvasNodeInventory(nodes) {
@@ -73,24 +86,33 @@ export function canvasNodeInventory(nodes) {
   return { total: (nodes || []).length, counts };
 }
 
-export function referenceUseCounts(assetTasks = [], frameTasks = []) {
+export function referenceUseCounts(assetTasks = [], frameTasks = [], videoTasks = []) {
   const counts = new Map();
-  for (const task of [...assetTasks, ...frameTasks]) {
-    for (const reference of task?.references || []) {
-      if (!reference?.node_id) continue;
-      counts.set(reference.node_id, (counts.get(reference.node_id) || 0) + 1);
+  for (const task of [...assetTasks, ...frameTasks, ...videoTasks]) {
+    const references = [
+      ...(task?.references || []),
+      ...(task?.image_reference_nodes || []),
+      ...(task?.reference_video_nodes || []),
+      ...(task?.audio_reference_nodes || []),
+      ...(task?.reference_manifest?.entries || []),
+      { node_id: task?.reference_video_node_id },
+      { node_id: task?.audio_reference_node_id },
+    ];
+    for (const id of new Set(references.map((reference) => reference?.node_id).filter(Boolean))) {
+      counts.set(id, (counts.get(id) || 0) + 1);
     }
   }
   return counts;
 }
 
-export function findOrphanReferenceNodes(nodes, { assetTasks = [], frameTasks = [] } = {}) {
-  const used = referenceUseCounts(assetTasks, frameTasks);
+export function findOrphanReferenceNodes(nodes, { assetTasks = [], frameTasks = [], videoTasks = null } = {}) {
+  const used = referenceUseCounts(assetTasks, frameTasks, videoTasks || []);
   return (nodes || []).flatMap((node) => {
     const label = nodeLabel(node);
     if (!node?.id || used.has(node.id)) return [];
     if (SHARED_REFERENCE_NODE.test(label)) {
-      return [{ ...node, label, category: "orphan-reference", reason: "共享参考已不被任何资产或首帧任务引用" }];
+      if (sharedReferenceKind(node) !== "image" && !videoTasks) return [];
+      return [{ ...node, label, category: "orphan-reference", reason: "共享参考在资产、首帧、视频台账中均无引用" }];
     }
     if (ASSET_REFERENCE_NODE.test(label)) {
       return [{ ...node, label, category: "orphan-reference", reason: "旧版资产临时参考已不被任务台账引用" }];

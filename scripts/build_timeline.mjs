@@ -14,7 +14,7 @@ import { resolveVoiceFile } from "./lib/audio-readiness.mjs";
 import { readJson } from "./lib/canvas-runtime.mjs";
 import { findFrameFile, loadTimeline } from "./lib/timeline.mjs";
 import { missingRouteAClips, productionGateProblems } from "./lib/production-gate.mjs";
-import { detectProjectProfile, writeAutoProfile } from "./lib/auto-profile.mjs";
+import { detectProjectProfile } from "./lib/auto-profile.mjs";
 import {
   isRouteB,
   sampleGateProblems,
@@ -50,7 +50,7 @@ for (const flag of ["storyboard", "episode", "timeline", "output", "handle", "wi
   }
 }
 const project = path.resolve(args.project || ".");
-const autoProfile = args.episode ? detectProjectProfile(project) : writeAutoProfile(project);
+const autoProfile = detectProjectProfile(project);
 if (autoProfile) {
   console.log(`片型自动识别：${autoProfile.label}（依据：${autoProfile.basis.join("；")}）`);
 }
